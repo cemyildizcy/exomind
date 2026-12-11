@@ -16,7 +16,7 @@ Requires Python 3.11+ (Windows PowerShell 5.1 or Linux/macOS).
 
 ```bash
 # From PyPI
-pip install bra1n
+pip install brainai
 
 # Or directly from GitHub
 pip install git+https://github.com/cemyildizcy/bra1n.git
