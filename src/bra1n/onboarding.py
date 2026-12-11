@@ -1,4 +1,4 @@
-"""Interactive and non-interactive onboarding & project-scoped workspace management for brAIn."""
+"""Interactive and non-interactive onboarding & project-scoped workspace management for bra1n."""
 
 from __future__ import annotations
 
@@ -51,12 +51,12 @@ def slugify_project(name: str) -> str:
 
 @dataclass
 class BrainProfile:
-    """User, agent, and project configuration captured during `brAIn init`."""
+    """User, agent, and project configuration captured during `bra1n init`."""
 
     language: Literal["en", "tr"] = "en"
     user_name: str = "User"
     user_context: str = ""
-    agent_name: str = "brAIn"
+    agent_name: str = "bra1n"
     agent_role: str = "Cognitive Thinking Partner"
     agent_tone: str = "direct, concise, high-signal"
     project_name: str = "Default Project"
@@ -150,7 +150,6 @@ class BrainWorkspace:
             return 0, 0.0
         max_idx = max(int(c.metadata.get("turn_index", 0)) for c in existing)
         max_ts = max(float(c.created_ts_hours) for c in existing)
-        # Monotonic hour timestamp relative to workspace creation (at least +0.01h step for causality)
         created_dt = datetime.strptime(self.profile.created_at_utc, "%Y-%m-%dT%H:%M:%SZ").replace(
             tzinfo=timezone.utc
         )
@@ -278,7 +277,6 @@ class BrainWorkspace:
             language=self.profile.language,
         )
 
-        # Build deterministic offline pipeline over stored cards preserving exact stored tier/omega/rules
         pipeline = create_offline_pipeline(dim=128, use_nlp_models=False)
         try:
             ordered = sorted(cards, key=lambda c: (c.created_ts_hours, int(c.metadata.get("turn_index", 0))))
@@ -310,7 +308,6 @@ class BrainWorkspace:
                 max_rule_tokens=max_rule_tokens,
                 reinforce_selected=True,
             )
-            # Persist updated retrieval_count / last_access_ts_hours back to workspace SQLite
             for sc in decision.selected_cards:
                 self.sqlite_store.upsert_card(sc)
                 self.markdown_store.save_card(sc)
@@ -353,7 +350,6 @@ def init_brain_workspace(base_dir: Path | str, profile: BrainProfile) -> BrainWo
     ws_dir.mkdir(parents=True, exist_ok=True)
     (ws_dir / "cards").mkdir(parents=True, exist_ok=True)
 
-    # Save profile.yaml, Core.md, Rules.md, Goals.md (UTF-8)
     (ws_dir / "profile.yaml").write_text(
         yaml.safe_dump(asdict(profile), allow_unicode=True, sort_keys=False),
         encoding="utf-8",
@@ -362,7 +358,6 @@ def init_brain_workspace(base_dir: Path | str, profile: BrainProfile) -> BrainWo
     (ws_dir / "Rules.md").write_text(_render_rules_md(profile), encoding="utf-8")
     (ws_dir / "Goals.md").write_text(_render_goals_md(profile), encoding="utf-8")
 
-    # Mark active workspace
     (brain_root / "active.json").write_text(
         json.dumps({"active_project": profile.project_slug}, ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -370,7 +365,6 @@ def init_brain_workspace(base_dir: Path | str, profile: BrainProfile) -> BrainWo
 
     ws = BrainWorkspace(ws_dir, profile)
 
-    # Persist every initial invariant rule as MemoryTier.RULE (omega = 5.0)
     initial_rules = [r.strip() for r in profile.rules if r.strip()]
     for rule_text in initial_rules:
         ws.remember(rule_text, speaker="user", force_rule=True)
@@ -416,15 +410,15 @@ def interactive_onboarding(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> BrainWorkspace:
-    """Run the 5-step interactive `brAIn init` onboarding wizard (TR or EN)."""
-    output_fn("=== brAIn (Brain in AI) — Cognitive Memory Setup ===")
+    """Run the 5-step interactive `bra1n init` onboarding wizard (TR or EN)."""
+    output_fn("=== bra1n (Brain in AI) — Cognitive Memory Setup ===")
     lang_raw = input_fn("[1/5] Language / Dil (en/tr) [en]: ").strip().lower()
     lang: Literal["en", "tr"] = "tr" if lang_raw.startswith("tr") else "en"
 
     if lang == "tr":
         user_name = input_fn("[2/5] Adınız [Kullanıcı]: ").strip() or "Kullanıcı"
         user_context = input_fn("      Kısa bağlamınız (örn. bölüm, iş, odak): ").strip()
-        agent_name = input_fn("[3/5] Ajan adı [brAIn]: ").strip() or "brAIn"
+        agent_name = input_fn("[3/5] Ajan adı [bra1n]: ").strip() or "bra1n"
         agent_role = input_fn("      Ajan rolü [Bilişsel Düşünme Ortağı]: ").strip() or "Bilişsel Düşünme Ortağı"
         agent_tone = input_fn("      Ton [doğrudan, yüksek sinyal, öz]: ").strip() or "doğrudan, yüksek sinyal, öz"
         project_name = input_fn("[4/5] Proje adı [Ana Proje]: ").strip() or "Ana Proje"
@@ -433,7 +427,7 @@ def interactive_onboarding(
     else:
         user_name = input_fn("[2/5] Your name [User]: ").strip() or "User"
         user_context = input_fn("      Short context (e.g. role, focus area): ").strip()
-        agent_name = input_fn("[3/5] Agent name [brAIn]: ").strip() or "brAIn"
+        agent_name = input_fn("[3/5] Agent name [bra1n]: ").strip() or "bra1n"
         agent_role = input_fn("      Agent role [Cognitive Thinking Partner]: ").strip() or "Cognitive Thinking Partner"
         agent_tone = input_fn("      Tone [direct, concise, high-signal]: ").strip() or "direct, concise, high-signal"
         project_name = input_fn("[4/5] Project name [Main Project]: ").strip() or "Main Project"
@@ -453,7 +447,7 @@ def interactive_onboarding(
     )
     ws = init_brain_workspace(base_dir, profile)
     if lang == "tr":
-        output_fn(f"\n[OK] brAIn çalışma alanı oluşturuldu: {ws.workspace_dir}")
+        output_fn(f"\n[OK] bra1n çalışma alanı oluşturuldu: {ws.workspace_dir}")
     else:
-        output_fn(f"\n[OK] brAIn workspace initialized at: {ws.workspace_dir}")
+        output_fn(f"\n[OK] bra1n workspace initialized at: {ws.workspace_dir}")
     return ws

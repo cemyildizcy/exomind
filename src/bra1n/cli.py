@@ -1,4 +1,4 @@
-"""CLI entrypoint for `brAIn` / `brain-in-ai`."""
+"""CLI entrypoint for `bra1n`."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
-from brain_in_ai.onboarding import (
+from bra1n.onboarding import (
     BrainProfile,
     _split_items,
     init_brain_workspace,
@@ -31,7 +31,7 @@ def _cmd_init(
             language=lang,
             user_name=args.user or ("Kullanıcı" if lang == "tr" else "User"),
             user_context=args.context or "",
-            agent_name=args.agent or "brAIn",
+            agent_name=args.agent or "bra1n",
             agent_role=args.role or ("Bilişsel Düşünme Ortağı" if lang == "tr" else "Cognitive Thinking Partner"),
             agent_tone=args.tone or ("doğrudan, yüksek sinyal" if lang == "tr" else "direct, concise, high-signal"),
             project_name=args.project or ("Ana Proje" if lang == "tr" else "Main Project"),
@@ -42,7 +42,7 @@ def _cmd_init(
         if args.json:
             output_fn(json.dumps(ws.status(), ensure_ascii=False, indent=2))
         else:
-            output_fn(f"Initialized brAIn workspace: {ws.workspace_dir} ({len(profile.rules)} invariant rules)")
+            output_fn(f"Initialized bra1n workspace: {ws.workspace_dir} ({len(profile.rules)} invariant rules)")
         return 0
 
     ws = interactive_onboarding(base_dir, input_fn=input_fn, output_fn=output_fn)
@@ -54,7 +54,7 @@ def _cmd_init(
 def _cmd_status(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
     ws = load_active_workspace(Path(args.dir), project_slug=args.project)
     if ws is None:
-        output_fn("No brAIn workspace initialized here. Run `brAIn init` first.")
+        output_fn("No bra1n workspace initialized here. Run `bra1n init` first.")
         return 1
     st = ws.status()
     if args.json:
@@ -62,7 +62,7 @@ def _cmd_status(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
     else:
         tc = st["tier_counts"]
         output_fn(
-            f"brAIn [{st['project_name']}] ({st['project_slug']}) | lang={st['language']} | "
+            f"bra1n [{st['project_name']}] ({st['project_slug']}) | lang={st['language']} | "
             f"user={st['user_name']} | agent={st['agent_name']}\n"
             f"Cards: {st['total_cards']} (rule={tc['rule']}, semantic={tc['semantic']}, episodic={tc['episodic']}) | "
             f"Goals: {st['goals_count']}\n"
@@ -74,7 +74,7 @@ def _cmd_status(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
 def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
     ws = load_active_workspace(Path(args.dir), project_slug=args.project)
     if ws is None:
-        output_fn("No brAIn workspace initialized here. Run `brAIn init` first.")
+        output_fn("No bra1n workspace initialized here. Run `bra1n init` first.")
         return 1
     card = ws.remember(args.text, speaker=args.speaker, force_rule=bool(args.rule))
     payload = {
@@ -99,7 +99,7 @@ def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = p
 def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
     ws = load_active_workspace(Path(args.dir), project_slug=args.project)
     if ws is None:
-        output_fn("No brAIn workspace initialized here. Run `brAIn init` first.")
+        output_fn("No bra1n workspace initialized here. Run `bra1n init` first.")
         return 1
     dec = ws.recall(args.query, arm_id=args.arm, budget_total=args.budget)
     b_map = {b.card_id: b for b in dec.ranked_breakdowns}
@@ -131,7 +131,7 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         output_fn(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         output_fn(
-            f"=== brAIn recall ({dec.arm_id}) | "
+            f"=== bra1n recall ({dec.arm_id}) | "
             f"budget={dec.budget_rule_used + dec.budget_dyn_used}/{dec.budget_total} "
             f"(rule={dec.budget_rule_used}, dyn={dec.budget_dyn_used}) ==="
         )
@@ -154,8 +154,8 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="brAIn",
-        description="brAIn (Brain in AI) — Multi-Tier Cognitive Memory CLI",
+        prog="bra1n",
+        description="bra1n (Brain in AI) — Multi-Tier Cognitive Memory CLI",
     )
     parser.add_argument("--dir", default=".", help="Base directory for `.brain/` workspace (default: cwd).")
     sub = parser.add_subparsers(dest="command", required=False)
@@ -166,7 +166,7 @@ def build_parser() -> argparse.ArgumentParser:
     init_p.add_argument("--lang", choices=["en", "tr"], default="en")
     init_p.add_argument("--user", default="")
     init_p.add_argument("--context", default="")
-    init_p.add_argument("--agent", default="brAIn")
+    init_p.add_argument("--agent", default="bra1n")
     init_p.add_argument("--role", default="")
     init_p.add_argument("--tone", default="")
     init_p.add_argument("--project", default="")
@@ -174,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     init_p.add_argument("--rules", default="", help="Initial invariant rules (omega=5.0) separated by ';'.")
     init_p.add_argument("--json", action="store_true")
 
-    st_p = sub.add_parser("status", help="Show active brAIn workspace status.")
+    st_p = sub.add_parser("status", help="Show active bra1n workspace status.")
     st_p.add_argument("--dir", default=".")
     st_p.add_argument("--project", default=None)
     st_p.add_argument("--json", action="store_true")

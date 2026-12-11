@@ -1,8 +1,8 @@
-"""brAIn (Brain in AI) — Multi-Tier Cognitive Memory Architecture for LLMs."""
+"""bra1n (Brain in AI) — Multi-Tier Cognitive Memory Architecture for LLMs."""
 
 from __future__ import annotations
 
-from brain_in_ai.onboarding import (
+from bra1n.onboarding import (
     BrainProfile,
     BrainWorkspace,
     init_brain_workspace,

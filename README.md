@@ -1,12 +1,12 @@
-# brAIn — Brain in AI
+# bra1n — Brain in AI
 
 **CogMem-MCDM**: Cognitive-Inspired Multi-Criteria Decision Making (MCDM) Memory Architecture for Budgeted Long-Term LLM Conversations (TÜBİTAK 2209-A).
 
-`brAIn` replaces flat top-$k$ semantic retrieval with a strictly causal, token-budgeted memory gate that jointly scores candidate memory cards along three orthogonal axes—dense semantic relevance ($C_{\text{sem}}$), Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$)—paired with a dedicated rule-pinning budget and a deterministic single-pass contradiction gate.
+`bra1n` replaces flat top-$k$ semantic retrieval with a strictly causal, token-budgeted memory gate that jointly scores candidate memory cards along three orthogonal axes—dense semantic relevance ($C_{\text{sem}}$), Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$)—paired with a dedicated rule-pinning budget and a deterministic single-pass contradiction gate.
 
 - **Full Paper (PDF):** [paper/main.pdf](paper/main.pdf) ([LaTeX source](paper/main.tex) | [Turkish manuscript](paper/manuscript_tr.md))
 - **Benchmark & Hardware Audit:** [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md)
-- **Repository:** `https://github.com/cemyildizcy/brAIn`
+- **Repository:** `https://github.com/cemyildizcy/bra1n`
 
 ---
 
@@ -16,17 +16,17 @@ Requires Python 3.11+ (Windows PowerShell 5.1 or Linux/macOS).
 
 ```bash
 # From PyPI
-pip install brain-in-ai
+pip install bra1n
 
 # Or directly from GitHub
-pip install git+https://github.com/cemyildizcy/brAIn.git
+pip install git+https://github.com/cemyildizcy/bra1n.git
 ```
 
 For local development and running the full test suite:
 
 ```bash
-git clone https://github.com/cemyildizcy/brAIn.git
-cd brAIn
+git clone https://github.com/cemyildizcy/bra1n.git
+cd bra1n
 python -m venv .venv
 # Windows: .venv\Scripts\activate
 # Linux/macOS: source .venv/bin/activate
@@ -36,34 +36,34 @@ pytest tests/
 
 ---
 
-## Quick Start (`brAIn` CLI)
+## Quick Start (`bra1n` CLI)
 
 Initialize a project-scoped cognitive memory workspace (interactive in Turkish or English, storing initial invariant rules at `MemoryTier.RULE`, $\omega = 5.0$):
 
 ```bash
-brAIn init
+bra1n init
 ```
 
 Everyday commands:
 
 ```bash
 # Inspect workspace profile, active rules, and card counts
-brAIn status
+bra1n status
 
 # Store a new memory turn or user constraint
-brAIn remember "Always use PostgreSQL for production storage, never SQLite."
+bra1n remember "Always use PostgreSQL for production storage, never SQLite."
 
 # Retrieve ranked memory cards with explainable MCDM attribution (eta_sem, eta_temp, eta_graph)
-brAIn recall "Which database should we use in production?"
+bra1n recall "Which database should we use in production?"
 
 # Run the built-in end-to-end cognitive memory demonstration
-brAIn demo
+bra1n demo
 
 # Print architecture & version details
-brAIn info
+bra1n info
 ```
 
-*(The `cogmem` and `brain-in-ai` CLI aliases are also installed.)*
+*(The `cogmem` CLI alias is also installed.)*
 
 ---
 
@@ -143,7 +143,7 @@ Arm 5 reduces external rule contradictions consistently across both frozen 7B–
 ## Repository Structure
 
 ```text
-src/brain_in_ai/     brAIn CLI & interactive TR/EN onboarding wizard
+src/bra1n/           bra1n CLI & interactive TR/EN onboarding wizard
 src/cogmem/          Core CogMem-MCDM package (storage, cognitive, gating, embeddings, datasets, eval, stats)
 scripts/             Calibration, ablation, budget sensitivity, GPU LLM generation, stats, figures, repro
 tests/               Unit, leakage, contradiction, onboarding, and statistical test suites

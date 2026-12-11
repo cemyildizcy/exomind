@@ -1,4 +1,4 @@
-name: Publish brain-in-ai to PyPI
+name: Publish bra1n to PyPI
 
 on:
   push:
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/brain-in-ai
+      url: https://pypi.org/p/bra1n
     permissions:
       id-token: write
     steps:

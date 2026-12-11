@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "brain-in-ai"
+name = "bra1n"
 version = "0.1.0"
-description = "brAIn (Brain in AI) — Multi-Tier Cognitive Memory Architecture with Ebbinghaus Decay, Causal PPR, and Explainable MCDM Gating"
+description = "bra1n (Brain in AI) — Multi-Tier Cognitive Memory Architecture with Ebbinghaus Decay, Causal PPR, and Explainable MCDM Gating"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -52,9 +52,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/cemyildizcy/brAIn"
-Repository = "https://github.com/cemyildizcy/brAIn"
-Issues = "https://github.com/cemyildizcy/brAIn/issues"
+Homepage = "https://github.com/cemyildizcy/bra1n"
+Repository = "https://github.com/cemyildizcy/bra1n"
+Issues = "https://github.com/cemyildizcy/bra1n/issues"
 
 [project.optional-dependencies]
 dev = [
@@ -65,8 +65,7 @@ dev = [
 ]
 
 [project.scripts]
-brAIn = "brain_in_ai.cli:main"
-brain-in-ai = "brain_in_ai.cli:main"
+bra1n = "bra1n.cli:main"
 cogmem = "cogmem.cli:main"
 
 [tool.setuptools.packages.find]
