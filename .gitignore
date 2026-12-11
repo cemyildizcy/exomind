@@ -1,5 +1,6 @@
 # Python / Venv
 .venv/
+.brain/
 __pycache__/
 *.py[cod]
 *$py.class

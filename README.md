@@ -1,8 +1,69 @@
-# CogMem-MCDM
+# brAIn — Brain in AI
 
-Cognitive-Inspired Multi-Criteria Decision Making (MCDM) Memory Architecture for Large Language Models (TÜBİTAK 2209-A).
+**CogMem-MCDM**: Cognitive-Inspired Multi-Criteria Decision Making (MCDM) Memory Architecture for Budgeted Long-Term LLM Conversations (TÜBİTAK 2209-A).
 
-CogMem-MCDM replaces flat top-$k$ semantic retrieval with a strictly causal, token-budgeted memory gate that jointly scores candidate memory cards along three orthogonal axes—dense semantic relevance ($C_{\text{sem}}$), Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$)—paired with a dedicated rule-pinning budget and a deterministic single-pass contradiction gate.
+`brAIn` replaces flat top-$k$ semantic retrieval with a strictly causal, token-budgeted memory gate that jointly scores candidate memory cards along three orthogonal axes—dense semantic relevance ($C_{\text{sem}}$), Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$)—paired with a dedicated rule-pinning budget and a deterministic single-pass contradiction gate.
+
+- **Full Paper (PDF):** [paper/main.pdf](paper/main.pdf) ([LaTeX source](paper/main.tex) | [Turkish manuscript](paper/manuscript_tr.md))
+- **Benchmark & Hardware Audit:** [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md)
+- **Repository:** `https://github.com/cemyildizcy/brAIn`
+
+---
+
+## Installation
+
+Requires Python 3.11+ (Windows PowerShell 5.1 or Linux/macOS).
+
+```bash
+# From PyPI
+pip install brain-in-ai
+
+# Or directly from GitHub
+pip install git+https://github.com/cemyildizcy/brAIn.git
+```
+
+For local development and running the full test suite:
+
+```bash
+git clone https://github.com/cemyildizcy/brAIn.git
+cd brAIn
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# Linux/macOS: source .venv/bin/activate
+pip install -e ".[dev]"
+pytest tests/
+```
+
+---
+
+## Quick Start (`brAIn` CLI)
+
+Initialize a project-scoped cognitive memory workspace (interactive in Turkish or English, storing initial invariant rules at `MemoryTier.RULE`, $\omega = 5.0$):
+
+```bash
+brAIn init
+```
+
+Everyday commands:
+
+```bash
+# Inspect workspace profile, active rules, and card counts
+brAIn status
+
+# Store a new memory turn or user constraint
+brAIn remember "Always use PostgreSQL for production storage, never SQLite."
+
+# Retrieve ranked memory cards with explainable MCDM attribution (eta_sem, eta_temp, eta_graph)
+brAIn recall "Which database should we use in production?"
+
+# Run the built-in end-to-end cognitive memory demonstration
+brAIn demo
+
+# Print architecture & version details
+brAIn info
+```
+
+*(The `cogmem` and `brain-in-ai` CLI aliases are also installed.)*
 
 ---
 
@@ -20,31 +81,6 @@ $$
 - **Explainable Attribution ($\eta$):** Each selected card exposes normalized criterion contributions $\eta_{\text{sem}} + \eta_{\text{temp}} + \eta_{\text{graph}} = 1$.
 - **Strict Token Budget & Rule Pinning:** Active user constraints (`RULE`, $\omega = 5.0$) receive up to $B_{\text{rule}} \le 250$ tokens; remaining dynamic budget $B_{\text{dyn}} = B - B_{\text{rule}}$ is packed greedily by $S(c_i, q)$ with $L_{\text{used}} \le B$ enforced on 100% of queries.
 - **Contradiction Gate (Arm 5):** Deterministic single-pass check against active user rules before returning the final response, evaluated by an independent, non-circular `ExternalRuleJudge`.
-
----
-
-## Installation & CLI Usage
-
-Requires Python 3.11+ (Windows PowerShell 5.1 or Linux/macOS) and an Ollama server (`llama3:8b`, `qwen2.5:7b`, `bge-m3`) for local GPU execution.
-
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# Linux/macOS: source .venv/bin/activate
-pip install -e ".[dev]"
-```
-
-Run the test suite:
-
-```bash
-pytest tests/
-```
-
-CLI entry point:
-
-```bash
-cogmem --help
-```
 
 ---
 
@@ -75,7 +111,15 @@ All metrics below are computed programmatically from `results/raw_logs/` by `scr
 | `qwen2.5:7b` | 76.94 [68.47, 84.59]% | **71.25 [62.50, 79.86]%** | -5.69 | 0.3200 | 0.7055 | -0.204 |
 | **Pooled** | **72.85 [66.32, 80.00]%** | **66.94 [59.86, 74.31]%** | **-5.90** | **0.2352** | **0.7055** | **-0.218** |
 
-Arm 5 reduces external rule contradictions consistently across both frozen 7B–8B models (~6 pp reduction; lowest CR% of all 5 arms on `llama3:8b`), though the paired test over $N=40$ independent dialogues does not cross $\alpha = 0.05$ (`FAIL_TO_REJECT_H0b`). Full hardware telemetry, Risk R1–R4 B-plan benchmarks, and statistical tables are documented in [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md).
+Arm 5 reduces external rule contradictions consistently across both frozen 7B–8B models (~6 pp reduction; lowest CR% of all 5 arms on `llama3:8b`), though the paired test over $N=40$ independent dialogues does not cross $\alpha = 0.05$ (`FAIL_TO_REJECT_H0b`).
+
+### Publication Figures (`figures/`)
+
+- [fig1_ablation_mrr_recall.png](figures/fig1_ablation_mrr_recall.png) — 5-Arm orthogonal retrieval ablation (MRR & Recall@5 with 95% Bootstrap CIs)
+- [fig2_rule_contradiction_cr.png](figures/fig2_rule_contradiction_cr.png) — External non-circular Rule Contradiction Rate (CR%) across Arms 1–5
+- [fig3_pareto_budget_sensitivity.png](figures/fig3_pareto_budget_sensitivity.png) — RQ3 Token Budget Sensitivity & MRR–TCR Pareto frontier
+- [fig4_explainable_mcdm_eta.png](figures/fig4_explainable_mcdm_eta.png) — Explainable MCDM criterion attribution ($\eta_{\text{sem}}, \eta_{\text{temp}}, \eta_{\text{graph}}$)
+- [fig5_ebbinghaus_consolidation_ppr.png](figures/fig5_ebbinghaus_consolidation_ppr.png) — Calibrated Ebbinghaus retention curves & Risk R2 sparse CSR PPR benchmark
 
 ---
 
@@ -94,20 +138,19 @@ Arm 5 reduces external rule contradictions consistently across both frozen 7B–
   bash scripts/run_full_cloud_matrix.sh
   ```
 
-Outputs are written deterministically to `results/tables/` (CSV, JSON, Markdown, LaTeX) and `figures/` (300 DPI PNG + vector PDF).
-
 ---
 
 ## Repository Structure
 
 ```text
-src/cogmem/          Core package (storage, cognitive, gating, embeddings, datasets, eval, stats)
+src/brain_in_ai/     brAIn CLI & interactive TR/EN onboarding wizard
+src/cogmem/          Core CogMem-MCDM package (storage, cognitive, gating, embeddings, datasets, eval, stats)
 scripts/             Calibration, ablation, budget sensitivity, GPU LLM generation, stats, figures, repro
-tests/               Unit, leakage, contradiction, and statistical test suites
-results/             Frozen validation params, raw JSONL logs, and generated tables
+tests/               Unit, leakage, contradiction, onboarding, and statistical test suites
+results/             Frozen validation params, B-plan benchmarks, and generated statistical tables
 figures/             5 publication-ready figures (300 DPI PNG + vector PDF)
-paper/               IEEE LaTeX manuscript (main.tex, references.bib) and Turkish manuscript (manuscript_tr.md)
-audits/              Gate 1 & Gate 2 independent verification reports
+paper/               Compiled IEEE PDF (main.pdf), LaTeX source (main.tex, references.bib), Turkish manuscript
+audits/              Independent Gate 1, Gate 2, and Gate 3 verification reports
 ```
 
 ---
@@ -115,4 +158,4 @@ audits/              Gate 1 & Gate 2 independent verification reports
 ## Licensing
 
 - **Source Code:** MIT License ([LICENSE](LICENSE)).
-- **Datasets & External Benchmarks:** Governed by their respective upstream licenses (including CC BY-NC 4.0 for LoCoMo and MIT/research terms for MSC); see [DATA_LICENSE.md](DATA_LICENSE.md) for full attribution and usage boundaries.
+- **Datasets & External Benchmarks:** Governed by their respective upstream licenses (including CC BY-NC 4.0 for LoCoMo and MIT/research terms for MSC); see [DATA_LICENSE.md](DATA_LICENSE.md).

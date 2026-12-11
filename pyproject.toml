@@ -3,14 +3,33 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "cogmem-mcdm"
+name = "brain-in-ai"
 version = "0.1.0"
-description = "Cognitive-Inspired Multi-Criteria Decision Making Memory Architecture for LLMs (TUBITAK 2209-A)"
+description = "brAIn (Brain in AI) — Multi-Tier Cognitive Memory Architecture with Ebbinghaus Decay, Causal PPR, and Explainable MCDM Gating"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
 authors = [
     { name = "Cem Yildiz" }
+]
+keywords = [
+    "llm",
+    "cognitive-memory",
+    "mcdm",
+    "ebbinghaus",
+    "personalized-pagerank",
+    "rag",
+    "ai-agents",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
     "faiss-cpu",
@@ -26,18 +45,28 @@ dependencies = [
     "datasets",
     "pyarrow",
     "tiktoken",
+    "pyyaml",
     "matplotlib",
     "seaborn",
     "scikit-learn",
 ]
 
+[project.urls]
+Homepage = "https://github.com/cemyildizcy/brAIn"
+Repository = "https://github.com/cemyildizcy/brAIn"
+Issues = "https://github.com/cemyildizcy/brAIn/issues"
+
 [project.optional-dependencies]
 dev = [
     "pytest",
     "pytest-cov",
+    "build",
+    "twine",
 ]
 
 [project.scripts]
+brAIn = "brain_in_ai.cli:main"
+brain-in-ai = "brain_in_ai.cli:main"
 cogmem = "cogmem.cli:main"
 
 [tool.setuptools.packages.find]
