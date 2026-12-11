@@ -1,0 +1,28 @@
+{
+  "benchmark": "R2_PPR_2Stage_EgoGraph_Pruning",
+  "dataset": "locomo_test",
+  "full_sparse_ppr": {
+    "pruning_mode": "off",
+    "num_dialogues": 8,
+    "queries_per_dialogue": 10,
+    "mean_full_nodes": 1424.375,
+    "mean_active_nodes": 1424.375,
+    "mean_ppr_latency_ms": 1073.2608624999784,
+    "p95_ppr_latency_ms": 1542.0956449997445,
+    "mean_dialogue_mrr": 0.3964913498337411,
+    "mean_dialogue_recall_at_5": 0.5125
+  },
+  "ego_graph_pruned_r2_max100": {
+    "pruning_mode": "always",
+    "num_dialogues": 8,
+    "queries_per_dialogue": 10,
+    "mean_full_nodes": 1424.375,
+    "mean_active_nodes": 100.0,
+    "mean_ppr_latency_ms": 1572.54781249992,
+    "p95_ppr_latency_ms": 2122.928160000447,
+    "mean_dialogue_mrr": 0.34982553757582363,
+    "mean_dialogue_recall_at_5": 0.4625
+  },
+  "speedup_ratio": 0.6824980798477522,
+  "mrr_delta_pruned_minus_full": -0.046665812257917494
+}

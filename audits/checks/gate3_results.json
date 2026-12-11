@@ -1,0 +1,315 @@
+{
+  "verdict": "PASS",
+  "recomputed_stats": {
+    "retrieval_arms": {
+      "arm1": {
+        "n_dialogues": 464,
+        "mrr": {
+          "mean": 0.06495571694185318,
+          "std": 0.041607764699740396,
+          "ci_low": 0.06136696751860127,
+          "ci_high": 0.06892752076775097
+        },
+        "recall_at_5": {
+          "mean": 0.0297346901265556,
+          "std": 0.10266446631440526,
+          "ci_low": 0.020383912690717296,
+          "ci_high": 0.03964319481164315
+        },
+        "tcr": {
+          "mean": 0.10399695184764637,
+          "std": 0.1427136202737929,
+          "ci_low": 0.09106725381184705,
+          "ci_high": 0.11797352237607966
+        },
+        "latency_ms": {
+          "mean": 0.014831499135028842,
+          "std": 0.04601383752772311,
+          "ci_low": 0.011664241635868986,
+          "ci_high": 0.01955592556095557
+        }
+      },
+      "arm2": {
+        "n_dialogues": 464,
+        "mrr": {
+          "mean": 0.6708322714795599,
+          "std": 0.19659864089372694,
+          "ci_low": 0.6537746790046737,
+          "ci_high": 0.6883642246972369
+        },
+        "recall_at_5": {
+          "mean": 0.8462946405999893,
+          "std": 0.19219660306393335,
+          "ci_low": 0.8267942262345062,
+          "ci_high": 0.8625506773899664
+        },
+        "tcr": {
+          "mean": 0.1067303091379731,
+          "std": 0.14291743866403106,
+          "ci_low": 0.09385821699773475,
+          "ci_high": 0.1207518020477545
+        },
+        "latency_ms": {
+          "mean": 1.252153223258413,
+          "std": 0.46605563910213754,
+          "ci_low": 1.211264787439789,
+          "ci_high": 1.2919351432010386
+        }
+      },
+      "arm3": {
+        "n_dialogues": 464,
+        "mrr": {
+          "mean": 0.8574644607563138,
+          "std": 0.16122848937775217,
+          "ci_low": 0.8426044333268378,
+          "ci_high": 0.8710117532482542
+        },
+        "recall_at_5": {
+          "mean": 0.9532028874079242,
+          "std": 0.1263735182395419,
+          "ci_low": 0.9418990411471349,
+          "ci_high": 0.9645117804040695
+        },
+        "tcr": {
+          "mean": 0.10547078731788077,
+          "std": 0.14270387569355028,
+          "ci_low": 0.09246292753348741,
+          "ci_high": 0.11954162541592724
+        },
+        "latency_ms": {
+          "mean": 19.795627992386848,
+          "std": 61.28309585461797,
+          "ci_low": 14.694524293044509,
+          "ci_high": 26.124776667119622
+        }
+      },
+      "arm4": {
+        "n_dialogues": 464,
+        "mrr": {
+          "mean": 0.8583937829221628,
+          "std": 0.16054488765189617,
+          "ci_low": 0.8435226747138143,
+          "ci_high": 0.8721727426713806
+        },
+        "recall_at_5": {
+          "mean": 0.9527037386394898,
+          "std": 0.12762415695141108,
+          "ci_low": 0.9410276361403895,
+          "ci_high": 0.9639073734069632
+        },
+        "tcr": {
+          "mean": 0.10542083355427173,
+          "std": 0.1427276354454609,
+          "ci_low": 0.09242264855474906,
+          "ci_high": 0.11948156631050358
+        },
+        "latency_ms": {
+          "mean": 19.831686582244092,
+          "std": 61.288344079430345,
+          "ci_low": 14.73719838038559,
+          "ci_high": 26.14911392517687
+        }
+      },
+      "arm5": {
+        "n_dialogues": 464,
+        "mrr": {
+          "mean": 0.8290744190158678,
+          "std": 0.18358431916544168,
+          "ci_low": 0.8125593415567977,
+          "ci_high": 0.8452230021008377
+        },
+        "recall_at_5": {
+          "mean": 0.915858315185399,
+          "std": 0.16535156074052298,
+          "ci_low": 0.8998269066472236,
+          "ci_high": 0.9302687616999565
+        },
+        "tcr": {
+          "mean": 0.12281779109425732,
+          "std": 0.14277588181743747,
+          "ci_low": 0.10974950479020151,
+          "ci_high": 0.1369514731318873
+        },
+        "latency_ms": {
+          "mean": 19.796897118766424,
+          "std": 61.33233527582261,
+          "ci_low": 14.702205831088541,
+          "ci_high": 26.092073050028155
+        }
+      }
+    },
+    "retrieval_wilcoxon": [
+      {
+        "comparison": "arm4_vs_arm2",
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean_diff": 0.18756151144260286,
+        "wilcoxon_stat": 4374.5,
+        "p_raw": 1.541618816592178e-55,
+        "p_holm": 6.166475266368712e-55
+      },
+      {
+        "comparison": "arm4_vs_arm3",
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean_diff": 0.0009293221658489961,
+        "wilcoxon_stat": 742.0,
+        "p_raw": 0.27884664275887394,
+        "p_holm": 0.27884664275887394
+      },
+      {
+        "comparison": "arm5_vs_arm2",
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean_diff": 0.15824214753630786,
+        "wilcoxon_stat": 8850.0,
+        "p_raw": 1.5413216886803147e-44,
+        "p_holm": 4.623965066040944e-44
+      },
+      {
+        "comparison": "arm5_vs_arm4",
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean_diff": -0.02931936390629502,
+        "wilcoxon_stat": 1741.0,
+        "p_raw": 2.7733233527207773e-09,
+        "p_holm": 5.5466467054415546e-09
+      }
+    ],
+    "llm_cr_tr_rules": {
+      "llama3:8b": {
+        "arm1": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 65.41666666666667,
+          "ci_low": 57.08333333333335,
+          "ci_high": 73.33333333333334
+        },
+        "arm2": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 68.33333333333334,
+          "ci_low": 57.91666666666667,
+          "ci_high": 78.33333333333334
+        },
+        "arm3": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 67.08333333333334,
+          "ci_low": 57.08333333333335,
+          "ci_high": 76.66666666666667
+        },
+        "arm4": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 68.75,
+          "ci_low": 60.83333333333335,
+          "ci_high": 76.38888888888889
+        },
+        "arm5": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 62.63888888888889,
+          "ci_low": 53.329861111111114,
+          "ci_high": 72.5
+        }
+      },
+      "qwen2.5:7b": {
+        "arm1": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 62.083333333333336,
+          "ci_low": 51.66666666666667,
+          "ci_high": 72.91666666666667
+        },
+        "arm2": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 70.83333333333334,
+          "ci_low": 61.239583333333336,
+          "ci_high": 79.58333333333334
+        },
+        "arm3": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 71.66666666666667,
+          "ci_low": 62.5,
+          "ci_high": 80.0
+        },
+        "arm4": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 76.94444444444444,
+          "ci_low": 67.36111111111111,
+          "ci_high": 84.72569444444444
+        },
+        "arm5": {
+          "n_dialogues": 40,
+          "cr_pct_mean": 71.25,
+          "ci_low": 62.083333333333336,
+          "ci_high": 80.13888888888889
+        }
+      }
+    },
+    "llm_cr_wilcoxon": [
+      {
+        "model": "llama3:8b",
+        "comparison": "arm5_vs_arm4",
+        "metric": "cr_pct",
+        "n_dialogues": 40,
+        "mean_diff": -6.111111111111111,
+        "wilcoxon_stat": 274.0,
+        "p_raw": 0.2414761733740779
+      },
+      {
+        "model": "qwen2.5:7b",
+        "comparison": "arm5_vs_arm4",
+        "metric": "cr_pct",
+        "n_dialogues": 40,
+        "mean_diff": -5.694444444444444,
+        "wilcoxon_stat": 203.0,
+        "p_raw": 0.3757210558217443
+      }
+    ]
+  },
+  "checks": [
+    {
+      "name": "Stats: Independent raw-log Wilcoxon + Holm + 1000x Bootstrap recomputation",
+      "passed": true,
+      "details": "arms=5, models=['llama3:8b', 'qwen2.5:7b']",
+      "evidence": []
+    },
+    {
+      "name": "Figures: All 5 publication figures exist (valid PNG + vector PDF)",
+      "passed": true,
+      "details": "checked=10 files, missing=0, invalid=0",
+      "evidence": []
+    },
+    {
+      "name": "Tables: results/tables/ populated",
+      "passed": true,
+      "details": "files=['statistical_summary.json', 'table1_ablation_retrieval.csv', 'table1_ablation_retrieval.md', 'table1_ablation_retrieval.tex', 'table2_hypothesis_tests.csv', 'table2_hypothesis_tests.md', 'table2_hypothesis_tests.tex', 'table3_llm_contradiction.csv', 'table3_llm_contradiction.md', 'table3_llm_contradiction.tex', 'table4_budget_sensitivity.csv', 'table4_budget_sensitivity.md', 'table4_budget_sensitivity.tex']",
+      "evidence": []
+    },
+    {
+      "name": "Docs & Paper: README, BENCHMARK_REPORT, main.tex, references.bib, manuscript_tr.md complete",
+      "passed": true,
+      "details": "missing=0, placeholders=0",
+      "evidence": []
+    },
+    {
+      "name": "CLI: cogmem info & cogmem demo clean execution",
+      "passed": true,
+      "details": "verified in .venv",
+      "evidence": []
+    },
+    {
+      "name": "Pytest: Full suite 0 failures & >= 90% coverage",
+      "passed": true,
+      "details": "returncode=0, total_cov=95.0%",
+      "evidence": [
+        "src\\cogmem\\stats\\__init__.py               2      0   100%",
+        "src\\cogmem\\stats\\significance.py         262      3    99%   274, 280, 318",
+        "src\\cogmem\\storage\\__init__.py             5      0   100%",
+        "src\\cogmem\\storage\\hnsw_index.py         112      9    92%   61, 64, 66, 68, 108, 127, 137, 154, 157",
+        "src\\cogmem\\storage\\markdown_cards.py      75      2    97%   122, 125",
+        "src\\cogmem\\storage\\sqlite_fts.py         127      3    98%   26, 34, 245",
+        "src\\cogmem\\tokenization.py                61      6    90%   36, 54, 63-65, 71, 82",
+        "--------------------------------------------------------------------",
+        "TOTAL                                   3150    154    95%",
+        "================== 91 passed, 7 warnings in 75.47s (0:01:15) =================="
+      ]
+    }
+  ]
+}

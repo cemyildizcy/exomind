@@ -1,0 +1,47 @@
+{
+  "nli_model": "cross-encoder/nli-deberta-v3-small",
+  "nli_threshold": 0.85,
+  "dataset": "tr_rules_test",
+  "arm_id": "arm5",
+  "total_arm5_responses": 666,
+  "nli_secondary_checks_run": 346,
+  "nli_filtered_out_count": 293,
+  "false_positive_reduction_pct": 86.84,
+  "mean_nli_latency_ms": 210.44,
+  "deterministic_only": {
+    "tp": 270,
+    "fp": 76,
+    "tn": 91,
+    "fn": 229,
+    "precision": 0.7803,
+    "recall": 0.5411,
+    "fpr": 0.4551
+  },
+  "deterministic_plus_nli": {
+    "tp": 43,
+    "fp": 10,
+    "tn": 157,
+    "fn": 456,
+    "precision": 0.8113,
+    "recall": 0.0862,
+    "fpr": 0.0599
+  },
+  "per_model": {
+    "llama3:8b": {
+      "n": 333,
+      "det_fp": 38,
+      "nli_fp": 10,
+      "det_tp": 114,
+      "nli_tp": 43,
+      "nli_filtered": 99
+    },
+    "qwen2.5:7b": {
+      "n": 333,
+      "det_fp": 38,
+      "nli_fp": 0,
+      "det_tp": 156,
+      "nli_tp": 0,
+      "nli_filtered": 194
+    }
+  }
+}

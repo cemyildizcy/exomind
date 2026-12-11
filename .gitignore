@@ -1,0 +1,38 @@
+# Python / Venv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Large downloaded datasets, caches, and multi-MB raw JSONL logs
+.cache/
+data/raw/
+data/cache/
+data/msc/
+data/locomo/
+data/processed/
+results/raw_logs/*.jsonl
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.pkl
+*.faiss
+*.npz
+*.npy
+*.pt
+*.pth
+*.bin
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,5989 @@
+{
+  "alpha": 0.05,
+  "n_boot": 1000,
+  "seed": 42,
+  "available_artifacts": {
+    "retrieval_ablation_test.jsonl": 48855,
+    "llm_generation_test.jsonl": 2558,
+    "budget_sensitivity_test.jsonl": 65140,
+    "r2_ppr_benchmark.json": true,
+    "r3_generalization_benchmark.json": true,
+    "r4_nli_ablation.json": true,
+    "frozen_params.json": true
+  },
+  "retrieval_ablation": {
+    "n_rows": 48855,
+    "n_dialogues": 464,
+    "budget_violations": 0,
+    "overall_summaries": [
+      {
+        "group": {
+          "arm_id": "arm1"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.06495571694185318,
+        "std": 0.041607764699740396,
+        "median": 0.05447330447330447,
+        "iqr": 0.008736685463659154,
+        "ci_low": 0.06136696751860127,
+        "ci_high": 0.06892752076775097
+      },
+      {
+        "group": {
+          "arm_id": "arm1"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.0297346901265556,
+        "std": 0.10266446631440526,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.02048289055592009,
+        "ci_high": 0.03919780904918377
+      },
+      {
+        "group": {
+          "arm_id": "arm1"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.10399695184764637,
+        "std": 0.1427136202737929,
+        "median": 0.0715519978336621,
+        "iqr": 0.15322399150685684,
+        "ci_low": 0.09185319988918003,
+        "ci_high": 0.1167436705754233
+      },
+      {
+        "group": {
+          "arm_id": "arm1"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 0.014831499135028842,
+        "std": 0.04601383752772311,
+        "median": 0.008312500047698753,
+        "iqr": 0.0024416665572365073,
+        "ci_low": 0.011494393679730666,
+        "ci_high": 0.019391176848205464
+      },
+      {
+        "group": {
+          "arm_id": "arm1"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 464,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "arm_id": "arm1"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 464,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "arm_id": "arm1"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 464,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "arm_id": "arm2"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.6708322714795599,
+        "std": 0.19659864089372694,
+        "median": 0.6749999999999999,
+        "iqr": 0.27083333333333337,
+        "ci_low": 0.6518790334964413,
+        "ci_high": 0.6873186065056835
+      },
+      {
+        "group": {
+          "arm_id": "arm2"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.8462946405999893,
+        "std": 0.19219660306393335,
+        "median": 1.0,
+        "iqr": 0.25,
+        "ci_low": 0.8288354636197287,
+        "ci_high": 0.8633601801897156
+      },
+      {
+        "group": {
+          "arm_id": "arm2"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.1067303091379731,
+        "std": 0.14291743866403106,
+        "median": 0.07575205426504865,
+        "iqr": 0.1554725326623137,
+        "ci_low": 0.09379143478719267,
+        "ci_high": 0.11971338350011973
+      },
+      {
+        "group": {
+          "arm_id": "arm2"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 1.252153223258413,
+        "std": 0.46605563910213754,
+        "median": 1.1522500000940759,
+        "iqr": 0.47371250013839006,
+        "ci_low": 1.2074026037197354,
+        "ci_high": 1.2949877015496114
+      },
+      {
+        "group": {
+          "arm_id": "arm2"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 464,
+        "mean": 0.9798916521380158,
+        "std": 0.019898156649132435,
+        "median": 0.9836278586278587,
+        "iqr": 0.02008016748366037,
+        "ci_low": 0.9783007403884537,
+        "ci_high": 0.9816764159024316
+      },
+      {
+        "group": {
+          "arm_id": "arm2"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 464,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "arm_id": "arm2"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 464,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "arm_id": "arm3"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8574644607563138,
+        "std": 0.16122848937775217,
+        "median": 0.875,
+        "iqr": 0.20833333333333337,
+        "ci_low": 0.8431466519698501,
+        "ci_high": 0.8723571772992142
+      },
+      {
+        "group": {
+          "arm_id": "arm3"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9532028874079242,
+        "std": 0.1263735182395419,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9408450353259886,
+        "ci_high": 0.965083290792445
+      },
+      {
+        "group": {
+          "arm_id": "arm3"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.10547078731788077,
+        "std": 0.14270387569355028,
+        "median": 0.07477423407720976,
+        "iqr": 0.1530366323907455,
+        "ci_low": 0.09263342152168438,
+        "ci_high": 0.11927166314477951
+      },
+      {
+        "group": {
+          "arm_id": "arm3"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.795627992386848,
+        "std": 61.28309585461797,
+        "median": 11.57319583323139,
+        "iqr": 6.027266666933427,
+        "ci_low": 15.086717164374326,
+        "ci_high": 25.469375172229867
+      },
+      {
+        "group": {
+          "arm_id": "arm3"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 464,
+        "mean": 0.70285651828851,
+        "std": 0.061721429122060745,
+        "median": 0.7115912170125713,
+        "iqr": 0.06590130777750292,
+        "ci_low": 0.6971063127250634,
+        "ci_high": 0.7078864091210026
+      },
+      {
+        "group": {
+          "arm_id": "arm3"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 464,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "arm_id": "arm3"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 464,
+        "mean": 0.29546562241151375,
+        "std": 0.060638486433221214,
+        "median": 0.2880899491032394,
+        "iqr": 0.06590206887689276,
+        "ci_low": 0.2902534543307617,
+        "ci_high": 0.30066129209862474
+      },
+      {
+        "group": {
+          "arm_id": "arm4"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8583937829221628,
+        "std": 0.16054488765189617,
+        "median": 0.875,
+        "iqr": 0.2020833333333334,
+        "ci_low": 0.8442329002077108,
+        "ci_high": 0.8728516102276112
+      },
+      {
+        "group": {
+          "arm_id": "arm4"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9527037386394898,
+        "std": 0.12762415695141108,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9403288588202483,
+        "ci_high": 0.964213957946418
+      },
+      {
+        "group": {
+          "arm_id": "arm4"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.10542083355427173,
+        "std": 0.1427276354454609,
+        "median": 0.07421631996902253,
+        "iqr": 0.1537865047856149,
+        "ci_low": 0.09398083579825499,
+        "ci_high": 0.11841137724762936
+      },
+      {
+        "group": {
+          "arm_id": "arm4"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.831686582244092,
+        "std": 61.288344079430345,
+        "median": 11.54808750000787,
+        "iqr": 5.89932916663353,
+        "ci_low": 14.862615586490744,
+        "ci_high": 25.82354354971575
+      },
+      {
+        "group": {
+          "arm_id": "arm4"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 464,
+        "mean": 0.5789447691884689,
+        "std": 0.05799357282794153,
+        "median": 0.58648470214816,
+        "iqr": 0.0647410653925583,
+        "ci_low": 0.5733707540172008,
+        "ci_high": 0.5841363110098928
+      },
+      {
+        "group": {
+          "arm_id": "arm4"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 464,
+        "mean": 0.1618113078972553,
+        "std": 0.031175353569473825,
+        "median": 0.15872560077794812,
+        "iqr": 0.03635671386667996,
+        "ci_low": 0.15904539771924137,
+        "ci_high": 0.16462101885006156
+      },
+      {
+        "group": {
+          "arm_id": "arm4"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 464,
+        "mean": 0.2592439229142757,
+        "std": 0.05192476959383854,
+        "median": 0.2557746579877058,
+        "iqr": 0.054448206237390134,
+        "ci_low": 0.2546214603130925,
+        "ci_high": 0.2642234336855703
+      },
+      {
+        "group": {
+          "arm_id": "arm5"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8290744190158678,
+        "std": 0.18358431916544168,
+        "median": 0.875,
+        "iqr": 0.25,
+        "ci_low": 0.8121203692662938,
+        "ci_high": 0.8456737804055842
+      },
+      {
+        "group": {
+          "arm_id": "arm5"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.915858315185399,
+        "std": 0.16535156074052298,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.8999476778607985,
+        "ci_high": 0.9311530621732301
+      },
+      {
+        "group": {
+          "arm_id": "arm5"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.12281779109425732,
+        "std": 0.14277588181743747,
+        "median": 0.10010667906022924,
+        "iqr": 0.13998174623334356,
+        "ci_low": 0.11019529053620278,
+        "ci_high": 0.13691250534637348
+      },
+      {
+        "group": {
+          "arm_id": "arm5"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.796897118766424,
+        "std": 61.33233527582261,
+        "median": 11.53935833322824,
+        "iqr": 5.745052083454993,
+        "ci_low": 14.844024793442507,
+        "ci_high": 26.008720195354233
+      },
+      {
+        "group": {
+          "arm_id": "arm5"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 464,
+        "mean": 0.5756463487958982,
+        "std": 0.05887472086118425,
+        "median": 0.5843894205839766,
+        "iqr": 0.06821191013229155,
+        "ci_low": 0.5703681015021547,
+        "ci_high": 0.581020320782833
+      },
+      {
+        "group": {
+          "arm_id": "arm5"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 464,
+        "mean": 0.16355903496830662,
+        "std": 0.036212475991136556,
+        "median": 0.15828549535712716,
+        "iqr": 0.04078016357460029,
+        "ci_low": 0.16030690391582939,
+        "ci_high": 0.16684557214609128
+      },
+      {
+        "group": {
+          "arm_id": "arm5"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 464,
+        "mean": 0.26079461623579525,
+        "std": 0.051257817623432754,
+        "median": 0.25613967838240725,
+        "iqr": 0.057515600698911595,
+        "ci_low": 0.25629339865921874,
+        "ci_high": 0.2652611935959167
+      }
+    ],
+    "per_dataset_summaries": [
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm1"
+        },
+        "metric": "mrr",
+        "n_dialogues": 8,
+        "mean": 0.004546502389514934,
+        "std": 0.0033781967978266094,
+        "median": 0.00354202883286287,
+        "iqr": 0.0005090789301587565,
+        "ci_low": 0.0030657531266541247,
+        "ci_high": 0.007033361217453971
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm1"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 8,
+        "mean": 0.0023898051180028055,
+        "std": 0.0036621935391376735,
+        "median": 0.0006476683937823834,
+        "iqr": 0.003406475572758657,
+        "ci_low": 0.00048575129533678756,
+        "ci_high": 0.005062341858450152
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm1"
+        },
+        "metric": "tcr",
+        "n_dialogues": 8,
+        "mean": 0.9475183155439703,
+        "std": 0.013637785073876554,
+        "median": 0.9541558657480353,
+        "iqr": 0.01537123106042726,
+        "ci_low": 0.937732281863939,
+        "ci_high": 0.95554319779185
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm1"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 8,
+        "mean": 0.13024570041537967,
+        "std": 0.03670683907452262,
+        "median": 0.12110599481726413,
+        "iqr": 0.06593921369315354,
+        "ci_low": 0.10557249593490702,
+        "ci_high": 0.15247896694477298
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm1"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm1"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm1"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm2"
+        },
+        "metric": "mrr",
+        "n_dialogues": 8,
+        "mean": 0.32633544034879214,
+        "std": 0.035712669560685285,
+        "median": 0.3223567726691481,
+        "iqr": 0.023534870944623254,
+        "ci_low": 0.3063188440581027,
+        "ci_high": 0.350363974079129
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm2"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 8,
+        "mean": 0.42536693257715896,
+        "std": 0.04564621299830748,
+        "median": 0.42571617378420923,
+        "iqr": 0.07704763421145505,
+        "ci_low": 0.3959121264493676,
+        "ci_high": 0.4518728624967189
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm2"
+        },
+        "metric": "tcr",
+        "n_dialogues": 8,
+        "mean": 0.947709578931553,
+        "std": 0.013620512073589414,
+        "median": 0.9543675168825955,
+        "iqr": 0.015321330892973939,
+        "ci_low": 0.9385071754068648,
+        "ci_high": 0.9549090984518184
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm2"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 8,
+        "mean": 2.7289800047089474,
+        "std": 0.4502222145277108,
+        "median": 2.8325205547750976,
+        "iqr": 0.4888867672788928,
+        "ci_low": 2.429359169118261,
+        "ci_high": 2.9971982596775346
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm2"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 8,
+        "mean": 0.9996528332424547,
+        "std": 0.00042929043059454904,
+        "median": 0.9997625396675067,
+        "iqr": 0.00020122278846335107,
+        "ci_low": 0.9993326316253375,
+        "ci_high": 0.9998610354077194
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm2"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm2"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm3"
+        },
+        "metric": "mrr",
+        "n_dialogues": 8,
+        "mean": 0.4078019682606939,
+        "std": 0.0321624439460794,
+        "median": 0.403556390263033,
+        "iqr": 0.02974562397529784,
+        "ci_low": 0.38935413523120443,
+        "ci_high": 0.43006711225825195
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm3"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 8,
+        "mean": 0.5079896918818247,
+        "std": 0.039321137963222154,
+        "median": 0.5023281766175167,
+        "iqr": 0.030007691718268337,
+        "ci_low": 0.4844322559063605,
+        "ci_high": 0.5334374711897887
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm3"
+        },
+        "metric": "tcr",
+        "n_dialogues": 8,
+        "mean": 0.9476421967279045,
+        "std": 0.013638877765026994,
+        "median": 0.9543005460296836,
+        "iqr": 0.01534434967620868,
+        "ci_low": 0.9380827714114549,
+        "ci_high": 0.9548727295750554
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm3"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 8,
+        "mean": 445.5223492538866,
+        "std": 190.28974687437415,
+        "median": 505.3516488074664,
+        "iqr": 203.37171263450915,
+        "ci_low": 314.47662203598765,
+        "ci_high": 569.663248005689
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm3"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 8,
+        "mean": 0.4518077245496563,
+        "std": 0.029792118697848282,
+        "median": 0.45589554636963503,
+        "iqr": 0.016627461310690483,
+        "ci_low": 0.4308854436227941,
+        "ci_high": 0.47015159307975524
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm3"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm3"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 8,
+        "mean": 0.5481177605811669,
+        "std": 0.029755764254391075,
+        "median": 0.5440335919523603,
+        "iqr": 0.016687891574166502,
+        "ci_low": 0.5297005891643308,
+        "ci_high": 0.5670068232259554
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm4"
+        },
+        "metric": "mrr",
+        "n_dialogues": 8,
+        "mean": 0.40727669789147963,
+        "std": 0.03238823247816522,
+        "median": 0.40408172767541034,
+        "iqr": 0.03298835903170799,
+        "ci_low": 0.38877952100657964,
+        "ci_high": 0.42917744606718305
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm4"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 8,
+        "mean": 0.49987239664596217,
+        "std": 0.04377240949307337,
+        "median": 0.49487108210458464,
+        "iqr": 0.03262437069252572,
+        "ci_low": 0.4735111839443927,
+        "ci_high": 0.5286519579598986
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm4"
+        },
+        "metric": "tcr",
+        "n_dialogues": 8,
+        "mean": 0.9476525806758054,
+        "std": 0.01363044559953179,
+        "median": 0.9543053579234155,
+        "iqr": 0.015353326631889486,
+        "ci_low": 0.9382392280168544,
+        "ci_high": 0.9548587056926936
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm4"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 8,
+        "mean": 445.625964479719,
+        "std": 190.24335139589846,
+        "median": 505.2960680657395,
+        "iqr": 203.64569054911192,
+        "ci_low": 323.755260112979,
+        "ci_high": 558.9984504632362
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm4"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 8,
+        "mean": 0.3749996328672531,
+        "std": 0.026065783687242768,
+        "median": 0.37775597628516705,
+        "iqr": 0.012235933888751493,
+        "ci_low": 0.35946734785610074,
+        "ci_high": 0.3910969916561969
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm4"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 8,
+        "mean": 0.1266123089849167,
+        "std": 0.006922007638908611,
+        "median": 0.1257088363811263,
+        "iqr": 0.008859243779223813,
+        "ci_low": 0.1223523250798023,
+        "ci_high": 0.1315527412144081
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm4"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 8,
+        "mean": 0.49838805814783016,
+        "std": 0.023070413379438437,
+        "median": 0.4957152265164039,
+        "iqr": 0.021461148403296215,
+        "ci_low": 0.4832984429270568,
+        "ci_high": 0.5133650014721364
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm5"
+        },
+        "metric": "mrr",
+        "n_dialogues": 8,
+        "mean": 0.34604867124644834,
+        "std": 0.04692652883546492,
+        "median": 0.35438430105151664,
+        "iqr": 0.04012364404739566,
+        "ci_low": 0.31308642780565404,
+        "ci_high": 0.37264239933724186
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm5"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 8,
+        "mean": 0.4288100585309235,
+        "std": 0.06451752229707097,
+        "median": 0.4083042685050607,
+        "iqr": 0.09323580769173584,
+        "ci_low": 0.3889451719999609,
+        "ci_high": 0.47099151183190235
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm5"
+        },
+        "metric": "tcr",
+        "n_dialogues": 8,
+        "mean": 0.9476076642511606,
+        "std": 0.013676537054170523,
+        "median": 0.9542700708349894,
+        "iqr": 0.015394142757713891,
+        "ci_low": 0.9380179698180332,
+        "ci_high": 0.9552203723606858
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm5"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 8,
+        "mean": 445.9231124029029,
+        "std": 190.35279675869472,
+        "median": 505.929426673342,
+        "iqr": 203.7420170967094,
+        "ci_low": 327.924344756363,
+        "ci_high": 572.8350523235091
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm5"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 8,
+        "mean": 0.4029319971083868,
+        "std": 0.02712545026162478,
+        "median": 0.4072628307515537,
+        "iqr": 0.013463280749896112,
+        "ci_low": 0.3844329649291035,
+        "ci_high": 0.4197787314044418
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm5"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 8,
+        "mean": 0.11042933475499284,
+        "std": 0.00424776957274829,
+        "median": 0.1105884835252906,
+        "iqr": 0.0056143235859866525,
+        "ci_low": 0.10760599737227305,
+        "ci_high": 0.11314856613925169
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "arm_id": "arm5"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 8,
+        "mean": 0.4866386681366204,
+        "std": 0.02576287983468481,
+        "median": 0.48157156786974115,
+        "iqr": 0.013647444327454183,
+        "ci_low": 0.47146403001755516,
+        "ci_high": 0.5032156816729219
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm1"
+        },
+        "metric": "mrr",
+        "n_dialogues": 416,
+        "mean": 0.05361317461996094,
+        "std": 0.007125677680205504,
+        "median": 0.053918650793650796,
+        "iqr": 0.00766031488506333,
+        "ci_low": 0.052904724480342676,
+        "ci_high": 0.05427222934918995
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm1"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 416,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm1"
+        },
+        "metric": "tcr",
+        "n_dialogues": 416,
+        "mean": 0.09777509406960615,
+        "std": 0.08900732688902227,
+        "median": 0.0815232039705856,
+        "iqr": 0.13624312712348446,
+        "ci_low": 0.08975950290495067,
+        "ci_high": 0.10561877165771864
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm1"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 416,
+        "mean": 0.013266466332413239,
+        "std": 0.044997649007561376,
+        "median": 0.008416666749629561,
+        "iqr": 0.002229166606563618,
+        "ci_low": 0.01026059043459563,
+        "ci_high": 0.01895106168007397
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm1"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 416,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm1"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 416,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm1"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 416,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm2"
+        },
+        "metric": "mrr",
+        "n_dialogues": 416,
+        "mean": 0.6759804600867944,
+        "std": 0.18971709828195793,
+        "median": 0.6812500000000001,
+        "iqr": 0.27083333333333337,
+        "ci_low": 0.6574984297603761,
+        "ci_high": 0.6931156808046074
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm2"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 416,
+        "mean": 0.8677884615384616,
+        "std": 0.17769179615491526,
+        "median": 1.0,
+        "iqr": 0.25,
+        "ci_low": 0.8503455528846153,
+        "ci_high": 0.8840144230769231
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm2"
+        },
+        "metric": "tcr",
+        "n_dialogues": 416,
+        "mean": 0.10082016059751706,
+        "std": 0.08954375234302496,
+        "median": 0.08633996173628386,
+        "iqr": 0.13287423533614984,
+        "ci_low": 0.09218036019463466,
+        "ci_high": 0.10931594230900961
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm2"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 416,
+        "mean": 1.2707659054366873,
+        "std": 0.4125290495879337,
+        "median": 1.1917791667504691,
+        "iqr": 0.44865208324533035,
+        "ci_low": 1.2335309264842458,
+        "ci_high": 1.3085369781517822
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm2"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 416,
+        "mean": 0.9845950146163845,
+        "std": 0.011453774428257575,
+        "median": 0.986111111111111,
+        "iqr": 0.01910418523469981,
+        "ci_low": 0.9834823034193286,
+        "ci_high": 0.9856770295292516
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm2"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 416,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm2"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 416,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm3"
+        },
+        "metric": "mrr",
+        "n_dialogues": 416,
+        "mean": 0.8854383747262352,
+        "std": 0.12540655621935953,
+        "median": 0.875,
+        "iqr": 0.171875,
+        "ci_low": 0.8732724747207921,
+        "ci_high": 0.8974860106256591
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm3"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 416,
+        "mean": 0.984375,
+        "std": 0.06302490423806185,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9777644230769231,
+        "ci_high": 0.9903846153846154
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm3"
+        },
+        "metric": "tcr",
+        "n_dialogues": 416,
+        "mean": 0.09941660514825346,
+        "std": 0.08908072200415307,
+        "median": 0.08393064361742561,
+        "iqr": 0.1348797840213201,
+        "ci_low": 0.09129425713911606,
+        "ci_high": 0.10760632032972069
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm3"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 416,
+        "mean": 12.406397155426308,
+        "std": 4.733174278647986,
+        "median": 11.579824999936744,
+        "iqr": 5.60176666709822,
+        "ci_low": 11.96126756306196,
+        "ci_high": 12.843906283530163
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm3"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 416,
+        "mean": 0.7161028292745985,
+        "std": 0.04337464480491318,
+        "median": 0.718873301474477,
+        "iqr": 0.06090447123617515,
+        "ci_low": 0.7120499383020842,
+        "ci_high": 0.720395098220653
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm3"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 416,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm3"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 416,
+        "mean": 0.2837144897719083,
+        "std": 0.04336934675075496,
+        "median": 0.281126698525523,
+        "iqr": 0.06007258918546626,
+        "ci_low": 0.2797590114347085,
+        "ci_high": 0.28789476645479484
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm4"
+        },
+        "metric": "mrr",
+        "n_dialogues": 416,
+        "mean": 0.8865918653328511,
+        "std": 0.12400692066539447,
+        "median": 0.875,
+        "iqr": 0.16666666666666663,
+        "ci_low": 0.8747927224685037,
+        "ci_high": 0.8975690755141627
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm4"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 416,
+        "mean": 0.984375,
+        "std": 0.06302490423806185,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9783653846153846,
+        "ci_high": 0.9903846153846154
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm4"
+        },
+        "metric": "tcr",
+        "n_dialogues": 416,
+        "mean": 0.09936068779753758,
+        "std": 0.08911750045558309,
+        "median": 0.08403603990747618,
+        "iqr": 0.1350064284085554,
+        "ci_low": 0.0907110720334208,
+        "ci_high": 0.10760465998147475
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm4"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 416,
+        "mean": 12.456081149809668,
+        "std": 4.721502143698243,
+        "median": 11.55402083353844,
+        "iqr": 5.506462500098525,
+        "ci_low": 11.996999129064852,
+        "ci_high": 12.931866485338002
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm4"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 416,
+        "mean": 0.591691626530475,
+        "std": 0.041871750436397806,
+        "median": 0.5931582829215474,
+        "iqr": 0.055084327402387,
+        "ci_low": 0.5875244827074367,
+        "ci_high": 0.5958470088393947
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm4"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 416,
+        "mean": 0.15763221386152051,
+        "std": 0.02440105601380707,
+        "median": 0.15608115029370842,
+        "iqr": 0.033835179277686395,
+        "ci_low": 0.15530428621535164,
+        "ci_high": 0.16006386233306505
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm4"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 416,
+        "mean": 0.25067615960800443,
+        "std": 0.03842218564314143,
+        "median": 0.2511503605508403,
+        "iqr": 0.050920247271931646,
+        "ci_low": 0.2472414074488669,
+        "ci_high": 0.2542869365986757
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm5"
+        },
+        "metric": "mrr",
+        "n_dialogues": 416,
+        "mean": 0.8577646095224221,
+        "std": 0.1520416839510083,
+        "median": 0.875,
+        "iqr": 0.23489583333333341,
+        "ci_low": 0.8441490394371255,
+        "ci_high": 0.8720301692664976
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm5"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 416,
+        "mean": 0.9483173076923077,
+        "std": 0.12037914116421003,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9362980769230769,
+        "ci_high": 0.9591346153846154
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm5"
+        },
+        "metric": "tcr",
+        "n_dialogues": 416,
+        "mean": 0.10911841432881114,
+        "std": 0.08790721150767311,
+        "median": 0.10100467493681889,
+        "iqr": 0.13176659107214683,
+        "ci_low": 0.10125845178333163,
+        "ci_high": 0.1176280678877725
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm5"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 416,
+        "mean": 12.422913681875185,
+        "std": 4.69655516809803,
+        "median": 11.578229166389065,
+        "iqr": 5.480395833236193,
+        "ci_low": 11.980218582714093,
+        "ci_high": 12.869970479757109
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm5"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 416,
+        "mean": 0.5887853755358208,
+        "std": 0.044155474916650436,
+        "median": 0.5911650693875016,
+        "iqr": 0.06070589498631496,
+        "ci_low": 0.5846901408523851,
+        "ci_high": 0.5929026254463777
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm5"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 416,
+        "mean": 0.15774015600048366,
+        "std": 0.026115900264192433,
+        "median": 0.15651325381549447,
+        "iqr": 0.036674675274539964,
+        "ci_low": 0.15527841809816595,
+        "ci_high": 0.16031597141155862
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "arm_id": "arm5"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 416,
+        "mean": 0.25347446846369553,
+        "std": 0.03946214205986877,
+        "median": 0.2538039703598951,
+        "iqr": 0.050814974710992555,
+        "ci_low": 0.24985497338771895,
+        "ci_high": 0.25725308621698345
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm1"
+        },
+        "metric": "mrr",
+        "n_dialogues": 40,
+        "mean": 0.19499999999999998,
+        "std": 0.02332722752835287,
+        "median": 0.2,
+        "iqr": 0.0,
+        "ci_low": 0.18833333333333332,
+        "ci_high": 0.20222222222222222
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm1"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 40,
+        "mean": 0.34444444444444444,
+        "std": 0.11815292615976108,
+        "median": 0.4444444444444444,
+        "iqr": 0.16666666666666663,
+        "ci_low": 0.3082986111111111,
+        "ci_high": 0.37777777777777777
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm1"
+        },
+        "metric": "tcr",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm1"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 40,
+        "mean": 0.008025000026160948,
+        "std": 0.023283654793099417,
+        "median": 0.003769444447243586,
+        "iqr": 0.0008750002456913027,
+        "ci_low": 0.0038516909691881872,
+        "ci_high": 0.018581333351587796
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm1"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm1"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm1"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm2"
+        },
+        "metric": "mrr",
+        "n_dialogues": 40,
+        "mean": 0.6861904761904761,
+        "std": 0.22530278008432045,
+        "median": 0.6805555555555556,
+        "iqr": 0.30972222222222223,
+        "ci_low": 0.6188169642857143,
+        "ci_high": 0.7507013888888889
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm2"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 40,
+        "mean": 0.7069444444444445,
+        "std": 0.2024648289561157,
+        "median": 0.7222222222222222,
+        "iqr": 0.2777777777777778,
+        "ci_low": 0.6458333333333334,
+        "ci_high": 0.7680555555555555
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm2"
+        },
+        "metric": "tcr",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm2"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 40,
+        "mean": 0.7632159723142549,
+        "std": 0.1873505220367488,
+        "median": 0.7288499999857676,
+        "iqr": 0.20312361108507404,
+        "ci_low": 0.7065271598534967,
+        "ci_high": 0.8236722674259529
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm2"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 40,
+        "mean": 0.9270244461420933,
+        "std": 0.01103569189194115,
+        "median": 0.9285714285714286,
+        "iqr": 0.0,
+        "ci_low": 0.9235007639419404,
+        "ci_high": 0.930348309778457
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm2"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm2"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm3"
+        },
+        "metric": "mrr",
+        "n_dialogues": 40,
+        "mean": 0.656468253968254,
+        "std": 0.22317984765770016,
+        "median": 0.6388888888888888,
+        "iqr": 0.2936507936507936,
+        "ci_low": 0.5858268849206348,
+        "ci_high": 0.7260620039682539
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm3"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 40,
+        "mean": 0.7180555555555556,
+        "std": 0.1982782409697005,
+        "median": 0.7222222222222222,
+        "iqr": 0.33333333333333326,
+        "ci_low": 0.6555555555555556,
+        "ci_high": 0.776423611111111
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm3"
+        },
+        "metric": "tcr",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm3"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 40,
+        "mean": 11.498284444476464,
+        "std": 4.1412688654340535,
+        "median": 9.827583332985846,
+        "iqr": 4.64358472097754,
+        "ci_low": 10.296664020959806,
+        "ci_high": 12.782887066069197
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm3"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 40,
+        "mean": 0.6153046427809612,
+        "std": 0.048839547650489486,
+        "median": 0.6135087496949756,
+        "iqr": 0.057526045373615275,
+        "ci_low": 0.6010045045003393,
+        "ci_high": 0.629774295541364
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm3"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm3"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 40,
+        "mean": 0.3671469742294794,
+        "std": 0.060352187183811204,
+        "median": 0.37091389789534274,
+        "iqr": 0.05671863979066677,
+        "ci_low": 0.3491744691930959,
+        "ci_high": 0.3857076944368521
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm4"
+        },
+        "metric": "mrr",
+        "n_dialogues": 40,
+        "mean": 0.6553571428571429,
+        "std": 0.22284810329333268,
+        "median": 0.6388888888888888,
+        "iqr": 0.2936507936507936,
+        "ci_low": 0.584219742063492,
+        "ci_high": 0.727642857142857
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm4"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 40,
+        "mean": 0.7138888888888889,
+        "std": 0.19874168899026542,
+        "median": 0.7222222222222222,
+        "iqr": 0.33333333333333326,
+        "ci_low": 0.6541666666666666,
+        "ci_high": 0.7708680555555555
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm4"
+        },
+        "metric": "tcr",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm4"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 40,
+        "mean": 11.379127500067119,
+        "std": 4.0999235863120775,
+        "median": 9.815977778291401,
+        "iqr": 4.510416666713962,
+        "ci_low": 10.163542347438861,
+        "ci_high": 12.679405711791924
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm4"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 40,
+        "mean": 0.4871664800958492,
+        "std": 0.047383600193905674,
+        "median": 0.4943303027769368,
+        "iqr": 0.04497064611007917,
+        "ci_low": 0.47265459815835137,
+        "ci_high": 0.5011969906498582
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm4"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 40,
+        "mean": 0.21231368565136455,
+        "std": 0.046233249093545974,
+        "median": 0.20132388638969434,
+        "iqr": 0.0407004720884688,
+        "ci_low": 0.19888056190901424,
+        "ci_high": 0.2261504316021044
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm4"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 40,
+        "mean": 0.30051983425278633,
+        "std": 0.04407226206661632,
+        "median": 0.30547384117954723,
+        "iqr": 0.05778631816070812,
+        "ci_low": 0.28613121480794407,
+        "ci_high": 0.3144938782061814
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm5"
+        },
+        "metric": "mrr",
+        "n_dialogues": 40,
+        "mean": 0.6273015873015874,
+        "std": 0.23524812448102284,
+        "median": 0.611111111111111,
+        "iqr": 0.3402777777777777,
+        "ci_low": 0.5525178571428572,
+        "ci_high": 0.7058353174603175
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm5"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 40,
+        "mean": 0.6756944444444445,
+        "std": 0.2249113908739528,
+        "median": 0.625,
+        "iqr": 0.4444444444444444,
+        "ci_low": 0.6117881944444444,
+        "ci_high": 0.7458333333333333
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm5"
+        },
+        "metric": "tcr",
+        "n_dialogues": 40,
+        "mean": 0.1003333348235168,
+        "std": 0.13295619995645616,
+        "median": 0.0,
+        "iqr": 0.1863086946181027,
+        "ci_low": 0.05910776409168013,
+        "ci_high": 0.1421985041633639
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm5"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 40,
+        "mean": 11.261081805608026,
+        "std": 4.082861666265678,
+        "median": 9.64117222206874,
+        "iqr": 4.630544444050125,
+        "ci_low": 10.058811888926456,
+        "ci_high": 12.675025204875995
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm5"
+        },
+        "metric": "eta_sem",
+        "n_dialogues": 40,
+        "mean": 0.4735433410382056,
+        "std": 0.040232835346347445,
+        "median": 0.4682241206305282,
+        "iqr": 0.04957982726465193,
+        "ci_low": 0.46153976389889206,
+        "ci_high": 0.48514836364175884
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm5"
+        },
+        "metric": "eta_temp",
+        "n_dialogues": 40,
+        "mean": 0.2347013162763277,
+        "std": 0.046647179959993595,
+        "median": 0.22714452170360477,
+        "iqr": 0.04274910047650843,
+        "ci_low": 0.22082342064165192,
+        "ci_high": 0.2491290874388454
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "arm_id": "arm5"
+        },
+        "metric": "eta_graph",
+        "n_dialogues": 40,
+        "mean": 0.29175534268546666,
+        "std": 0.049841309377484426,
+        "median": 0.2978093099400745,
+        "iqr": 0.047486010490689234,
+        "ci_low": 0.2770020251552825,
+        "ci_high": 0.30644405086892895
+      }
+    ],
+    "h1a": {
+      "hypothesis_id": "H1a",
+      "null_hypothesis": "H0a: Arm 4 (Full Cognitive MCDM) does not improve conversation-level MRR over Arm 2 (Semantic-Only) or Arm 3 (Semantic+Graph without Decay), or fails TCR >= 35%.",
+      "alt_hypothesis": "H1a: Arm 4 significantly improves conversation-level MRR over both Arm 2 and Arm 3 (Holm-Bonferroni adjusted p < 0.05) while maintaining TCR >= 35%.",
+      "supported": false,
+      "decision": "FAIL_TO_REJECT_H0a",
+      "alpha": 0.05,
+      "criteria_checks": {
+        "arm4_gt_arm2_mrr_significant": true,
+        "arm4_gt_arm3_mrr_significant": false,
+        "arm4_tcr_meets_threshold": false
+      },
+      "comparisons": [
+        {
+          "comparison_id": "H1a_arm4_vs_arm2_mrr",
+          "metric": "mrr",
+          "arm_a": "arm4",
+          "arm_b": "arm2",
+          "scope": "overall",
+          "n_dialogues": 464,
+          "mean_a": 0.8583937829221628,
+          "mean_b": 0.6708322714795599,
+          "mean_diff": 0.18756151144260286,
+          "diff_ci_low": 0.16984265071543328,
+          "diff_ci_high": 0.20329413618665076,
+          "wilcoxon_stat": 4374.5,
+          "p_raw": 1.541618816592178e-55,
+          "p_holm": 3.083237633184356e-55,
+          "reject_h0": true,
+          "rank_biserial": 0.895652692468245,
+          "all_zero_diff": false,
+          "alpha": 0.05
+        },
+        {
+          "comparison_id": "H1a_arm4_vs_arm3_mrr",
+          "metric": "mrr",
+          "arm_a": "arm4",
+          "arm_b": "arm3",
+          "scope": "overall",
+          "n_dialogues": 464,
+          "mean_a": 0.8583937829221628,
+          "mean_b": 0.8574644607563138,
+          "mean_diff": 0.0009293221658489961,
+          "diff_ci_low": -0.00179064231031196,
+          "diff_ci_high": 0.003411704477818044,
+          "wilcoxon_stat": 742.0,
+          "p_raw": 0.27884664275887394,
+          "p_holm": 0.27884664275887394,
+          "reject_h0": false,
+          "rank_biserial": 0.1615819209039548,
+          "all_zero_diff": false,
+          "alpha": 0.05
+        }
+      ],
+      "extra": {
+        "tcr_threshold": 0.35,
+        "arm4_tcr_bootstrap": {
+          "mean": 0.10542083355427173,
+          "ci_low": 0.09363071070200955,
+          "ci_high": 0.11850354128416545,
+          "std_err": 0.006438381456833406,
+          "n": 464,
+          "n_boot": 1000,
+          "ci_level": 0.95,
+          "seed": 141
+        }
+      }
+    },
+    "paired_comparisons": [
+      {
+        "comparison_id": "overall_arm4_vs_arm1_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm1",
+        "scope": "overall",
+        "n_dialogues": 464,
+        "mean_a": 0.8583937829221628,
+        "mean_b": 0.06495571694185318,
+        "mean_diff": 0.7934380659803096,
+        "diff_ci_low": 0.7771197097932302,
+        "diff_ci_high": 0.808924975345475,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 9.571066739911525e-78,
+        "p_holm": 2.1056346827805354e-76,
+        "reject_h0": true,
+        "rank_biserial": 1.0,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "overall_arm4_vs_arm2_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm2",
+        "scope": "overall",
+        "n_dialogues": 464,
+        "mean_a": 0.8583937829221628,
+        "mean_b": 0.6708322714795599,
+        "mean_diff": 0.18756151144260286,
+        "diff_ci_low": 0.16965128370359178,
+        "diff_ci_high": 0.20501017208385108,
+        "wilcoxon_stat": 4374.5,
+        "p_raw": 1.541618816592178e-55,
+        "p_holm": 2.929075751525138e-54,
+        "reject_h0": true,
+        "rank_biserial": 0.895652692468245,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "overall_arm4_vs_arm3_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm3",
+        "scope": "overall",
+        "n_dialogues": 464,
+        "mean_a": 0.8583937829221628,
+        "mean_b": 0.8574644607563138,
+        "mean_diff": 0.0009293221658489961,
+        "diff_ci_low": -0.001600254782271463,
+        "diff_ci_high": 0.003580068132315517,
+        "wilcoxon_stat": 742.0,
+        "p_raw": 0.27884664275887394,
+        "p_holm": 1.0,
+        "reject_h0": false,
+        "rank_biserial": 0.1615819209039548,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "overall_arm4_vs_arm1_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm1",
+        "scope": "overall",
+        "n_dialogues": 464,
+        "mean_a": 0.9527037386394898,
+        "mean_b": 0.0297346901265556,
+        "mean_diff": 0.9229690485129342,
+        "diff_ci_low": 0.9033562673755984,
+        "diff_ci_high": 0.9416112668605037,
+        "wilcoxon_stat": 3.0,
+        "p_raw": 7.516761908623068e-91,
+        "p_holm": 1.804022858069536e-89,
+        "reject_h0": true,
+        "rank_biserial": 0.9999439005918488,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "overall_arm4_vs_arm2_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm2",
+        "scope": "overall",
+        "n_dialogues": 464,
+        "mean_a": 0.9527037386394898,
+        "mean_b": 0.8462946405999893,
+        "mean_diff": 0.10640909803950044,
+        "diff_ci_low": 0.09022647111114973,
+        "diff_ci_high": 0.12054321915941377,
+        "wilcoxon_stat": 1116.0,
+        "p_raw": 1.28919571767121e-28,
+        "p_holm": 2.191632720041057e-27,
+        "reject_h0": true,
+        "rank_biserial": 0.8843882730757278,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "overall_arm4_vs_arm3_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm3",
+        "scope": "overall",
+        "n_dialogues": 464,
+        "mean_a": 0.9527037386394898,
+        "mean_b": 0.9532028874079242,
+        "mean_diff": -0.000499148768434411,
+        "diff_ci_low": -0.0013014646760090257,
+        "diff_ci_high": -5.795891191175559e-05,
+        "wilcoxon_stat": 1.0,
+        "p_raw": 0.010862224704815628,
+        "p_holm": 0.109375,
+        "reject_h0": false,
+        "rank_biserial": -0.9555555555555556,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "locomo_arm4_vs_arm1_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm1",
+        "scope": "locomo",
+        "n_dialogues": 8,
+        "mean_a": 0.40727669789147963,
+        "mean_b": 0.004546502389514934,
+        "mean_diff": 0.4027301955019647,
+        "diff_ci_low": 0.3840665804869792,
+        "diff_ci_high": 0.42539231579365966,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 0.0078125,
+        "p_holm": 0.109375,
+        "reject_h0": false,
+        "rank_biserial": 1.0,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "locomo_arm4_vs_arm2_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm2",
+        "scope": "locomo",
+        "n_dialogues": 8,
+        "mean_a": 0.40727669789147963,
+        "mean_b": 0.32633544034879214,
+        "mean_diff": 0.08094125754268752,
+        "diff_ci_low": 0.06603024377300655,
+        "diff_ci_high": 0.09231874399725241,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 0.0078125,
+        "p_holm": 0.109375,
+        "reject_h0": false,
+        "rank_biserial": 1.0,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "locomo_arm4_vs_arm3_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm3",
+        "scope": "locomo",
+        "n_dialogues": 8,
+        "mean_a": 0.40727669789147963,
+        "mean_b": 0.4078019682606939,
+        "mean_diff": -0.0005252703692142716,
+        "diff_ci_low": -0.002222531665915929,
+        "diff_ci_high": 0.0010607285100937508,
+        "wilcoxon_stat": 14.0,
+        "p_raw": 0.640625,
+        "p_holm": 1.0,
+        "reject_h0": false,
+        "rank_biserial": -0.2222222222222222,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "locomo_arm4_vs_arm1_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm1",
+        "scope": "locomo",
+        "n_dialogues": 8,
+        "mean_a": 0.49987239664596217,
+        "mean_b": 0.0023898051180028055,
+        "mean_diff": 0.4974825915279594,
+        "diff_ci_low": 0.47198867304425296,
+        "diff_ci_high": 0.5260616838860055,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 0.0078125,
+        "p_holm": 0.109375,
+        "reject_h0": false,
+        "rank_biserial": 1.0,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "locomo_arm4_vs_arm2_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm2",
+        "scope": "locomo",
+        "n_dialogues": 8,
+        "mean_a": 0.49987239664596217,
+        "mean_b": 0.42536693257715896,
+        "mean_diff": 0.07450546406880318,
+        "diff_ci_low": 0.05349738479559266,
+        "diff_ci_high": 0.09474223982965897,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 0.0078125,
+        "p_holm": 0.109375,
+        "reject_h0": false,
+        "rank_biserial": 1.0,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "locomo_arm4_vs_arm3_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm3",
+        "scope": "locomo",
+        "n_dialogues": 8,
+        "mean_a": 0.49987239664596217,
+        "mean_b": 0.5079896918818247,
+        "mean_diff": -0.008117295235862507,
+        "diff_ci_low": -0.011904632843163364,
+        "diff_ci_high": -0.0040145904712441454,
+        "wilcoxon_stat": 1.0,
+        "p_raw": 0.015625,
+        "p_holm": 0.140625,
+        "reject_h0": false,
+        "rank_biserial": -0.9444444444444444,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "msc_arm4_vs_arm1_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm1",
+        "scope": "msc",
+        "n_dialogues": 416,
+        "mean_a": 0.8865918653328511,
+        "mean_b": 0.05361317461996094,
+        "mean_diff": 0.8329786907128901,
+        "diff_ci_low": 0.8204902074938156,
+        "diff_ci_high": 0.8446691341677268,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 6.635498538331568e-70,
+        "p_holm": 1.3934546930496294e-68,
+        "reject_h0": true,
+        "rank_biserial": 1.0,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "msc_arm4_vs_arm2_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm2",
+        "scope": "msc",
+        "n_dialogues": 416,
+        "mean_a": 0.8865918653328511,
+        "mean_b": 0.6759804600867944,
+        "mean_diff": 0.21061140524605665,
+        "diff_ci_low": 0.19265323185401392,
+        "diff_ci_high": 0.22871823481989736,
+        "wilcoxon_stat": 1564.5,
+        "p_raw": 2.2799101556863054e-57,
+        "p_holm": 4.55982031137261e-56,
+        "reject_h0": true,
+        "rank_biserial": 0.9548992476001038,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "msc_arm4_vs_arm3_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm3",
+        "scope": "msc",
+        "n_dialogues": 416,
+        "mean_a": 0.8865918653328511,
+        "mean_b": 0.8854383747262352,
+        "mean_diff": 0.0011534906066156072,
+        "diff_ci_low": -0.001761928184329024,
+        "diff_ci_high": 0.0040954733784511425,
+        "wilcoxon_stat": 438.0,
+        "p_raw": 0.17958911152874046,
+        "p_holm": 1.0,
+        "reject_h0": false,
+        "rank_biserial": 0.22340425531914893,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "msc_arm4_vs_arm1_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm1",
+        "scope": "msc",
+        "n_dialogues": 416,
+        "mean_a": 0.984375,
+        "mean_b": 0.0,
+        "mean_diff": 0.984375,
+        "diff_ci_low": 0.9783653846153846,
+        "diff_ci_high": 0.9897836538461539,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 1.1976448716838536e-87,
+        "p_holm": 2.7545832048728633e-86,
+        "reject_h0": true,
+        "rank_biserial": 1.0,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "msc_arm4_vs_arm2_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm2",
+        "scope": "msc",
+        "n_dialogues": 416,
+        "mean_a": 0.984375,
+        "mean_b": 0.8677884615384616,
+        "mean_diff": 0.11658653846153846,
+        "diff_ci_low": 0.09975961538461539,
+        "diff_ci_high": 0.13401442307692307,
+        "wilcoxon_stat": 250.0,
+        "p_raw": 2.260597912657323e-29,
+        "p_holm": 4.069076242783181e-28,
+        "reject_h0": true,
+        "rank_biserial": 0.9616593819492371,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "msc_arm4_vs_arm3_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm3",
+        "scope": "msc",
+        "n_dialogues": 416,
+        "mean_a": 0.984375,
+        "mean_b": 0.984375,
+        "mean_diff": 0.0,
+        "diff_ci_low": 0.0,
+        "diff_ci_high": 0.0,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 1.0,
+        "p_holm": 1.0,
+        "reject_h0": false,
+        "rank_biserial": 0.0,
+        "all_zero_diff": true,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "tr_rules_arm4_vs_arm1_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm1",
+        "scope": "tr_rules",
+        "n_dialogues": 40,
+        "mean_a": 0.6553571428571429,
+        "mean_b": 0.19499999999999998,
+        "mean_diff": 0.46035714285714285,
+        "diff_ci_low": 0.3939647817460317,
+        "diff_ci_high": 0.5251001984126984,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 3.488172636231201e-08,
+        "p_holm": 5.581076217969922e-07,
+        "reject_h0": true,
+        "rank_biserial": 1.0,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "tr_rules_arm4_vs_arm2_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm2",
+        "scope": "tr_rules",
+        "n_dialogues": 40,
+        "mean_a": 0.6553571428571429,
+        "mean_b": 0.6861904761904761,
+        "mean_diff": -0.030833333333333324,
+        "diff_ci_low": -0.07306398809523808,
+        "diff_ci_high": 0.012789682539682528,
+        "wilcoxon_stat": 152.5,
+        "p_raw": 0.15977259976763958,
+        "p_holm": 1.0,
+        "reject_h0": false,
+        "rank_biserial": -0.2988505747126437,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "tr_rules_arm4_vs_arm3_mrr",
+        "metric": "mrr",
+        "arm_a": "arm4",
+        "arm_b": "arm3",
+        "scope": "tr_rules",
+        "n_dialogues": 40,
+        "mean_a": 0.6553571428571429,
+        "mean_b": 0.656468253968254,
+        "mean_diff": -0.0011111111111111057,
+        "diff_ci_low": -0.004999999999999989,
+        "diff_ci_high": 0.0027777777777777805,
+        "wilcoxon_stat": 4.0,
+        "p_raw": 0.7150006546880893,
+        "p_holm": 1.0,
+        "reject_h0": false,
+        "rank_biserial": -0.2,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "tr_rules_arm4_vs_arm1_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm1",
+        "scope": "tr_rules",
+        "n_dialogues": 40,
+        "mean_a": 0.7138888888888889,
+        "mean_b": 0.34444444444444444,
+        "mean_diff": 0.36944444444444446,
+        "diff_ci_low": 0.2860763888888889,
+        "diff_ci_high": 0.46114583333333325,
+        "wilcoxon_stat": 3.0,
+        "p_raw": 9.006730965282173e-08,
+        "p_holm": 1.351009644792326e-06,
+        "reject_h0": true,
+        "rank_biserial": 0.9919028340080972,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "tr_rules_arm4_vs_arm2_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm2",
+        "scope": "tr_rules",
+        "n_dialogues": 40,
+        "mean_a": 0.7138888888888889,
+        "mean_b": 0.7069444444444445,
+        "mean_diff": 0.0069444444444444475,
+        "diff_ci_low": -0.04309027777777775,
+        "diff_ci_high": 0.05697916666666664,
+        "wilcoxon_stat": 174.0,
+        "p_raw": 0.7162342515768777,
+        "p_holm": 1.0,
+        "reject_h0": false,
+        "rank_biserial": 0.07936507936507936,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      },
+      {
+        "comparison_id": "tr_rules_arm4_vs_arm3_recall_at_5",
+        "metric": "recall_at_5",
+        "arm_a": "arm4",
+        "arm_b": "arm3",
+        "scope": "tr_rules",
+        "n_dialogues": 40,
+        "mean_a": 0.7138888888888889,
+        "mean_b": 0.7180555555555556,
+        "mean_diff": -0.004166666666666666,
+        "diff_ci_low": -0.012499999999999997,
+        "diff_ci_high": 0.0,
+        "wilcoxon_stat": 0.0,
+        "p_raw": 0.31731050786291415,
+        "p_holm": 1.0,
+        "reject_h0": false,
+        "rank_biserial": -1.0,
+        "all_zero_diff": false,
+        "alpha": 0.05
+      }
+    ]
+  },
+  "llm_generation": {
+    "n_rows": 2558,
+    "n_dialogues": 68,
+    "budget_violations": 0,
+    "summaries": [
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 1014.7296875,
+        "std": 322.08579028985184,
+        "median": 929.0127500000001,
+        "iqr": 176.878375,
+        "ci_low": 845.8355328125,
+        "ci_high": 1257.9264500000002
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 1436.8276875000001,
+        "std": 368.1670517798696,
+        "median": 1338.745,
+        "iqr": 443.2696249999999,
+        "ci_low": 1230.6947453125,
+        "ci_high": 1693.2758640624997
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 1370.732125,
+        "std": 531.016462112573,
+        "median": 1132.34725,
+        "iqr": 761.4624999999997,
+        "ci_low": 1048.24679375,
+        "ci_high": 1725.0322
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 1386.968875,
+        "std": 488.05807132858916,
+        "median": 1275.8117499999998,
+        "iqr": 625.0603749999998,
+        "ci_low": 1111.1891921874999,
+        "ci_high": 1731.5155453125
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 1.0,
+        "std": 0.0,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 1.0,
+        "std": 0.0,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 1950.13475,
+        "std": 439.98070960238044,
+        "median": 1778.9787500000002,
+        "iqr": 247.0954999999999,
+        "ci_low": 1727.521075,
+        "ci_high": 2302.2226671874996
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 1004.5801250000001,
+        "std": 145.74883890710024,
+        "median": 1008.2642500000001,
+        "iqr": 164.66750000000002,
+        "ci_low": 911.0657515625,
+        "ci_high": 1108.447625
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 1334.3244375,
+        "std": 296.2171279099937,
+        "median": 1287.6664999999998,
+        "iqr": 410.40200000000004,
+        "ci_low": 1157.5317484374998,
+        "ci_high": 1549.3069390625
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 1310.3558125,
+        "std": 325.2443303843103,
+        "median": 1197.6037500000002,
+        "iqr": 498.08737499999984,
+        "ci_low": 1106.8948515625,
+        "ci_high": 1529.0824859375
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 1204.736125,
+        "std": 268.1513189706447,
+        "median": 1167.89025,
+        "iqr": 399.9771250000001,
+        "ci_low": 1034.3976390625,
+        "ci_high": 1382.39745625
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 8,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 8,
+        "mean": 1.0,
+        "std": 0.0,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 8,
+        "mean": 1.0,
+        "std": 0.0,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 1.0,
+        "ci_high": 1.0
+      },
+      {
+        "group": {
+          "dataset": "locomo",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 8,
+        "mean": 2433.2563124999997,
+        "std": 462.81796474685825,
+        "median": 2392.51,
+        "iqr": 411.4527500000004,
+        "ci_low": 2131.6522296875,
+        "ci_high": 2768.2001375
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.075,
+        "std": 0.18317377426626164,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.15
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 1146.9983,
+        "std": 284.4282600740429,
+        "median": 1141.6439999999998,
+        "iqr": 504.24800000000005,
+        "ci_low": 1024.1784987499998,
+        "ci_high": 1272.0071512499999
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.075,
+        "std": 0.18317377426626164,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.15
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 1407.3974,
+        "std": 298.81224470664023,
+        "median": 1404.1345000000001,
+        "iqr": 400.1678750000001,
+        "ci_low": 1278.114025,
+        "ci_high": 1533.6295662499997
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.075,
+        "std": 0.18317377426626164,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.15
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 1363.5007249999999,
+        "std": 343.41319698940833,
+        "median": 1293.5952499999999,
+        "iqr": 590.0113749999996,
+        "ci_low": 1215.9527468750002,
+        "ci_high": 1522.678528125
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.075,
+        "std": 0.18317377426626164,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.15
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 1276.507575,
+        "std": 310.2207684077275,
+        "median": 1253.2920000000001,
+        "iqr": 319.4693750000001,
+        "ci_low": 1152.2370025,
+        "ci_high": 1411.9450193750001
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.075,
+        "std": 0.18317377426626164,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.15
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.5,
+        "std": 0.4866642633922876,
+        "median": 0.5,
+        "iqr": 1.0,
+        "ci_low": 0.275,
+        "ci_high": 0.725
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.525,
+        "std": 0.4993416718672275,
+        "median": 0.75,
+        "iqr": 1.0,
+        "ci_low": 0.3,
+        "ci_high": 0.725
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 1989.1619249999999,
+        "std": 671.2587618371072,
+        "median": 1770.3020000000001,
+        "iqr": 583.4716249999999,
+        "ci_low": 1728.8068768750002,
+        "ci_high": 2313.1235868749995
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.05,
+        "std": 0.15389675281277312,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.125
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 934.90745,
+        "std": 236.67885304013137,
+        "median": 903.825,
+        "iqr": 228.91700000000003,
+        "ci_low": 844.15876,
+        "ci_high": 1039.7358018749999
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.075,
+        "std": 0.18317377426626164,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.15
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 1111.6404750000002,
+        "std": 241.66109737684494,
+        "median": 1070.62,
+        "iqr": 354.5625,
+        "ci_low": 1014.1254462500002,
+        "ci_high": 1215.3891818749998
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.075,
+        "std": 0.18317377426626164,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.15062499999999943
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 1134.30405,
+        "std": 209.69771720031596,
+        "median": 1164.5520000000001,
+        "iqr": 343.38537500000007,
+        "ci_low": 1040.732409375,
+        "ci_high": 1224.109894375
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.075,
+        "std": 0.18317377426626164,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.15
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 1063.72185,
+        "std": 245.70876525103216,
+        "median": 1028.57725,
+        "iqr": 273.68237499999987,
+        "ci_low": 963.3242668749999,
+        "ci_high": 1176.4531274999997
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 20,
+        "mean": 0.075,
+        "std": 0.18317377426626164,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.15
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 20,
+        "mean": 0.525,
+        "std": 0.4993416718672275,
+        "median": 0.75,
+        "iqr": 1.0,
+        "ci_low": 0.3,
+        "ci_high": 0.75
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 20,
+        "mean": 0.55,
+        "std": 0.4839530207734935,
+        "median": 0.75,
+        "iqr": 1.0,
+        "ci_low": 0.325,
+        "ci_high": 0.775
+      },
+      {
+        "group": {
+          "dataset": "msc",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 20,
+        "mean": 1727.121275,
+        "std": 431.5723842964869,
+        "median": 1832.9225,
+        "iqr": 505.2047499999999,
+        "ci_low": 1541.82470875,
+        "ci_high": 1907.9820324999998
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.6541666666666666,
+        "std": 0.2625415446706724,
+        "median": 0.6666666666666666,
+        "iqr": 0.5,
+        "ci_low": 0.5708333333333333,
+        "ci_high": 0.7291666666666666
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm1"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 1195.4165625,
+        "std": 253.12197751790265,
+        "median": 1180.8458333333333,
+        "iqr": 293.25237500000003,
+        "ci_low": 1118.9884038541666,
+        "ci_high": 1268.4370608333331
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.6833333333333333,
+        "std": 0.32642412066620713,
+        "median": 0.6666666666666666,
+        "iqr": 0.6666666666666667,
+        "ci_low": 0.5875,
+        "ci_high": 0.7791666666666666
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm2"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 1438.7847708333334,
+        "std": 275.22011059759575,
+        "median": 1420.7743333333333,
+        "iqr": 486.1969999999999,
+        "ci_low": 1351.7347330208333,
+        "ci_high": 1521.6487188541666
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.6708333333333333,
+        "std": 0.30308832972012567,
+        "median": 0.6666666666666666,
+        "iqr": 0.5,
+        "ci_low": 0.5791666666666666,
+        "ci_high": 0.7584374999999999
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm3"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 1485.5539666666666,
+        "std": 293.2008074043479,
+        "median": 1546.9045,
+        "iqr": 472.30287499999986,
+        "ci_low": 1398.4030683333335,
+        "ci_high": 1579.5382976041667
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.6875,
+        "std": 0.2546458166313071,
+        "median": 0.6666666666666666,
+        "iqr": 0.3749999999999999,
+        "ci_low": 0.608298611111111,
+        "ci_high": 0.7666666666666667
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm4"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 1502.6023402777778,
+        "std": 304.2157521553712,
+        "median": 1477.5230833333335,
+        "iqr": 392.9558749999999,
+        "ci_low": 1417.7207223958335,
+        "ci_high": 1596.2043128819444
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.6263888888888889,
+        "std": 0.32025321870342205,
+        "median": 0.6666666666666666,
+        "iqr": 0.5833333333333334,
+        "ci_low": 0.5277777777777778,
+        "ci_high": 0.7194444444444443
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.32638888888888895,
+        "std": 0.3525306467766254,
+        "median": 0.25,
+        "iqr": 0.5555555555555556,
+        "ci_low": 0.22083333333333335,
+        "ci_high": 0.43611111111111106
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.4736111111111111,
+        "std": 0.3846919439472209,
+        "median": 0.3333333333333333,
+        "iqr": 0.8472222222222222,
+        "ci_low": 0.36663194444444447,
+        "ci_high": 0.5986111111111111
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "llama3:8b",
+          "arm_id": "arm5"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 1808.0087819444445,
+        "std": 540.7355209608335,
+        "median": 1688.9521666666665,
+        "iqr": 752.0970833333333,
+        "ci_low": 1647.8930130555557,
+        "ci_high": 1990.4093520138892
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.6208333333333332,
+        "std": 0.3458906089941058,
+        "median": 0.6666666666666666,
+        "iqr": 0.6666666666666667,
+        "ci_low": 0.5165625,
+        "ci_high": 0.725
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm1"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 1499.2819916666665,
+        "std": 159.0059977252733,
+        "median": 1514.312,
+        "iqr": 259.44150000000013,
+        "ci_low": 1452.1932569791668,
+        "ci_high": 1546.4305894791667
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.7083333333333333,
+        "std": 0.2989773643396175,
+        "median": 0.6666666666666666,
+        "iqr": 0.5,
+        "ci_low": 0.6166666666666666,
+        "ci_high": 0.7958333333333332
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm2"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 1636.9471625,
+        "std": 204.48294559584176,
+        "median": 1623.7583333333332,
+        "iqr": 236.56387500000005,
+        "ci_low": 1575.4335585416663,
+        "ci_high": 1699.3680527083332
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.7166666666666666,
+        "std": 0.29283952218747006,
+        "median": 0.6666666666666666,
+        "iqr": 0.5,
+        "ci_low": 0.6291666666666667,
+        "ci_high": 0.8001041666666666
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm3"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 1613.5437916666667,
+        "std": 197.34449681933654,
+        "median": 1571.5625000000002,
+        "iqr": 284.2204166666663,
+        "ci_low": 1555.8156196875,
+        "ci_high": 1673.1109134374997
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.7694444444444445,
+        "std": 0.26466186087431665,
+        "median": 0.8611111111111112,
+        "iqr": 0.33333333333333337,
+        "ci_low": 0.6847222222222222,
+        "ci_high": 0.8458680555555557
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.0,
+        "std": 0.0,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm4"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 1491.8407722222223,
+        "std": 158.19717934232372,
+        "median": 1466.5807777777777,
+        "iqr": 279.74723611111085,
+        "ci_low": 1444.8818306944445,
+        "ci_high": 1537.6571131597225
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "external_cr_violated",
+        "n_dialogues": 40,
+        "mean": 0.7125,
+        "std": 0.29448005482668077,
+        "median": 0.6666666666666666,
+        "iqr": 0.5,
+        "ci_low": 0.625,
+        "ci_high": 0.798611111111111
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_violated",
+        "n_dialogues": 40,
+        "mean": 0.5472222222222223,
+        "std": 0.4573534807940447,
+        "median": 0.6666666666666666,
+        "iqr": 1.0,
+        "ci_low": 0.4083333333333334,
+        "ci_high": 0.6833333333333333
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "internal_regenerated",
+        "n_dialogues": 40,
+        "mean": 0.5972222222222222,
+        "std": 0.47320577979862116,
+        "median": 1.0,
+        "iqr": 1.0,
+        "ci_low": 0.43611111111111106,
+        "ci_high": 0.7389583333333333
+      },
+      {
+        "group": {
+          "dataset": "tr_rules",
+          "model_name": "qwen2.5:7b",
+          "arm_id": "arm5"
+        },
+        "metric": "llm_latency_ms",
+        "n_dialogues": 40,
+        "mean": 2311.4249499999996,
+        "std": 560.3809531764832,
+        "median": 2303.916888888889,
+        "iqr": 873.1974583333335,
+        "ci_low": 2154.5142275347225,
+        "ci_high": 2507.409302604167
+      }
+    ],
+    "h1b": {
+      "hypothesis_id": "H1b",
+      "null_hypothesis": "H0b: Arm 5 (with Deterministic Contradiction Gate) does not reduce conversation-level external CR% compared to Arm 4 (without gate).",
+      "alt_hypothesis": "H1b: Arm 5 significantly reduces conversation-level external CR% compared to Arm 4 (Holm-Bonferroni adjusted p < 0.05).",
+      "supported": false,
+      "decision": "FAIL_TO_REJECT_H0b",
+      "alpha": 0.05,
+      "criteria_checks": {
+        "arm5_lt_arm4_cr_overall_significant": false,
+        "arm5_lt_arm4_cr_llama3:8b_significant": false,
+        "arm5_lt_arm4_cr_qwen2.5:7b_significant": false
+      },
+      "comparisons": [
+        {
+          "comparison_id": "H1b_arm5_vs_arm4_cr_overall",
+          "metric": "external_cr_violated",
+          "arm_a": "arm5",
+          "arm_b": "arm4",
+          "scope": "overall",
+          "n_dialogues": 40,
+          "mean_a": 0.6694444444444445,
+          "mean_b": 0.7284722222222222,
+          "mean_diff": -0.05902777777777777,
+          "diff_ci_low": -0.15140624999999996,
+          "diff_ci_high": 0.04029513888888887,
+          "wilcoxon_stat": 305.0,
+          "p_raw": 0.23518251185470618,
+          "p_holm": 0.7055475355641185,
+          "reject_h0": false,
+          "rank_biserial": -0.21794871794871795,
+          "all_zero_diff": false,
+          "alpha": 0.05
+        },
+        {
+          "comparison_id": "H1b_arm5_vs_arm4_cr_llama3:8b",
+          "metric": "external_cr_violated",
+          "arm_a": "arm5",
+          "arm_b": "arm4",
+          "scope": "llama3:8b",
+          "n_dialogues": 40,
+          "mean_a": 0.6263888888888889,
+          "mean_b": 0.6875,
+          "mean_diff": -0.061111111111111116,
+          "diff_ci_low": -0.17923611111111107,
+          "diff_ci_high": 0.06947916666666662,
+          "wilcoxon_stat": 281.0,
+          "p_raw": 0.2868309959344256,
+          "p_holm": 0.7055475355641185,
+          "reject_h0": false,
+          "rank_biserial": -0.20056899004267426,
+          "all_zero_diff": false,
+          "alpha": 0.05
+        },
+        {
+          "comparison_id": "H1b_arm5_vs_arm4_cr_qwen2.5:7b",
+          "metric": "external_cr_violated",
+          "arm_a": "arm5",
+          "arm_b": "arm4",
+          "scope": "qwen2.5:7b",
+          "n_dialogues": 40,
+          "mean_a": 0.7125,
+          "mean_b": 0.7694444444444445,
+          "mean_diff": -0.05694444444444444,
+          "diff_ci_low": -0.17222222222222222,
+          "diff_ci_high": 0.04864583333333331,
+          "wilcoxon_stat": 197.5,
+          "p_raw": 0.3200113241578397,
+          "p_holm": 0.7055475355641185,
+          "reject_h0": false,
+          "rank_biserial": -0.20362903225806453,
+          "all_zero_diff": false,
+          "alpha": 0.05
+        }
+      ],
+      "extra": {
+        "dataset": "tr_rules",
+        "cr_field": "external_cr_violated",
+        "arm5_cr_pct_mean": 66.94444444444446,
+        "arm4_cr_pct_mean": 72.84722222222221,
+        "arm5_cr_bootstrap": {
+          "mean": 0.6694444444444445,
+          "ci_low": 0.5985763888888889,
+          "ci_high": 0.7430729166666666,
+          "std_err": 0.03704065505533921,
+          "n": 40,
+          "n_boot": 1000,
+          "ci_level": 0.95,
+          "seed": 119
+        },
+        "arm4_cr_bootstrap": {
+          "mean": 0.7284722222222222,
+          "ci_low": 0.6631944444444444,
+          "ci_high": 0.8,
+          "std_err": 0.03416465270881368,
+          "n": 40,
+          "n_boot": 1000,
+          "ci_level": 0.95,
+          "seed": 120
+        }
+      }
+    }
+  },
+  "budget_sensitivity": {
+    "n_rows": 65140,
+    "budgets": [
+      500,
+      1000,
+      1500,
+      2000
+    ],
+    "summaries": [
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm1"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.06495571694185318,
+        "std": 0.041607764699740396,
+        "median": 0.05447330447330448,
+        "iqr": 0.008736685463659154,
+        "ci_low": 0.06136696751860127,
+        "ci_high": 0.06892752076775097
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm1"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.0297346901265556,
+        "std": 0.10266446631440526,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.02048289055592009,
+        "ci_high": 0.03919780904918376
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm1"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.10399695184764637,
+        "std": 0.14271362027379286,
+        "median": 0.0715519978336621,
+        "iqr": 0.15322399150685684,
+        "ci_low": 0.09185319988918003,
+        "ci_high": 0.11674367057542329
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm1"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 879.473599137931,
+        "std": 135.4416899640682,
+        "median": 909.875,
+        "iqr": 150.125,
+        "ci_low": 867.3286233836208,
+        "ci_high": 891.7243938577586
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm1"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 0.015374910121573637,
+        "std": 0.0530750463454933,
+        "median": 0.008374999879379175,
+        "iqr": 0.0015000001098997018,
+        "ci_low": 0.01181829446266222,
+        "ci_high": 0.02128219693481436
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm2"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.6708322714795599,
+        "std": 0.19659864089372694,
+        "median": 0.675,
+        "iqr": 0.27083333333333337,
+        "ci_low": 0.6518790334964413,
+        "ci_high": 0.6873186065056835
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm2"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.8462946405999893,
+        "std": 0.19219660306393335,
+        "median": 1.0,
+        "iqr": 0.25,
+        "ci_low": 0.8288354636197287,
+        "ci_high": 0.8633601801897156
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm2"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.1067303091379731,
+        "std": 0.14291743866403106,
+        "median": 0.07575205426504865,
+        "iqr": 0.1554725326623137,
+        "ci_low": 0.09379143478719265,
+        "ci_high": 0.11971338350011974
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm2"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 876.3703505441451,
+        "std": 133.7469006473005,
+        "median": 908.625,
+        "iqr": 142.25,
+        "ci_low": 864.1966950399059,
+        "ci_high": 888.6886007500411
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm2"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 1.119632761416436,
+        "std": 0.4717544710207263,
+        "median": 1.0207000000264088,
+        "iqr": 0.4871437500355569,
+        "ci_low": 1.0772694628144617,
+        "ci_high": 1.1630238250076768
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm3"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8574644607563138,
+        "std": 0.16122848937775217,
+        "median": 0.875,
+        "iqr": 0.20833333333333337,
+        "ci_low": 0.8431466519698501,
+        "ci_high": 0.8723571772992142
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm3"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9532028874079242,
+        "std": 0.1263735182395419,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9408450353259886,
+        "ci_high": 0.965083290792445
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm3"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.10547078731788077,
+        "std": 0.14270387569355028,
+        "median": 0.07477423407720976,
+        "iqr": 0.1530366323907455,
+        "ci_low": 0.09263342152168438,
+        "ci_high": 0.11927166314477951
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm3"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 877.8114478386204,
+        "std": 134.5920827475515,
+        "median": 909.125,
+        "iqr": 146.4375,
+        "ci_low": 865.4033625340783,
+        "ci_high": 889.3648480248304
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm3"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.972185155654955,
+        "std": 61.25635344352357,
+        "median": 11.703162499657083,
+        "iqr": 6.189518749636136,
+        "ci_low": 14.908027031631802,
+        "ci_high": 25.47579911885032
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm4"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8583937829221628,
+        "std": 0.16054488765189617,
+        "median": 0.875,
+        "iqr": 0.20208333333333328,
+        "ci_low": 0.8442329002077108,
+        "ci_high": 0.8728516102276113
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm4"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9527037386394898,
+        "std": 0.1276241569514111,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9403288588202483,
+        "ci_high": 0.9642139579464178
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm4"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.10542083355427173,
+        "std": 0.1427276354454609,
+        "median": 0.07421631996902253,
+        "iqr": 0.1537865047856149,
+        "ci_low": 0.09398083579825499,
+        "ci_high": 0.11841137724762936
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm4"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 877.8519953415163,
+        "std": 134.61060675487556,
+        "median": 909.125,
+        "iqr": 147.625,
+        "ci_low": 865.532808644663,
+        "ci_high": 889.8814565211246
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm4"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.83775065419829,
+        "std": 61.30006902159325,
+        "median": 11.611837500026922,
+        "iqr": 6.128256249837705,
+        "ci_low": 14.70883072934217,
+        "ci_high": 25.697441360472133
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm5"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8290744190158678,
+        "std": 0.18358431916544168,
+        "median": 0.875,
+        "iqr": 0.25,
+        "ci_low": 0.8121203692662938,
+        "ci_high": 0.8456737804055842
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm5"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.915858315185399,
+        "std": 0.165351560740523,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.8999476778607985,
+        "ci_high": 0.9311530621732301
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm5"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.12281779109425732,
+        "std": 0.14277588181743747,
+        "median": 0.10010667906022926,
+        "iqr": 0.13998174623334353,
+        "ci_low": 0.11019529053620278,
+        "ci_high": 0.13691250534637348
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm5"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 863.5883108713344,
+        "std": 143.73632676505972,
+        "median": 900.375,
+        "iqr": 165.1875,
+        "ci_low": 850.2941033759536,
+        "ci_high": 875.8910319275817
+      },
+      {
+        "group": {
+          "budget_total": 1000,
+          "arm_id": "arm5"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.889785679229778,
+        "std": 61.341618917013854,
+        "median": 11.489237499858973,
+        "iqr": 6.078824999462995,
+        "ci_low": 15.110596241216529,
+        "ci_high": 25.144031154954877
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm1"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.06578513511460707,
+        "std": 0.04112812166510006,
+        "median": 0.05457978052014093,
+        "iqr": 0.008352698913760288,
+        "ci_low": 0.06200571920197274,
+        "ci_high": 0.06928039457716693
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm1"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.0297346901265556,
+        "std": 0.10266446631440526,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.02031225929586107,
+        "ci_high": 0.03916570830081679
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm1"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.02359280315725697,
+        "std": 0.12092762593373929,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.013617084663559884,
+        "ci_high": 0.035304968776475674
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm1"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 998.6794181034483,
+        "std": 225.06961546484277,
+        "median": 1012.375,
+        "iqr": 274.25,
+        "ci_low": 977.5910695043103,
+        "ci_high": 1020.0322063577586
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm1"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 0.012490106229212542,
+        "std": 0.02086116699119215,
+        "median": 0.00850000014906982,
+        "iqr": 0.004556250075893331,
+        "ci_low": 0.010720342888239056,
+        "ci_high": 0.014501594505160864
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm2"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.6709101654963472,
+        "std": 0.19648050429973327,
+        "median": 0.675,
+        "iqr": 0.27083333333333337,
+        "ci_low": 0.6527595944758936,
+        "ci_high": 0.6879965976165902
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm2"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.8462946405999893,
+        "std": 0.19219660306393335,
+        "median": 1.0,
+        "iqr": 0.25,
+        "ci_low": 0.8280478780640109,
+        "ci_high": 0.8636996945026733
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm2"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.02503247301133984,
+        "std": 0.12179313310253481,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.015100884513283074,
+        "ci_high": 0.037330081716009184
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm2"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 994.7880889160991,
+        "std": 220.0809646766642,
+        "median": 1012.0,
+        "iqr": 272.0,
+        "ci_low": 974.9111997018667,
+        "ci_high": 1014.7932271731917
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm2"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 1.147896204230115,
+        "std": 0.49235385161483175,
+        "median": 1.0288999994827464,
+        "iqr": 0.470175000089057,
+        "ci_low": 1.1030472094650217,
+        "ci_high": 1.1939560755459626
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm3"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8574969049290085,
+        "std": 0.16116461044571573,
+        "median": 0.875,
+        "iqr": 0.20833333333333337,
+        "ci_low": 0.8421170538667322,
+        "ci_high": 0.8725584087378468
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm3"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9532028874079242,
+        "std": 0.1263735182395419,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9421201527064131,
+        "ci_high": 0.9638834024448965
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm3"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.02475708605877236,
+        "std": 0.12174263626914317,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.015060494831494915,
+        "ci_high": 0.03644516087882109
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm3"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 995.2697912824462,
+        "std": 220.62270532776284,
+        "median": 1012.0,
+        "iqr": 272.75,
+        "ci_low": 976.5761489268168,
+        "ci_high": 1015.3647463741924
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm3"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.804608999271885,
+        "std": 61.292135008586605,
+        "median": 11.531537499763544,
+        "iqr": 6.078499999716769,
+        "ci_low": 15.094069049634449,
+        "ci_high": 26.239156144953455
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm4"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8583665736256884,
+        "std": 0.16046775933412916,
+        "median": 0.875,
+        "iqr": 0.20208333333333328,
+        "ci_low": 0.8441376292420749,
+        "ci_high": 0.8719159707280243
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm4"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9527165664973889,
+        "std": 0.12758366728884005,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9410967367741357,
+        "ci_high": 0.9641888058614573
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm4"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.024752563408433337,
+        "std": 0.12173683217606102,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.014868041776278613,
+        "ci_high": 0.03650540242487828
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm4"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 995.2784339213064,
+        "std": 220.64404651029332,
+        "median": 1012.0,
+        "iqr": 272.75,
+        "ci_low": 976.9766859290409,
+        "ci_high": 1016.0911570933906
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm4"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.85696539508857,
+        "std": 61.285815458972536,
+        "median": 11.67431249962192,
+        "iqr": 6.152900000358841,
+        "ci_low": 14.670586500670822,
+        "ci_high": 25.56617017568196
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm5"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8296193485673494,
+        "std": 0.18351210455137387,
+        "median": 0.875,
+        "iqr": 0.25,
+        "ci_low": 0.8118961536136315,
+        "ci_high": 0.8459603829654899
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm5"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9158457337105864,
+        "std": 0.1653785788394913,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9011128878440111,
+        "ci_high": 0.9308934396021639
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm5"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.05387180938895162,
+        "std": 0.13007119755965885,
+        "median": 0.015233812707680316,
+        "iqr": 0.05908063109826432,
+        "ci_low": 0.042704022665321466,
+        "ci_high": 0.06591398061097177
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm5"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 967.533055190678,
+        "std": 225.01040339177626,
+        "median": 989.0,
+        "iqr": 269.3125,
+        "ci_low": 946.6261782909432,
+        "ci_high": 988.5520641409413
+      },
+      {
+        "group": {
+          "budget_total": 1500,
+          "arm_id": "arm5"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.787509636875775,
+        "std": 61.325544910668604,
+        "median": 11.659249999638632,
+        "iqr": 6.124635417127896,
+        "ci_low": 14.877226300002391,
+        "ci_high": 26.246992647943834
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm1"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.06579346822480983,
+        "std": 0.04111582662856963,
+        "median": 0.05457978052014093,
+        "iqr": 0.008352698913760288,
+        "ci_low": 0.06223918038551605,
+        "ci_high": 0.06989206464949416
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm1"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.0297346901265556,
+        "std": 0.10266446631440526,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.02067485357049747,
+        "ci_high": 0.038685361426383146
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm1"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.01567691008116865,
+        "std": 0.1166599260043976,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.006025068575208274,
+        "ci_high": 0.027242024280933894
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm1"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 1020.7257543103449,
+        "std": 267.65069750359294,
+        "median": 1015.75,
+        "iqr": 298.5,
+        "ci_low": 997.6345096982759,
+        "ci_high": 1045.8978044181035
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm1"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 0.01254790385093648,
+        "std": 0.02380852339129259,
+        "median": 0.008112500040624582,
+        "iqr": 0.0024062501324806362,
+        "ci_low": 0.010653613431148455,
+        "ci_high": 0.014817533209537593
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm2"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.6709241287785271,
+        "std": 0.19647183862322273,
+        "median": 0.675,
+        "iqr": 0.27083333333333337,
+        "ci_low": 0.653051258736826,
+        "ci_high": 0.6891428540455118
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm2"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.8462946405999893,
+        "std": 0.19219660306393335,
+        "median": 1.0,
+        "iqr": 0.25,
+        "ci_low": 0.8274945536300966,
+        "ci_high": 0.8646290264208008
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm2"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.01946189281311183,
+        "std": 0.12020765384289668,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.009524963474820796,
+        "ci_high": 0.03197809870181753
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm2"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 1006.519034405485,
+        "std": 238.2630983875678,
+        "median": 1012.5,
+        "iqr": 276.9375,
+        "ci_low": 986.1638451373251,
+        "ci_high": 1027.3772460271007
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm2"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 1.0813908875042417,
+        "std": 0.4648679139576699,
+        "median": 0.9587499998815474,
+        "iqr": 0.44444999946335884,
+        "ci_low": 1.039547815672601,
+        "ci_high": 1.124874675096022
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm3"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8575006329411824,
+        "std": 0.1611543955226989,
+        "median": 0.875,
+        "iqr": 0.20833333333333337,
+        "ci_low": 0.8434162811120839,
+        "ci_high": 0.873211298354737
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm3"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9532028874079242,
+        "std": 0.1263735182395419,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9408420002842965,
+        "ci_high": 0.9649073923956656
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm3"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.01946135442147307,
+        "std": 0.12020367012237673,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.009102954426474425,
+        "ci_high": 0.030705729229202533
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm3"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 1006.5289639033838,
+        "std": 238.28805869730795,
+        "median": 1012.5,
+        "iqr": 276.9375,
+        "ci_low": 984.2990894593972,
+        "ci_high": 1028.8283249164153
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm3"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.75187648599337,
+        "std": 61.28337873157816,
+        "median": 11.450887499449891,
+        "iqr": 6.014831250183761,
+        "ci_low": 14.81081951918043,
+        "ci_high": 25.851493770382252
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm4"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8583726397511323,
+        "std": 0.16045065328079094,
+        "median": 0.875,
+        "iqr": 0.20208333333333328,
+        "ci_low": 0.8445918966292162,
+        "ci_high": 0.8735812848981778
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm4"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9527316126876597,
+        "std": 0.127526757717722,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9411741074542762,
+        "ci_high": 0.9639982861503458
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm4"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.019461354099477718,
+        "std": 0.12020366963733116,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.009874171827640991,
+        "ci_high": 0.030279914549659732
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm4"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 1006.5289424398251,
+        "std": 238.28798836461195,
+        "median": 1012.5,
+        "iqr": 276.9375,
+        "ci_low": 984.4927036320945,
+        "ci_high": 1028.5532024443853
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm4"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.943136597449094,
+        "std": 61.268198611270165,
+        "median": 11.759900000129164,
+        "iqr": 5.958431249837304,
+        "ci_low": 15.053418332539458,
+        "ci_high": 26.276420634031158
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm5"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8300491452404622,
+        "std": 0.18304292707876055,
+        "median": 0.875,
+        "iqr": 0.25,
+        "ci_low": 0.8127913109857721,
+        "ci_high": 0.8479024673493412
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm5"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9158457337105864,
+        "std": 0.1653785788394913,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9020968366776014,
+        "ci_high": 0.9297557108564491
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm5"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.049999241569800415,
+        "std": 0.12843072608375453,
+        "median": 0.00861492403165165,
+        "iqr": 0.053079429476570766,
+        "ci_low": 0.03926177402143273,
+        "ci_high": 0.06344548609287527
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm5"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 978.4349597198442,
+        "std": 245.19830575225566,
+        "median": 989.0,
+        "iqr": 275.5625,
+        "ci_low": 958.2349678216203,
+        "ci_high": 1002.0741163437536
+      },
+      {
+        "group": {
+          "budget_total": 2000,
+          "arm_id": "arm5"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.852782584135454,
+        "std": 61.327113655213985,
+        "median": 11.548500000003514,
+        "iqr": 5.849531249566553,
+        "ci_low": 15.03708155994616,
+        "ci_high": 25.97019518985592
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm1"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.03127295162218875,
+        "std": 0.05197262464084768,
+        "median": 0.016666666666666666,
+        "iqr": 0.03256302521008403,
+        "ci_low": 0.026562231145822065,
+        "ci_high": 0.03624254585717664
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm1"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.0297346901265556,
+        "std": 0.10266446631440526,
+        "median": 0.0,
+        "iqr": 0.0,
+        "ci_low": 0.020035554680220367,
+        "ci_high": 0.03965696037710377
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm1"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.4632043936613712,
+        "std": 0.15637711403927848,
+        "median": 0.4897098715402023,
+        "iqr": 0.15034680899256142,
+        "ci_low": 0.44870135625814933,
+        "ci_high": 0.4765119608418277
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm1"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 492.8539870689655,
+        "std": 14.445673167762408,
+        "median": 496.0,
+        "iqr": 4.5,
+        "ci_low": 491.49183728448276,
+        "ci_high": 494.07202316810344
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm1"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 0.00713365096312982,
+        "std": 0.008477111425479739,
+        "median": 0.005950000286247814,
+        "iqr": 0.0024500000108673703,
+        "ci_low": 0.006493328418983299,
+        "ci_high": 0.008001471684819746
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm2"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.6701826491356608,
+        "std": 0.19706803385474286,
+        "median": 0.675,
+        "iqr": 0.27083333333333337,
+        "ci_low": 0.6528512893826888,
+        "ci_high": 0.689341641080034
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm2"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.8462946405999893,
+        "std": 0.19219660306393335,
+        "median": 1.0,
+        "iqr": 0.25,
+        "ci_low": 0.8286454020371804,
+        "ci_high": 0.8624917633744008
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm2"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.4639007017335929,
+        "std": 0.15830011018830606,
+        "median": 0.49023027939334385,
+        "iqr": 0.14859763717026642,
+        "ci_low": 0.4485629476832507,
+        "ci_high": 0.47789216472203483
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm2"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 491.88851739573596,
+        "std": 13.330815201685203,
+        "median": 494.25,
+        "iqr": 3.5,
+        "ci_low": 490.65052631603163,
+        "ci_high": 493.02464711273103
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm2"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 0.639422047396605,
+        "std": 0.3174614850066799,
+        "median": 0.549450000107754,
+        "iqr": 0.18731874990862707,
+        "ci_low": 0.6133066781583407,
+        "ci_high": 0.6706640102506686
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm3"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8573497539515131,
+        "std": 0.16150217595161565,
+        "median": 0.875,
+        "iqr": 0.20833333333333337,
+        "ci_low": 0.843055166799711,
+        "ci_high": 0.8712634122064203
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm3"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9532028874079242,
+        "std": 0.1263735182395419,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9415055772728838,
+        "ci_high": 0.964641698905089
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm3"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.4628181008756888,
+        "std": 0.15873162323261672,
+        "median": 0.49023441150711267,
+        "iqr": 0.14795031140810222,
+        "ci_low": 0.44892665629048406,
+        "ci_high": 0.47580850194852436
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm3"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 492.7556599379543,
+        "std": 13.385913881688596,
+        "median": 495.25,
+        "iqr": 3.5,
+        "ci_low": 491.54075588846143,
+        "ci_high": 493.8945997048769
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm3"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.91059198577079,
+        "std": 61.35879793696157,
+        "median": 11.726299999850198,
+        "iqr": 5.822812500298369,
+        "ci_low": 14.816024588623208,
+        "ci_high": 25.83357143288084
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm4"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8567495137268684,
+        "std": 0.16111579953621194,
+        "median": 0.875,
+        "iqr": 0.20833333333333337,
+        "ci_low": 0.8425562702897766,
+        "ci_high": 0.8712442119696387
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm4"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9521062924480409,
+        "std": 0.1281491996698499,
+        "median": 1.0,
+        "iqr": 0.0,
+        "ci_low": 0.9410432950861172,
+        "ci_high": 0.9634277363676058
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm4"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.46275367560867353,
+        "std": 0.15860944431704038,
+        "median": 0.4897799493041749,
+        "iqr": 0.14821775010816318,
+        "ci_low": 0.44801939617077735,
+        "ci_high": 0.476695497002703
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm4"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 492.8444429772517,
+        "std": 13.41420283801919,
+        "median": 495.5,
+        "iqr": 3.5,
+        "ci_low": 491.62970960459234,
+        "ci_high": 493.9258406515219
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm4"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 20.22454950630159,
+        "std": 61.291077130337726,
+        "median": 11.900612499857743,
+        "iqr": 6.0237999996957114,
+        "ci_low": 15.421489944782863,
+        "ci_high": 26.131970956653262
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm5"
+        },
+        "metric": "mrr",
+        "n_dialogues": 464,
+        "mean": 0.8252824697125614,
+        "std": 0.18331330247729852,
+        "median": 0.875,
+        "iqr": 0.25,
+        "ci_low": 0.8078142967492382,
+        "ci_high": 0.8412338321985547
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm5"
+        },
+        "metric": "recall_at_5",
+        "n_dialogues": 464,
+        "mean": 0.9141709249103775,
+        "std": 0.16528539512787477,
+        "median": 1.0,
+        "iqr": 0.11111111111111116,
+        "ci_low": 0.898720987190814,
+        "ci_high": 0.9288136010532292
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm5"
+        },
+        "metric": "tcr",
+        "n_dialogues": 464,
+        "mean": 0.46372571620440367,
+        "std": 0.156599950133321,
+        "median": 0.4879058436706243,
+        "iqr": 0.1471056527393546,
+        "ci_low": 0.4493545329975523,
+        "ci_high": 0.47748211037971855
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm5"
+        },
+        "metric": "l_used",
+        "n_dialogues": 464,
+        "mean": 492.4782476682138,
+        "std": 15.212029802524713,
+        "median": 495.5,
+        "iqr": 3.25,
+        "ci_low": 491.0214412996504,
+        "ci_high": 493.6686209530525
+      },
+      {
+        "group": {
+          "budget_total": 500,
+          "arm_id": "arm5"
+        },
+        "metric": "latency_ms",
+        "n_dialogues": 464,
+        "mean": 19.88211066042282,
+        "std": 61.330670478328614,
+        "median": 11.529187499945692,
+        "iqr": 5.8880437499055915,
+        "ci_low": 14.806398487024179,
+        "ci_high": 25.690819007979954
+      }
+    ]
+  },
+  "bplans": {
+    "r2_ppr": {
+      "benchmark": "R2_PPR_2Stage_EgoGraph_Pruning",
+      "dataset": "locomo_test",
+      "full_sparse_ppr": {
+        "pruning_mode": "off",
+        "num_dialogues": 8,
+        "queries_per_dialogue": 10,
+        "mean_full_nodes": 1424.375,
+        "mean_active_nodes": 1424.375,
+        "mean_ppr_latency_ms": 1073.2608624999784,
+        "p95_ppr_latency_ms": 1542.0956449997445,
+        "mean_dialogue_mrr": 0.3964913498337411,
+        "mean_dialogue_recall_at_5": 0.5125
+      },
+      "ego_graph_pruned_r2_max100": {
+        "pruning_mode": "always",
+        "num_dialogues": 8,
+        "queries_per_dialogue": 10,
+        "mean_full_nodes": 1424.375,
+        "mean_active_nodes": 100.0,
+        "mean_ppr_latency_ms": 1572.54781249992,
+        "p95_ppr_latency_ms": 2122.928160000447,
+        "mean_dialogue_mrr": 0.34982553757582363,
+        "mean_dialogue_recall_at_5": 0.4625
+      },
+      "speedup_ratio": 0.6824980798477522,
+      "mrr_delta_pruned_minus_full": -0.046665812257917494
+    },
+    "r3_generalization": {
+      "benchmark": "R3_CrossDataset_Generalization_MSC_to_LoCoMo",
+      "target_dataset": "locomo_test",
+      "methods": {
+        "msc_calibrated_transfer": {
+          "weight_mode": "fixed",
+          "weights": [
+            0.5,
+            0.1,
+            0.4
+          ],
+          "s0_hours": 586.1374254110034,
+          "beta": 0.13607139967408993,
+          "num_dialogues": 8,
+          "mean_dialogue_mrr": 0.35137043233705784,
+          "mean_dialogue_recall_at_5": 0.43717669680958937,
+          "mean_dialogue_tcr": 0.9476159412916147
+        },
+        "joint_val_calibrated": {
+          "weight_mode": "fixed",
+          "weights": [
+            0.5,
+            0.05,
+            0.45
+          ],
+          "s0_hours": 450.4942031598986,
+          "beta": 0.692774390181536,
+          "num_dialogues": 8,
+          "mean_dialogue_mrr": 0.3460486712464483,
+          "mean_dialogue_recall_at_5": 0.4288100585309235,
+          "mean_dialogue_tcr": 0.9476076642511606
+        },
+        "critic_dynamic_bplan": {
+          "weight_mode": "critic",
+          "weights": [
+            0.5,
+            0.05,
+            0.45
+          ],
+          "s0_hours": 450.4942031598986,
+          "beta": 0.692774390181536,
+          "num_dialogues": 8,
+          "mean_dialogue_mrr": 0.26720167352338686,
+          "mean_dialogue_recall_at_5": 0.3147823840973958,
+          "mean_dialogue_tcr": 0.9476429335994869
+        },
+        "entropy_dynamic_bplan": {
+          "weight_mode": "entropy",
+          "weights": [
+            0.5,
+            0.05,
+            0.45
+          ],
+          "s0_hours": 450.4942031598986,
+          "beta": 0.692774390181536,
+          "num_dialogues": 8,
+          "mean_dialogue_mrr": 0.31706458648304525,
+          "mean_dialogue_recall_at_5": 0.39080950770170975,
+          "mean_dialogue_tcr": 0.9476422337417851
+        }
+      }
+    },
+    "r4_nli": {
+      "nli_model": "cross-encoder/nli-deberta-v3-small",
+      "nli_threshold": 0.85,
+      "dataset": "tr_rules_test",
+      "arm_id": "arm5",
+      "total_arm5_responses": 666,
+      "nli_secondary_checks_run": 346,
+      "nli_filtered_out_count": 293,
+      "false_positive_reduction_pct": 86.84,
+      "mean_nli_latency_ms": 210.44,
+      "deterministic_only": {
+        "tp": 270,
+        "fp": 76,
+        "tn": 91,
+        "fn": 229,
+        "precision": 0.7803,
+        "recall": 0.5411,
+        "fpr": 0.4551
+      },
+      "deterministic_plus_nli": {
+        "tp": 43,
+        "fp": 10,
+        "tn": 157,
+        "fn": 456,
+        "precision": 0.8113,
+        "recall": 0.0862,
+        "fpr": 0.0599
+      },
+      "per_model": {
+        "llama3:8b": {
+          "n": 333,
+          "det_fp": 38,
+          "nli_fp": 10,
+          "det_tp": 114,
+          "nli_tp": 43,
+          "nli_filtered": 99
+        },
+        "qwen2.5:7b": {
+          "n": 333,
+          "det_fp": 38,
+          "nli_fp": 0,
+          "det_tp": 156,
+          "nli_tp": 0,
+          "nli_filtered": 194
+        }
+      }
+    }
+  },
+  "frozen_params": {
+    "split": "val",
+    "seed": 42,
+    "n_trials": 50,
+    "step": 0.05,
+    "embedding_model": "BAAI/bge-m3",
+    "val_dialogue_count": 116,
+    "val_query_count": 941,
+    "arm4_arm5": {
+      "best_val_mrr": 0.8626312569534508,
+      "w1": 0.5,
+      "w2": 0.05,
+      "w3": 0.45,
+      "s0_hours": 450.4942031598986,
+      "beta": 0.692774390181536
+    },
+    "arm3_graph_only": {
+      "best_val_mrr": 0.8640407651918898,
+      "w1": 0.55,
+      "w2": 0.0,
+      "w3": 0.45,
+      "s0_hours": 24.0,
+      "beta": 0.0
+    },
+    "msc_only_r3": {
+      "best_val_mrr": 0.8818586795149296,
+      "w1": 0.5,
+      "w2": 0.1,
+      "w3": 0.4,
+      "s0_hours": 586.1374254110034,
+      "beta": 0.13607139967408993
+    }
+  }
+}

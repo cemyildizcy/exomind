@@ -1,0 +1,53 @@
+{
+  "verdict": "PASS",
+  "checks": [
+    {
+      "name": "Calib: Optuna Val-only isolation & 0.05-step simplex",
+      "passed": true,
+      "details": "split=val, trials_file=True, script_val_only=True, weights=['arm4_arm5=(0.5,0.05,0.45) ok=True', 'arm3_graph_only=(0.55,0.0,0.45) ok=True', 'msc_only_r3=(0.5,0.1,0.4) ok=True']",
+      "evidence": []
+    },
+    {
+      "name": "Embeddings: real BAAI/bge-m3 1024-d L2-normalized cache",
+      "passed": true,
+      "details": "tables=['embedding_cache'], rows=43083, dims=[1024], sample_norm_range=(1.0000..1.0000)",
+      "evidence": []
+    },
+    {
+      "name": "Retrieval Ablation (5x3 Test): L_used<=B, Test-only, zero NaN/leakage",
+      "passed": true,
+      "details": "rows=48855, arms={'arm1': 9771, 'arm2': 9771, 'arm3': 9771, 'arm4': 9771, 'arm5': 9771}, seeds={42: 16285, 100: 16285, 2026: 16285}, budgets={1000: 48855}, datasets={'msc': 24960, 'locomo': 22230, 'tr_rules': 1665}, val_leaks=0, l_used_violations=0, rule_violations=0",
+      "evidence": []
+    },
+    {
+      "name": "Budget Sensitivity (RQ3 Test): L_used<=B, Test-only, zero NaN/leakage",
+      "passed": true,
+      "details": "rows=65140, arms={'arm1': 13028, 'arm2': 13028, 'arm3': 13028, 'arm4': 13028, 'arm5': 13028}, seeds={42: 65140}, budgets={500: 16285, 1000: 16285, 1500: 16285, 2000: 16285}, datasets={'msc': 33280, 'locomo': 29640, 'tr_rules': 2220}, val_leaks=0, l_used_violations=0, rule_violations=0",
+      "evidence": []
+    },
+    {
+      "name": "LLM Logs: real Llama-3-8B + Qwen-2.5-7B, L_used<=B, Test-only, external CR match",
+      "passed": true,
+      "details": "rows=2558, models={'llama3:8b': 1279, 'qwen2.5:7b': 1279}, arms={'arm4': 778, 'arm3': 334, 'arm2': 334, 'arm1': 334, 'arm5': 778}, datasets={'tr_rules': 1998, 'msc': 400, 'locomo': 160}, unique_resps=2026, med_llm_ms=1593.1, cr_mismatches=0, l_used_violations=0",
+      "evidence": []
+    },
+    {
+      "name": "Aux Benchmark: results/raw_logs/r2_ppr_benchmark.json",
+      "passed": true,
+      "details": "keys/len=['benchmark', 'dataset', 'full_sparse_ppr', 'ego_graph_pruned_r2_max100', 'speedup_ratio', 'mrr_delta_pruned_minus_full']",
+      "evidence": []
+    },
+    {
+      "name": "Aux Benchmark: results/raw_logs/r3_generalization_benchmark.json",
+      "passed": true,
+      "details": "keys/len=['benchmark', 'target_dataset', 'methods']",
+      "evidence": []
+    },
+    {
+      "name": "Aux Benchmark: results/raw_logs/r4_nli_ablation.json",
+      "passed": true,
+      "details": "keys/len=['nli_model', 'nli_threshold', 'dataset', 'arm_id', 'total_arm5_responses', 'nli_secondary_checks_run', 'nli_filtered_out_count', 'false_positive_reduction_pct', 'mean_nli_latency_ms', 'deterministic_only', 'deterministic_plus_nli', 'per_model']",
+      "evidence": []
+    }
+  ]
+}

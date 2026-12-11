@@ -1,0 +1,182 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+
+\begin{document}
+
+\title{CogMem-MCDM: Cognitive-Inspired Multi-Criteria Decision Making Memory Architecture for Budgeted Long-Term LLM Conversations}
+
+\author{
+\IEEEauthorblockN{Cem Y{\i}ld{\i}z}
+\IEEEauthorblockA{\textit{Department of Mathematics and Computer Science} \\
+\textit{Eski\c{s}ehir Osmangazi University}\\
+Eski\c{s}ehir, T{\"u}rkiye \\
+T{\"U}B{\.I}TAK 2209-A Research Project}
+}
+
+\maketitle
+
+\begin{abstract}
+Long-horizon conversational agents based on Large Language Models (LLMs) struggle to balance strict token budgets, multi-session recall, and adherence to evolving user constraints. Flat top-$k$ semantic retrieval ignores temporal forgetting dynamics and structural concept links, while unconstrained context windows incur linear token growth. We present \textbf{CogMem-MCDM}, a strictly causal, explainable Multi-Criteria Decision Making (MCDM) memory architecture combining a three-tier cognitive store (\texttt{EPISODIC}, \texttt{SEMANTIC}, \texttt{RULE}), dense \texttt{BAAI/bge-m3} HNSW retrieval ($C_{\text{sem}}$), Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$), paired with a dedicated rule-pinning budget and a deterministic single-pass contradiction gate. All hyperparameters are calibrated exclusively on a 20\% validation split via simplex-regularized Optuna TPE, and evaluated on a strict \texttt{dialogue\_id}-disjoint 80\% hold-out test split spanning 464 dialogues (3,257 causal queries) across MSC, LoCoMo, and a Turkish constraint benchmark (\texttt{tr\_rules}), plus 2,558 real frozen-GPU LLM generations (\texttt{llama3:8b} and \texttt{qwen2.5:7b}). Conversation-level paired Wilcoxon tests with Holm--Bonferroni adjustment show that Full Cognitive MCDM (Arm~4) significantly outperforms Semantic-Only retrieval (Arm~2) by $\Delta\text{MRR} = +0.1876$ ($p_{\text{holm}} = 3.08\times 10^{-55}$, rank-biserial $r_{\text{rb}} = +0.896$) and Recall@5 by $+0.1064$ ($p_{\text{holm}} = 2.19\times 10^{-27}$), achieving 94.77\% Token Compression Ratio (TCR) on long-horizon LoCoMo and 46.28\% pooled TCR at $B=500$ tokens with negligible MRR loss ($0.8567$ vs.\ $0.8584$). Ablation isolates the causal concept graph as the dominant retrieval driver ($\Delta\text{MRR} = +0.0009$ for Arm~4 vs.\ Arm~3, $p_{\text{holm}} = 0.2788$). Under an independent non-circular external judge on \texttt{tr\_rules}, Arm~5 consistently reduces external Contradiction Rate by 6.11\,pp on \texttt{llama3:8b} ($68.75\% \rightarrow 62.64\%$) and 5.69\,pp on \texttt{qwen2.5:7b} ($76.94\% \rightarrow 71.25\%$; pooled $-5.90$\,pp, $p_{\text{raw}}=0.2352$, $p_{\text{holm}}=0.7055$).
+\end{abstract}
+
+\begin{IEEEkeywords}
+Long-Term LLM Memory, Multi-Criteria Decision Making, Ebbinghaus Forgetting Curve, Personalized PageRank, Causal Retrieval, Rule Contradiction Gating
+\end{IEEEkeywords}
+
+\section{Introduction}
+Large Language Models (LLMs) exhibit strong in-context reasoning, yet their finite context windows and quadratic attention costs prevent unbounded retention of multi-session dialogues. Prior long-term memory architectures—including Generative Agents~\cite{park2023generative}, MemGPT~\cite{packer2023memgpt}, MemoryBank~\cite{zhong2024memorybank}, and HippoRAG~\cite{gutierrez2024hipporag}—have explored heuristic recency weighting, virtual paging, forgetting curves, or knowledge-graph indexing. However, three methodological gaps remain: (i) retrieval criteria are rarely formulated as a calibrated, explainable Multi-Criteria Decision Making (MCDM) simplex with zero test-set leakage; (ii) multi-session evaluations frequently suffer from temporal leakage or query-level pseudo-replication; and (iii) rule-contradiction enforcement is seldom audited with an independent, non-circular external judge on morphologically rich languages such as Turkish.
+
+We introduce \textbf{CogMem-MCDM}, an open-source, strictly causal cognitive memory framework designed for resource-constrained local deployments. Our contributions are fourfold:
+\begin{enumerate}
+    \item \textbf{Strictly Causal Three-Tier MCDM Gate:} We unify \texttt{BAAI/bge-m3} semantic similarity~\cite{chen2024bge}, Ebbinghaus/ACT-R retention~\cite{ebbinghaus1885memory,anderson1991reflections}, and sparse Personalized PageRank (PPR)~\cite{page1999pagerank} over a causal concept graph with exact token-budget guarantees ($L_{\text{used}} \le B$) and explainable criterion attributions ($\eta_{\text{sem}} + \eta_{\text{temp}} + \eta_{\text{graph}} = 1$).
+    \item \textbf{Leakage-Free 5-Arm Orthogonal Ablation:} We evaluate 5 orthogonal arms across 464 hold-out dialogues (3,257 queries, 3 seeds, 48,855 retrieval rows) and RQ3 budget sweeps ($B \in \{500, 1000, 1500, 2000\}$, 65,140 rows) using conversation-level paired Wilcoxon~\cite{wilcoxon1945individual}, Holm--Bonferroni~\cite{holm1979simple}, and 1,000-iteration Bootstrap 95\% confidence intervals.
+    \item \textbf{Non-Circular External Contradiction Evaluation:} Using two frozen 4-bit local LLMs (\texttt{llama3:8b} and \texttt{qwen2.5:7b}, 2,558 real GPU generations), we isolate the deterministic single-pass contradiction gate (Arm~5 vs.\ Arm~4) under an external judge on Turkish constraint dialogues (\texttt{tr\_rules}).
+    \item \textbf{Empirical Risk B-Plan Audits:} We report transparent negative and positive findings on sparse CSR vs.\ NetworkX ego-graph PPR pruning (Risk R2), zero-shot MSC$\rightarrow$LoCoMo weight transfer vs.\ CRITIC/Entropy weighting~\cite{diakoulaki1995determining} (Risk R3), and cross-lingual NLI secondary filtering (Risk R4).
+\end{enumerate}
+
+\section{Methodology}
+
+\subsection{Three-Tier Cognitive Memory Store}
+Each incoming turn $u_i$ at timestamp $t_i$ is classified into a discrete importance weight $\omega_i \in \{1.0, 2.0, 3.0, 5.0\}$ and routed into one of three tiers: \texttt{EPISODIC} ($\omega \in \{1.0, 2.0\}$ for casual chatter and assistant turns), \texttt{SEMANTIC} ($\omega = 3.0$ for factual/biographical assertions), and \texttt{RULE} ($\omega = 5.0$ exclusively for explicit user constraints and corrections). Assistant turns are strictly capped at $\omega \le 2.0$ to prevent acknowledgment boilerplate from contaminating active user rules. Cards are indexed in Markdown, SQLite FTS5, a causal HNSW index~\cite{malkov2020efficient} over 1024-d L2-normalized \texttt{BAAI/bge-m3} embeddings~\cite{chen2024bge}, and a directed causal concept graph.
+
+\subsection{Causal Multi-Criteria Scoring and Explainability}
+For a causal query $q$ at timestamp $t_q$ and turn index $k_q$, only past cards ($t_i < t_q$ and $k_i < k_q$) are retrieved. Candidate cards are scored via the convex MCDM combination:
+\begin{equation}
+S(c_i, q) = w_1^{\text{eff}} C_{\text{sem}}(c_i, q) + w_2^{\text{eff}} C_{\text{temp}}(c_i, t_q) + w_3^{\text{eff}} C_{\text{graph}}(c_i, q),
+\label{eq:mcdm}
+\end{equation}
+where $\sum_{j=1}^{3} w_j^{\text{eff}} = 1$. Semantic relevance $C_{\text{sem}}$ is min-max normalized cosine similarity over candidate cards. Temporal retention $C_{\text{temp}}$ follows an Ebbinghaus/ACT-R forgetting curve~\cite{ebbinghaus1885memory,anderson1991reflections}:
+\begin{equation}
+C_{\text{temp}}(c_i, t_q) = \exp\!\left(-\frac{t_q - t_i^{\text{acc}}}{S_0 \cdot \omega_i \cdot (1 + \beta \ln(1 + n_i))}\right),
+\label{eq:ebbinghaus}
+\end{equation}
+where $t_i^{\text{acc}}$ is the last access timestamp, $S_0$ is base stability (hours), $\beta$ is the reinforcement gain, and $n_i$ is the prior retrieval count. Graph relevance $C_{\text{graph}}$ is computed via sparse Personalized PageRank ($\alpha_{\text{ppr}} = 0.85$) seeded on query entities; when no seed entities exist, $w_3^{\text{eff}} = 0$ and $(w_1^{\text{eff}}, w_2^{\text{eff}})$ are re-normalized. Each selected card exposes explainable criterion shares:
+\begin{equation}
+\eta_j(c_i, q) = \frac{w_j^{\text{eff}} C_j(c_i, q)}{S(c_i, q) + \varepsilon}, \quad j \in \{\text{sem}, \text{temp}, \text{graph}\}.
+\label{eq:eta}
+\end{equation}
+
+\subsection{Token Budgeting and Contradiction Gate}
+Given a total budget $B$ (default $B = 1000$ tokens), active \texttt{RULE} cards are pinned up to $B_{\text{rule}} \le 250$ tokens (in Arm~5), and dynamic cards are greedily packed into $B_{\text{dyn}} = B - B_{\text{rule}}$ to guarantee $L_{\text{used}} \le B$. Token Compression Ratio is $\text{TCR} = 1 - L_{\text{used}} / L_{\text{raw}}$. In Arm~5, the initial LLM draft is checked deterministically against active user rules (checking forbidden terms and topically relevant mandatory terms); if violated, a single language-matched constrained regeneration pass is executed. To avoid circularity, all reported Contradiction Rates (CR\%) are scored by a separate \texttt{ExternalRuleJudge} that shares no code with the internal gate.
+
+\section{Experimental Setup}
+
+\subsection{Datasets and Zero-Leakage Split}
+We evaluate across three benchmarks totaling 580 dialogues, 38,094 turns, and 4,198 causal queries using a deterministic 20\% validation / 80\% test split disjoint by \texttt{dialogue\_id} (\texttt{seed=42}):
+\begin{itemize}
+    \item \textbf{MSC (EN)~\cite{xu2022beyond}:} 520 dialogues (104 val / 416 test), 2,080 causal queries across intermediate and final session boundaries.
+    \item \textbf{LoCoMo (EN)~\cite{maharana2024evaluating}:} 10 very long-horizon dialogues (2 val / 8 test), 1,981 causal queries (mean 1,424.4 graph nodes per test dialogue).
+    \item \textbf{TR-Rules (TR):} 50 Turkish multi-turn dialogues with evolving user constraints and superseding corrections (10 val / 40 test, 111 test queries).
+\end{itemize}
+
+\subsection{Validation-Only Optuna Calibration and 5 Arms}
+Hyperparameters were tuned exclusively on the 20\% validation split (116 dialogues, 941 queries) via Optuna TPE~\cite{akiba2019optuna} (50 trials, \texttt{seed=42}, 0.05-step simplex with Dirichlet regularization $\alpha=1.5$, $w_j \ge 0.05$). Frozen parameters are: Arm~4/5 $(w_1,w_2,w_3)=(0.50,0.05,0.45)$, $S_0=450.49$\,h, $\beta=0.6928$ (Val MRR $=0.8626$); Arm~3 $(0.55,0.00,0.45)$ (Val MRR $=0.8640$); MSC-only R3 transfer $(0.50,0.10,0.40)$, $S_0=586.14$\,h, $\beta=0.1361$ (Val MRR $=0.8819$). We compare five orthogonal arms: \textbf{Arm~1} (Sliding Window), \textbf{Arm~2} (Semantic-Only), \textbf{Arm~3} (Semantic+Graph), \textbf{Arm~4} (Full Cognitive MCDM), and \textbf{Arm~5} (MCDM + Rule Pinning + Contradiction Gate).
+
+\subsection{Hardware and Statistical Protocol}
+All experiments ran locally on an NVIDIA GeForce RTX 5060 (8\,GB VRAM) using \texttt{BAAI/bge-m3} FP16 (43,083 cached embeddings) and frozen 4-bit \texttt{llama3:8b} and \texttt{qwen2.5:7b} (\texttt{temperature=0.1}, \texttt{max\_tokens=96}). To eliminate pseudo-replication, all query logs are first averaged per independent \texttt{dialogue\_id}. Significance is assessed via paired Wilcoxon signed-rank tests ($\alpha=0.05$)~\cite{wilcoxon1945individual}, Holm--Bonferroni adjustment~\cite{holm1979simple}, matched-pairs rank-biserial correlation $r_{\text{rb}}$~\cite{kerby2014simple}, and 1,000-iteration Bootstrap 95\% CIs (\texttt{seed=42}).
+
+\section{Results}
+
+\subsection{5-Arm Retrieval Ablation ($H_{0a}/H_{1a}$)}
+Table~\ref{tab:ablation} and Fig.~\ref{fig:ablation} summarize the hold-out test ablation across all 464 dialogues (48,855 rows, 0 budget violations). Full Cognitive MCDM (Arm~4) reaches overall $\text{MRR}=0.8584$ and $\text{Recall@5}=0.9527$, substantially outperforming Sliding Window (Arm~1, $\text{MRR}=0.0650$) and Semantic-Only (Arm~2, $\text{MRR}=0.6708$).
+
+\begin{table}[htbp]
+\centering
+\caption{5-Arm Retrieval Ablation on 80\% Hold-Out Test ($N=464$ Dialogues, $B=1000$, Conversation-Level Mean [95\% CI]).}
+\label{tab:ablation}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Arm} & \textbf{Overall MRR} & \textbf{Recall@5} & \textbf{LoCoMo MRR} & \textbf{Lat. (ms)} \\
+\midrule
+Arm 1 (Window) & 0.0650 [0.061, 0.069] & 0.0297 & 0.0045 & 0.01 \\
+Arm 2 (Sem) & 0.6708 [0.652, 0.687] & 0.8463 & 0.3263 & 1.25 \\
+Arm 3 (Sem+G) & 0.8575 [0.843, 0.872] & \textbf{0.9532} & \textbf{0.4078} & 19.80 \\
+Arm 4 (MCDM) & \textbf{0.8584 [0.844, 0.873]} & 0.9527 & 0.4073 & 19.83 \\
+Arm 5 (Gate) & 0.8291 [0.812, 0.846] & 0.9159 & 0.3460 & 19.80 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\columnwidth]{../figures/fig1_ablation_mrr_recall.pdf}
+\caption{5-Arm orthogonal retrieval ablation (MRR and Recall@5 with 95\% Bootstrap CIs) across Overall, LoCoMo, MSC, and TR-Rules hold-out test splits.}
+\label{fig:ablation}
+\end{figure}
+
+Table~\ref{tab:wilcoxon} reports formal paired hypothesis tests. Arm~4 improves MRR over Arm~2 by $+0.1876$ ($p_{\text{holm}} = 3.08\times 10^{-55}$, $r_{\text{rb}} = +0.896$) and Recall@5 by $+0.1064$ ($p_{\text{holm}} = 2.19\times 10^{-27}$). However, Arm~4 vs.\ Arm~3 yields a small, non-significant gain ($\Delta\text{MRR} = +0.0009$, $p_{\text{holm}} = 0.2788$), indicating that causal graph propagation ($C_{\text{graph}}$) drives the primary retrieval advantage. At $B=1000$, long-horizon LoCoMo achieves 94.77\% TCR, whereas pooled overall TCR is 10.54\% because shorter MSC/TR-Rules histories fit within 1,000 tokens; hence under our strict conjunctive pre-registered rule at $B=1000$ pooled, we transparently record \texttt{FAIL\_TO\_REJECT\_H0a} (partial support).
+
+\begin{table}[htbp]
+\centering
+\caption{Paired Conversation-Level Wilcoxon Signed-Rank Tests with Holm--Bonferroni Adjustment and Rank-Biserial $r_{\text{rb}}$.}
+\label{tab:wilcoxon}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Comparison} & \textbf{$N$} & \textbf{$\Delta$ [95\% CI]} & \textbf{$p_{\text{raw}}$} & \textbf{$p_{\text{holm}}$} & \textbf{$r_{\text{rb}}$} \\
+\midrule
+Arm 4 vs.\ 2 (MRR) & 464 & +0.1876 [+0.170, +0.203] & $1.54\times 10^{-55}$ & $\mathbf{3.08\times 10^{-55}}$ & +0.896 \\
+Arm 4 vs.\ 3 (MRR) & 464 & +0.0009 [-0.002, +0.003] & 0.2788 & 0.2788 & +0.162 \\
+Arm 4 vs.\ 2 (R@5) & 464 & +0.1064 [+0.090, +0.121] & $1.29\times 10^{-28}$ & $\mathbf{2.19\times 10^{-27}}$ & +0.884 \\
+Arm 5 vs.\ 4 (CR, All) & 40 & -0.0590 [-0.151, +0.040] & 0.2352 & 0.7055 & -0.218 \\
+Arm 5 vs.\ 4 (\texttt{llama3}) & 40 & -0.0611 [-0.179, +0.069] & 0.2868 & 0.7055 & -0.201 \\
+Arm 5 vs.\ 4 (\texttt{qwen2.5}) & 40 & -0.0569 [-0.172, +0.049] & 0.3200 & 0.7055 & -0.204 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{External Rule Contradiction Rate ($H_{0b}/H_{1b}$)}
+Fig.~\ref{fig:cr} and Table~\ref{tab:wilcoxon} present the non-circular \texttt{ExternalRuleJudge} evaluation on \texttt{tr\_rules} ($N=40$ test dialogues, 1,998 generations, 0 judge mismatches). Arm~5 consistently lowers external CR\% relative to Arm~4 across both frozen models: \texttt{llama3:8b} drops from $68.75\%$ to $62.64\%$ ($-6.11$\,pp, lowest of all 5 arms; regen $47.36\%$, latency $1808.0$\,ms), and \texttt{qwen2.5:7b} drops from $76.94\%$ to $71.25\%$ ($-5.69$\,pp; regen $59.72\%$, latency $2311.4$\,ms). Pooled across models, CR\% falls from $72.85\%$ to $66.94\%$ ($-5.90$\,pp, $p_{\text{raw}}=0.2352$, $p_{\text{holm}}=0.7055$, \texttt{FAIL\_TO\_REJECT\_H0b}), reflecting limited statistical power at $N=40$ dialogues and Turkish compliance limits in 4-bit 7B--8B models.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\columnwidth]{../figures/fig2_rule_contradiction_cr.pdf}
+\caption{External non-circular Rule Contradiction Rate (CR\%) across Arms 1--5 for frozen \texttt{llama3:8b} and \texttt{qwen2.5:7b} on \texttt{tr\_rules}.}
+\label{fig:cr}
+\end{figure}
+
+\subsection{RQ3 Budget Sensitivity and Explainable MCDM Attribution}
+Across $B \in \{500, 1000, 1500, 2000\}$ (Fig.~\ref{fig:pareto}, 65,140 rows), Arm~4 maintains near-constant MRR ($0.8567$ at $B=500$ vs.\ $0.8584$ at $B=2000$) while elevating pooled TCR from $1.95\%$ to $46.28\%$ (exceeding the 35\% target), whereas Arm~1 collapses from $0.0658$ to $0.0313$. Fig.~\ref{fig:eta} visualizes explainable MCDM attributions: for Arm~4 overall, $\eta_{\text{sem}} = 57.89\%$, $\eta_{\text{temp}} = 16.18\%$, and $\eta_{\text{graph}} = 25.92\%$.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\columnwidth]{../figures/fig3_pareto_budget_sensitivity.pdf}
+\caption{RQ3 Token Budget Sensitivity ($B \in \{500, 1000, 1500, 2000\}$) and MRR--TCR Pareto frontier across Arms 1--5.}
+\label{fig:pareto}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\columnwidth]{../figures/fig4_explainable_mcdm_eta.pdf}
+\caption{Explainable MCDM criterion contributions ($\eta_{\text{sem}}, \eta_{\text{temp}}, \eta_{\text{graph}}$) by arm and dataset.}
+\label{fig:eta}
+\end{figure}
+
+\subsection{Risk R2, R3, and R4 B-Plan Benchmarks}
+Fig.~\ref{fig:ebbinghaus} displays the calibrated Ebbinghaus decay curves ($S_0=450.49$\,h, $\beta=0.6928$) alongside our Risk R2 PPR latency benchmark on LoCoMo (1,424.4 mean nodes): full sparse CSR PPR ($1073.3$\,ms, $\text{MRR}=0.3965$) strictly outperforms NetworkX 2-hop ego-pruning ($1572.5$\,ms, $\text{MRR}=0.3498$, $0.68\times$ speedup) due to Python subgraph extraction overhead. Under Risk R3 (zero-shot MSC$\rightarrow$LoCoMo transfer, $\text{TCR}=94.76\%$), MSC-calibrated weights $(0.50, 0.10, 0.40)$ achieve $\text{MRR}=0.3514$, surpassing joint-val weights ($0.3460$), Entropy dynamic weighting ($0.3171$), and CRITIC ($0.2672$)~\cite{diakoulaki1995determining}. Under Risk R4 (666 \texttt{tr\_rules} Arm~5 responses), adding \texttt{cross-encoder/nli-deberta-v3-small} ($P>0.85$, $210.44$\,ms) reduces false positives by 86.84\% ($\text{FPR}: 0.4551 \rightarrow 0.0599$) and raises precision ($0.7803 \rightarrow 0.8113$), but collapses Turkish recall ($0.5411 \rightarrow 0.0862$), motivating multilingual NLI in future work.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\columnwidth]{../figures/fig5_ebbinghaus_consolidation_ppr.pdf}
+\caption{(a) Calibrated Ebbinghaus retention curves ($S_0=450.49$\,h, $\beta=0.6928$); (b) Risk R2 sparse CSR PPR vs.\ NetworkX 2-hop ego-graph pruning on LoCoMo.}
+\label{fig:ebbinghaus}
+\end{figure}
+
+\section{Conclusion}
+CogMem-MCDM demonstrates that combining dense multilingual retrieval with a strictly causal concept graph under an explainable MCDM simplex yields large, statistically significant retrieval improvements over semantic-only baselines ($+0.1876$ MRR, $p_{\text{holm}}=3.08\times 10^{-55}$) while sustaining 94.77\% compression on long-horizon LoCoMo and 46.28\% pooled compression at $B=500$. Transparently reporting both strong retrieval gains and current limitations—modest incremental Ebbinghaus impact on short-gap corpora, $-5.90$\,pp non-significant CR\% reduction at $N=40$, and cross-lingual NLI recall collapse—establishes a rigorous, reproducible baseline for budgeted cognitive LLM memory. Code, logs, and single-command reproduction scripts are released under MIT licensing.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

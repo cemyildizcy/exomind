@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cogmem-mcdm"
+version = "0.1.0"
+description = "Cognitive-Inspired Multi-Criteria Decision Making Memory Architecture for LLMs (TUBITAK 2209-A)"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [
+    { name = "Cem Yildiz" }
+]
+dependencies = [
+    "faiss-cpu",
+    "networkx",
+    "scipy",
+    "statsmodels",
+    "optuna",
+    "stanza",
+    "zemberek-python",
+    "sentence-transformers",
+    "transformers",
+    "accelerate",
+    "datasets",
+    "pyarrow",
+    "tiktoken",
+    "matplotlib",
+    "seaborn",
+    "scikit-learn",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+]
+
+[project.scripts]
+cogmem = "cogmem.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-v"

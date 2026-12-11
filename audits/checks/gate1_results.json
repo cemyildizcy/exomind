@@ -1,0 +1,111 @@
+{
+  "verdict": "PASS",
+  "checks": [
+    {
+      "name": "AST: external_cr_judge ZERO imports from cogmem.gating",
+      "passed": true,
+      "details": "Scanned 9 imports",
+      "evidence": []
+    },
+    {
+      "name": "AST: contradiction.py ZERO imports from cogmem.eval",
+      "passed": true,
+      "details": "Scanned 13 imports",
+      "evidence": []
+    },
+    {
+      "name": "AST: causal_graph uses scipy.sparse csr_matrix (no dense PPR)",
+      "passed": true,
+      "details": "has_csr=True, has_dense=False",
+      "evidence": []
+    },
+    {
+      "name": "Eq. (2): Ebbinghaus retention & half-life numerical match",
+      "passed": true,
+      "details": "fn=compute_retention(['current_ts_hours', 'last_access_ts_hours', 'retrieval_count', 'omega', 's_0', 'beta', 'clamp_negative_delta']), max_abs_err=0.00e+00",
+      "evidence": []
+    },
+    {
+      "name": "Eq. (3): Discrete omega in {1.0, 2.0, 3.0, 5.0} & EN/TR root extraction",
+      "passed": true,
+      "details": "EN roots=4, TR roots=4, verified_omegas=[1.0, 2.0, 3.0, 5.0]",
+      "evidence": []
+    },
+    {
+      "name": "Eq. (4): Causal prefix, sparse PPR (L1=1, <1e-6), zero-seed, R2 ego<=100",
+      "passed": true,
+      "details": "l1_norm=1.00000000, l1_delta=9.32e-07, pruned_nodes=100/451",
+      "evidence": []
+    },
+    {
+      "name": "Eq. (1): B_rule <= 250, last-write-wins, overflow priority",
+      "passed": true,
+      "details": "selected=['r4', 'r2'], tokens=200, alloc_on=(200, 800), alloc_off=(0, 1000)",
+      "evidence": []
+    },
+    {
+      "name": "Eq. (5): MCDM eta sum=1, zero-seed redistribution, CRITIC & Entropy B-plan",
+      "passed": true,
+      "details": "critic=(0.2607, 0.4641, 0.2752), entropy=(0.2949, 0.2055, 0.4996), zero_w=(0.625,0.375,0.000)",
+      "evidence": []
+    },
+    {
+      "name": "Eq. (5): Single-pass constrained regeneration (max_regenerations <= 1)",
+      "passed": true,
+      "details": "llm_generate_fn calls=1, violated=True, regenerated=True",
+      "evidence": []
+    },
+    {
+      "name": "Data: Volume (>= 550 dialogues & >= 2,200 causal queries)",
+      "passed": true,
+      "details": "dialogues=580, queries=3675, datasets={'locomo': {'val': 2, 'test': 8}, 'msc': {'val': 104, 'test': 416}, 'tr_rules': {'val': 10, 'test': 40}}",
+      "evidence": []
+    },
+    {
+      "name": "Data: All 3 real datasets present (msc, locomo, tr_rules)",
+      "passed": true,
+      "details": "present=['locomo', 'msc', 'tr_rules']",
+      "evidence": []
+    },
+    {
+      "name": "Data: 20% Val / 80% Test disjoint by dialogue_id",
+      "passed": true,
+      "details": "locomo: val=2/10 (20.0%), test=8/10 (80.0%); msc: val=104/520 (20.0%), test=416/520 (80.0%); tr_rules: val=10/50 (20.0%), test=40/50 (80.0%) | overlap=0",
+      "evidence": []
+    },
+    {
+      "name": "Data: Zero temporal leakage (every gt_turn satisfies tau < t & turn_index < query.turn_index)",
+      "passed": true,
+      "details": "checked 3675 queries; leakage_violations=0, missing_gt=0",
+      "evidence": []
+    },
+    {
+      "name": "Data: Raw provenance files exist (LoCoMo, MSC, TR-Rules-50)",
+      "passed": true,
+      "details": "data/locomo/locomo10.json=OK, data/msc/=OK, data/turkish_rules_50.jsonl=OK",
+      "evidence": []
+    },
+    {
+      "name": "Pytest: 0 failures and >= 90% coverage",
+      "passed": true,
+      "details": "returncode=0, total_cov=95.0%",
+      "evidence": [
+        "src\\cogmem\\gating\\__init__.py              6      0   100%",
+        "src\\cogmem\\gating\\budget.py              102      2    98%   32, 35",
+        "src\\cogmem\\gating\\calibration.py          64      3    95%   27, 75, 79",
+        "src\\cogmem\\gating\\contradiction.py       184     12    93%   174, 180-181, 188, 190, 203, 208, 253, 293, 335-337",
+        "src\\cogmem\\gating\\llm_backends.py         73      9    88%   94, 115-129, 153, 169",
+        "src\\cogmem\\gating\\mcdm.py                124      1    99%   211",
+        "src\\cogmem\\pipeline.py                   258      4    98%   207, 270, 274, 399",
+        "src\\cogmem\\storage\\__init__.py             5      0   100%",
+        "src\\cogmem\\storage\\hnsw_index.py         112      9    92%   61, 64, 66, 68, 108, 127, 137, 154, 157",
+        "src\\cogmem\\storage\\markdown_cards.py      75      2    97%   122, 125",
+        "src\\cogmem\\storage\\sqlite_fts.py         127      3    98%   26, 34, 245",
+        "src\\cogmem\\tokenization.py                61      6    90%   36, 54, 63-65, 71, 82",
+        "--------------------------------------------------------------------",
+        "TOTAL                                   2803    141    95%",
+        "======================= 78 passed, 7 warnings in 57.45s ======================="
+      ]
+    }
+  ]
+}

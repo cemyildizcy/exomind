@@ -1,0 +1,62 @@
+{
+  "benchmark": "R3_CrossDataset_Generalization_MSC_to_LoCoMo",
+  "target_dataset": "locomo_test",
+  "methods": {
+    "msc_calibrated_transfer": {
+      "weight_mode": "fixed",
+      "weights": [
+        0.5,
+        0.1,
+        0.4
+      ],
+      "s0_hours": 586.1374254110034,
+      "beta": 0.13607139967408993,
+      "num_dialogues": 8,
+      "mean_dialogue_mrr": 0.35137043233705784,
+      "mean_dialogue_recall_at_5": 0.43717669680958937,
+      "mean_dialogue_tcr": 0.9476159412916147
+    },
+    "joint_val_calibrated": {
+      "weight_mode": "fixed",
+      "weights": [
+        0.5,
+        0.05,
+        0.45
+      ],
+      "s0_hours": 450.4942031598986,
+      "beta": 0.692774390181536,
+      "num_dialogues": 8,
+      "mean_dialogue_mrr": 0.3460486712464483,
+      "mean_dialogue_recall_at_5": 0.4288100585309235,
+      "mean_dialogue_tcr": 0.9476076642511606
+    },
+    "critic_dynamic_bplan": {
+      "weight_mode": "critic",
+      "weights": [
+        0.5,
+        0.05,
+        0.45
+      ],
+      "s0_hours": 450.4942031598986,
+      "beta": 0.692774390181536,
+      "num_dialogues": 8,
+      "mean_dialogue_mrr": 0.26720167352338686,
+      "mean_dialogue_recall_at_5": 0.3147823840973958,
+      "mean_dialogue_tcr": 0.9476429335994869
+    },
+    "entropy_dynamic_bplan": {
+      "weight_mode": "entropy",
+      "weights": [
+        0.5,
+        0.05,
+        0.45
+      ],
+      "s0_hours": 450.4942031598986,
+      "beta": 0.692774390181536,
+      "num_dialogues": 8,
+      "mean_dialogue_mrr": 0.31706458648304525,
+      "mean_dialogue_recall_at_5": 0.39080950770170975,
+      "mean_dialogue_tcr": 0.9476422337417851
+    }
+  }
+}
