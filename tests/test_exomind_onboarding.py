@@ -1,4 +1,4 @@
-"""Tests for bra1n onboarding wizard (TR & EN), workspace persistence, and CLI."""
+"""Tests for ExoMind (`exomind`) onboarding wizard (TR & EN), workspace persistence, and CLI."""
 
 from __future__ import annotations
 
@@ -8,14 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from bra1n.cli import main as bra1n_cli_main
-from bra1n.onboarding import (
-    BrainProfile,
-    init_brain_workspace,
+from cogmem.contracts import MemoryTier
+from exomind.cli import main as exomind_cli_main
+from exomind.onboarding import (
+    ExoMindProfile,
+    init_exomind_workspace,
     load_active_workspace,
     slugify_project,
 )
-from cogmem.contracts import MemoryTier
 
 
 def test_slugify_project_turkish_and_english() -> None:
@@ -26,7 +26,7 @@ def test_slugify_project_turkish_and_english() -> None:
 
 def test_non_interactive_onboarding_turkish_and_recall(tmp_path: Path) -> None:
     captured: list[str] = []
-    rc = bra1n_cli_main(
+    rc = exomind_cli_main(
         [
             "init",
             "--dir",
@@ -60,7 +60,7 @@ def test_non_interactive_onboarding_turkish_and_recall(tmp_path: Path) -> None:
     assert init_data["tier_counts"]["rule"] == 2
     assert init_data["total_cards"] == 2
 
-    ws_dir = tmp_path / ".brain" / "bilissel-bellek"
+    ws_dir = tmp_path / ".exomind" / "bilissel-bellek"
     assert (ws_dir / "profile.yaml").exists()
     assert (ws_dir / "Core.md").exists()
     assert (ws_dir / "Rules.md").exists()
@@ -75,7 +75,7 @@ def test_non_interactive_onboarding_turkish_and_recall(tmp_path: Path) -> None:
 
     captured.clear()
     assert (
-        bra1n_cli_main(
+        exomind_cli_main(
             ["remember", "PostgreSQL analitik veritabanı Eskişehir sunucusunda çalışıyor.", "--dir", str(tmp_path), "--json"],
             output_fn=captured.append,
         )
@@ -86,7 +86,7 @@ def test_non_interactive_onboarding_turkish_and_recall(tmp_path: Path) -> None:
 
     captured.clear()
     assert (
-        bra1n_cli_main(
+        exomind_cli_main(
             ["recall", "Analitik veritabanı için hangi sistemi kullanmalıyız?", "--dir", str(tmp_path), "--arm", "arm5", "--json"],
             output_fn=captured.append,
         )
@@ -115,25 +115,25 @@ def test_interactive_onboarding_english_and_no_subcommand(tmp_path: Path) -> Non
         ]
     )
     out: list[str] = []
-    rc = bra1n_cli_main(
+    rc = exomind_cli_main(
         ["--dir", str(tmp_path)],
         input_fn=lambda _prompt: next(answers),
         output_fn=out.append,
     )
     assert rc == 0
-    assert (tmp_path / ".brain" / "memory-lab" / "Core.md").exists()
+    assert (tmp_path / ".exomind" / "memory-lab" / "Core.md").exists()
 
     out.clear()
-    assert bra1n_cli_main(["--dir", str(tmp_path)], output_fn=out.append) == 0
+    assert exomind_cli_main(["--dir", str(tmp_path)], output_fn=out.append) == 0
     assert "Memory Lab" in "\n".join(out)
 
     out.clear()
-    assert bra1n_cli_main(["status", "--dir", str(tmp_path)], output_fn=out.append) == 0
+    assert exomind_cli_main(["status", "--dir", str(tmp_path)], output_fn=out.append) == 0
     assert "rule=1" in "\n".join(out)
 
     out.clear()
     assert (
-        bra1n_cli_main(
+        exomind_cli_main(
             ["remember", "Always pin active rules within 250 tokens.", "--dir", str(tmp_path), "--rule"],
             output_fn=out.append,
         )
@@ -143,7 +143,7 @@ def test_interactive_onboarding_english_and_no_subcommand(tmp_path: Path) -> Non
 
     out.clear()
     assert (
-        bra1n_cli_main(
+        exomind_cli_main(
             ["recall", "How should we handle active rules?", "--dir", str(tmp_path)],
             output_fn=out.append,
         )
@@ -154,18 +154,18 @@ def test_interactive_onboarding_english_and_no_subcommand(tmp_path: Path) -> Non
 
 def test_uninitialized_errors_and_demo_info(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     out: list[str] = []
-    assert bra1n_cli_main(["status", "--dir", str(tmp_path)], output_fn=out.append) == 1
-    assert bra1n_cli_main(["remember", "hello", "--dir", str(tmp_path)], output_fn=out.append) == 1
-    assert bra1n_cli_main(["recall", "hello", "--dir", str(tmp_path)], output_fn=out.append) == 1
+    assert exomind_cli_main(["status", "--dir", str(tmp_path)], output_fn=out.append) == 1
+    assert exomind_cli_main(["remember", "hello", "--dir", str(tmp_path)], output_fn=out.append) == 1
+    assert exomind_cli_main(["recall", "hello", "--dir", str(tmp_path)], output_fn=out.append) == 1
 
-    assert bra1n_cli_main(["info"]) == 0
+    assert exomind_cli_main(["info"]) == 0
     info_data = json.loads(capsys.readouterr().out)
     assert "version" in info_data
 
-    assert bra1n_cli_main(["demo", "--arm", "arm5", "--lang", "en"]) == 0
+    assert exomind_cli_main(["demo", "--arm", "arm5", "--lang", "en"]) == 0
     demo_data = json.loads(capsys.readouterr().out)
     assert demo_data[0]["arm_id"] == "arm5"
 
-    ws = init_brain_workspace(tmp_path / "empty_ws", BrainProfile(language="en", project_name="Empty"))
+    ws = init_exomind_workspace(tmp_path / "empty_ws", ExoMindProfile(language="en", project_name="Empty"))
     dec = ws.recall("anything")
     assert dec.selected_cards == [] and dec.pinned_rules == []

@@ -1,5 +1,6 @@
 # Python / Venv
 .venv/
+.exomind/
 .brain/
 __pycache__/
 *.py[cod]

@@ -1,12 +1,12 @@
-# bra1n — Brain in AI
+# ExoMind
 
 **CogMem-MCDM**: Cognitive-Inspired Multi-Criteria Decision Making (MCDM) Memory Architecture for Budgeted Long-Term LLM Conversations (TÜBİTAK 2209-A).
 
-`bra1n` replaces flat top-$k$ semantic retrieval with a strictly causal, token-budgeted memory gate that jointly scores candidate memory cards along three orthogonal axes—dense semantic relevance ($C_{\text{sem}}$), Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$)—paired with a dedicated rule-pinning budget and a deterministic single-pass contradiction gate.
+`ExoMind` replaces flat top-$k$ semantic retrieval with a strictly causal, token-budgeted memory gate that jointly scores candidate memory cards along three orthogonal axes—dense semantic relevance ($C_{\text{sem}}$), Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$)—paired with a dedicated rule-pinning budget and a deterministic single-pass contradiction gate.
 
 - **Full Paper (PDF):** [paper/main.pdf](paper/main.pdf) ([LaTeX source](paper/main.tex) | [Turkish manuscript](paper/manuscript_tr.md))
 - **Benchmark & Hardware Audit:** [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md)
-- **Repository:** `https://github.com/cemyildizcy/bra1n`
+- **Repository:** `https://github.com/cemyildizcy/exomind`
 
 ---
 
@@ -16,17 +16,17 @@ Requires Python 3.11+ (Windows PowerShell 5.1 or Linux/macOS).
 
 ```bash
 # From PyPI
-pip install brainai
+pip install exomind
 
 # Or directly from GitHub
-pip install git+https://github.com/cemyildizcy/bra1n.git
+pip install git+https://github.com/cemyildizcy/exomind.git
 ```
 
 For local development and running the full test suite:
 
 ```bash
-git clone https://github.com/cemyildizcy/bra1n.git
-cd bra1n
+git clone https://github.com/cemyildizcy/exomind.git
+cd exomind
 python -m venv .venv
 # Windows: .venv\Scripts\activate
 # Linux/macOS: source .venv/bin/activate
@@ -36,31 +36,31 @@ pytest tests/
 
 ---
 
-## Quick Start (`bra1n` CLI)
+## Quick Start (`exomind` CLI)
 
-Initialize a project-scoped cognitive memory workspace (interactive in Turkish or English, storing initial invariant rules at `MemoryTier.RULE`, $\omega = 5.0$):
+Initialize a project-scoped `.exomind/` cognitive memory workspace (interactive in Turkish or English, storing initial invariant rules at `MemoryTier.RULE`, $\omega = 5.0$):
 
 ```bash
-bra1n init
+exomind init
 ```
 
 Everyday commands:
 
 ```bash
 # Inspect workspace profile, active rules, and card counts
-bra1n status
+exomind status
 
 # Store a new memory turn or user constraint
-bra1n remember "Always use PostgreSQL for production storage, never SQLite."
+exomind remember "Always use PostgreSQL for production storage, never SQLite."
 
 # Retrieve ranked memory cards with explainable MCDM attribution (eta_sem, eta_temp, eta_graph)
-bra1n recall "Which database should we use in production?"
+exomind recall "Which database should we use in production?"
 
 # Run the built-in end-to-end cognitive memory demonstration
-bra1n demo
+exomind demo
 
 # Print architecture & version details
-bra1n info
+exomind info
 ```
 
 *(The `cogmem` CLI alias is also installed.)*
@@ -143,7 +143,7 @@ Arm 5 reduces external rule contradictions consistently across both frozen 7B–
 ## Repository Structure
 
 ```text
-src/bra1n/           bra1n CLI & interactive TR/EN onboarding wizard
+src/exomind/         ExoMind CLI & interactive TR/EN onboarding wizard
 src/cogmem/          Core CogMem-MCDM package (storage, cognitive, gating, embeddings, datasets, eval, stats)
 scripts/             Calibration, ablation, budget sensitivity, GPU LLM generation, stats, figures, repro
 tests/               Unit, leakage, contradiction, onboarding, and statistical test suites

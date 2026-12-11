@@ -11,7 +11,7 @@
 
 \begin{document}
 
-\title{bra1n (CogMem-MCDM): Cognitive-Inspired Multi-Criteria Decision Making Memory Architecture for Budgeted Long-Term LLM Conversations}
+\title{ExoMind (CogMem-MCDM): Cognitive-Inspired Multi-Criteria Decision Making Memory Architecture for Budgeted Long-Term LLM Conversations}
 
 \author{
 \IEEEauthorblockN{Cem Y{\i}ld{\i}z}
@@ -34,7 +34,7 @@ Long-Term LLM Memory, Multi-Criteria Decision Making, Ebbinghaus Forgetting Curv
 \section{Introduction}
 Large Language Models (LLMs) exhibit strong in-context reasoning, yet their finite context windows and quadratic attention costs prevent unbounded retention of multi-session dialogues. Prior long-term memory architectures—including Generative Agents~\cite{park2023generative}, MemGPT~\cite{packer2023memgpt}, MemoryBank~\cite{zhong2024memorybank}, and HippoRAG~\cite{gutierrez2024hipporag}—have explored heuristic recency weighting, virtual paging, forgetting curves, or knowledge-graph indexing. However, three methodological gaps remain: (i) retrieval criteria are rarely formulated as a calibrated, explainable Multi-Criteria Decision Making (MCDM) simplex with zero test-set leakage; (ii) multi-session evaluations frequently suffer from temporal leakage or query-level pseudo-replication; and (iii) rule-contradiction enforcement is seldom audited with an independent, non-circular external judge on morphologically rich languages such as Turkish.
 
-We introduce \textbf{bra1n} (\emph{Brain in AI}, built on the \textbf{CogMem-MCDM} core), an open-source, strictly causal cognitive memory framework designed for resource-constrained local deployments (\texttt{pip install bra1n}). Our contributions are fourfold:
+We introduce \textbf{ExoMind} (built on the \textbf{CogMem-MCDM} core), an open-source, strictly causal cognitive memory framework designed for resource-constrained local deployments (\texttt{pip install exomind}). Our contributions are fourfold:
 \begin{enumerate}
     \item \textbf{Strictly Causal Three-Tier MCDM Gate:} We unify \texttt{BAAI/bge-m3} semantic similarity~\cite{chen2024bge}, Ebbinghaus/ACT-R retention~\cite{ebbinghaus1885memory,anderson1991reflections}, and sparse Personalized PageRank (PPR)~\cite{page1999pagerank} over a causal concept graph with exact token-budget guarantees ($L_{\text{used}} \le B$) and explainable criterion attributions ($\eta_{\text{sem}} + \eta_{\text{temp}} + \eta_{\text{graph}} = 1$).
     \item \textbf{Leakage-Free 5-Arm Orthogonal Ablation:} We evaluate 5 orthogonal arms across 464 hold-out dialogues (3,257 queries, 3 seeds, 48,855 retrieval rows) and RQ3 budget sweeps ($B \in \{500, 1000, 1500, 2000\}$, 65,140 rows) using conversation-level paired Wilcoxon~\cite{wilcoxon1945individual}, Holm--Bonferroni~\cite{holm1979simple}, and 1,000-iteration Bootstrap 95\% confidence intervals.
@@ -172,7 +172,7 @@ Fig.~\ref{fig:ebbinghaus} displays the calibrated Ebbinghaus decay curves ($S_0=
 \end{figure}
 
 \section{Conclusion}
-CogMem-MCDM demonstrates that combining dense multilingual retrieval with a strictly causal concept graph under an explainable MCDM simplex yields large, statistically significant retrieval improvements over semantic-only baselines ($+0.1876$ MRR, $p_{\text{holm}}=3.08\times 10^{-55}$) while sustaining 94.77\% compression on long-horizon LoCoMo and 46.28\% pooled compression at $B=500$. Transparently reporting both strong retrieval gains and current limitations—modest incremental Ebbinghaus impact on short-gap corpora, $-5.90$\,pp non-significant CR\% reduction at $N=40$, and cross-lingual NLI recall collapse—establishes a rigorous, reproducible baseline for budgeted cognitive LLM memory. Code, interactive \texttt{bra1n} CLI, logs, and single-command reproduction scripts are released under MIT licensing at \url{https://github.com/cemyildizcy/bra1n} (\texttt{pip install bra1n}).
+CogMem-MCDM demonstrates that combining dense multilingual retrieval with a strictly causal concept graph under an explainable MCDM simplex yields large, statistically significant retrieval improvements over semantic-only baselines ($+0.1876$ MRR, $p_{\text{holm}}=3.08\times 10^{-55}$) while sustaining 94.77\% compression on long-horizon LoCoMo and 46.28\% pooled compression at $B=500$. Transparently reporting both strong retrieval gains and current limitations—modest incremental Ebbinghaus impact on short-gap corpora, $-5.90$\,pp non-significant CR\% reduction at $N=40$, and cross-lingual NLI recall collapse—establishes a rigorous, reproducible baseline for budgeted cognitive LLM memory. Code, interactive \texttt{exomind} CLI, logs, and single-command reproduction scripts are released under MIT licensing at \url{https://github.com/cemyildizcy/exomind} (\texttt{pip install exomind}).
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}

@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "brainai"
+name = "exomind"
 version = "0.1.0"
-description = "bra1n (Brain in AI) — Multi-Tier Cognitive Memory Architecture with Ebbinghaus Decay, Causal PPR, and Explainable MCDM Gating"
+description = "ExoMind — Multi-Tier Cognitive Memory Architecture for Autonomous AI Agents (TUBITAK 2209-A)"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -52,9 +52,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/cemyildizcy/bra1n"
-Repository = "https://github.com/cemyildizcy/bra1n"
-Issues = "https://github.com/cemyildizcy/bra1n/issues"
+Homepage = "https://github.com/cemyildizcy/exomind"
+Repository = "https://github.com/cemyildizcy/exomind"
+Issues = "https://github.com/cemyildizcy/exomind/issues"
 
 [project.optional-dependencies]
 dev = [
@@ -65,8 +65,7 @@ dev = [
 ]
 
 [project.scripts]
-brainai = "bra1n.cli:main"
-bra1n = "bra1n.cli:main"
+exomind = "exomind.cli:main"
 cogmem = "cogmem.cli:main"
 
 [tool.setuptools.packages.find]

@@ -1,11 +1,11 @@
-"""bra1n (Brain in AI) — Multi-Tier Cognitive Memory Architecture for LLMs."""
+"""ExoMind — Multi-Tier Cognitive Memory Architecture for Autonomous AI Agents."""
 
 from __future__ import annotations
 
-from bra1n.onboarding import (
-    BrainProfile,
-    BrainWorkspace,
-    init_brain_workspace,
+from exomind.onboarding import (
+    ExoMindProfile,
+    ExoMindWorkspace,
+    init_exomind_workspace,
     interactive_onboarding,
     load_active_workspace,
     slugify_project,
@@ -26,9 +26,9 @@ from cogmem.pipeline import CogMemPipeline, create_offline_pipeline
 
 __all__ = [
     "__version__",
-    "BrainProfile",
-    "BrainWorkspace",
-    "init_brain_workspace",
+    "ExoMindProfile",
+    "ExoMindWorkspace",
+    "init_exomind_workspace",
     "interactive_onboarding",
     "load_active_workspace",
     "slugify_project",

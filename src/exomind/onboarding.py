@@ -1,4 +1,4 @@
-"""Interactive and non-interactive onboarding & project-scoped workspace management for bra1n."""
+"""Interactive and non-interactive onboarding & project-scoped workspace management for ExoMind."""
 
 from __future__ import annotations
 
@@ -50,13 +50,13 @@ def slugify_project(name: str) -> str:
 
 
 @dataclass
-class BrainProfile:
-    """User, agent, and project configuration captured during `bra1n init`."""
+class ExoMindProfile:
+    """User, agent, and project configuration captured during `exomind init`."""
 
     language: Literal["en", "tr"] = "en"
     user_name: str = "User"
     user_context: str = ""
-    agent_name: str = "bra1n"
+    agent_name: str = "ExoMind"
     agent_role: str = "Cognitive Thinking Partner"
     agent_tone: str = "direct, concise, high-signal"
     project_name: str = "Default Project"
@@ -72,7 +72,7 @@ class BrainProfile:
             self.project_slug = slugify_project(self.project_name)
 
 
-def _render_core_md(profile: BrainProfile) -> str:
+def _render_core_md(profile: ExoMindProfile) -> str:
     if profile.language == "tr":
         return (
             f"# {profile.agent_name} — Çekirdek Kimlik\n\n"
@@ -98,7 +98,7 @@ def _render_core_md(profile: BrainProfile) -> str:
     )
 
 
-def _render_goals_md(profile: BrainProfile) -> str:
+def _render_goals_md(profile: ExoMindProfile) -> str:
     heading = "# Proje Hedefleri\n\n" if profile.language == "tr" else "# Project Goals\n\n"
     if not profile.goals:
         empty = "_Henüz hedef eklenmedi._\n" if profile.language == "tr" else "_No goals added yet._\n"
@@ -107,7 +107,7 @@ def _render_goals_md(profile: BrainProfile) -> str:
     return heading + "\n".join(lines) + "\n"
 
 
-def _render_rules_md(profile: BrainProfile) -> str:
+def _render_rules_md(profile: ExoMindProfile) -> str:
     if profile.language == "tr":
         heading = "# Değişmez Kurallar (M_rule, omega = 5.0)\n\n"
         empty = "_Henüz kural eklenmedi._\n"
@@ -120,10 +120,10 @@ def _render_rules_md(profile: BrainProfile) -> str:
     return heading + "\n".join(lines) + "\n"
 
 
-class BrainWorkspace:
-    """Project-scoped `.brain/<project_slug>/` workspace with SQLite/FTS5 + Markdown cards."""
+class ExoMindWorkspace:
+    """Project-scoped `.exomind/<project_slug>/` workspace with SQLite/FTS5 + Markdown cards."""
 
-    def __init__(self, workspace_dir: Path, profile: BrainProfile) -> None:
+    def __init__(self, workspace_dir: Path, profile: ExoMindProfile) -> None:
         self.workspace_dir = Path(workspace_dir)
         self.profile = profile
         self.profile_path = self.workspace_dir / "profile.yaml"
@@ -342,11 +342,11 @@ class BrainWorkspace:
         }
 
 
-def init_brain_workspace(base_dir: Path | str, profile: BrainProfile) -> BrainWorkspace:
-    """Create `.brain/<project_slug>/`, write Core/Rules/Goals/profile.yaml, and seed M_rule cards."""
+def init_exomind_workspace(base_dir: Path | str, profile: ExoMindProfile) -> ExoMindWorkspace:
+    """Create `.exomind/<project_slug>/`, write Core/Rules/Goals/profile.yaml, and seed M_rule cards."""
     root = Path(base_dir)
-    brain_root = root / ".brain"
-    ws_dir = brain_root / profile.project_slug
+    exomind_root = root / ".exomind"
+    ws_dir = exomind_root / profile.project_slug
     ws_dir.mkdir(parents=True, exist_ok=True)
     (ws_dir / "cards").mkdir(parents=True, exist_ok=True)
 
@@ -358,12 +358,12 @@ def init_brain_workspace(base_dir: Path | str, profile: BrainProfile) -> BrainWo
     (ws_dir / "Rules.md").write_text(_render_rules_md(profile), encoding="utf-8")
     (ws_dir / "Goals.md").write_text(_render_goals_md(profile), encoding="utf-8")
 
-    (brain_root / "active.json").write_text(
+    (exomind_root / "active.json").write_text(
         json.dumps({"active_project": profile.project_slug}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
-    ws = BrainWorkspace(ws_dir, profile)
+    ws = ExoMindWorkspace(ws_dir, profile)
 
     initial_rules = [r.strip() for r in profile.rules if r.strip()]
     for rule_text in initial_rules:
@@ -372,15 +372,15 @@ def init_brain_workspace(base_dir: Path | str, profile: BrainProfile) -> BrainWo
     return ws
 
 
-def load_active_workspace(base_dir: Path | str, project_slug: str | None = None) -> BrainWorkspace | None:
-    """Load the active `.brain/<project_slug>/` workspace from `base_dir`, or None if uninitialized."""
-    brain_root = Path(base_dir) / ".brain"
-    if not brain_root.exists():
+def load_active_workspace(base_dir: Path | str, project_slug: str | None = None) -> ExoMindWorkspace | None:
+    """Load the active `.exomind/<project_slug>/` workspace from `base_dir`, or None if uninitialized."""
+    exomind_root = Path(base_dir) / ".exomind"
+    if not exomind_root.exists():
         return None
 
     slug = project_slug
     if not slug:
-        active_file = brain_root / "active.json"
+        active_file = exomind_root / "active.json"
         if not active_file.exists():
             return None
         active_data = json.loads(active_file.read_text(encoding="utf-8"))
@@ -388,13 +388,13 @@ def load_active_workspace(base_dir: Path | str, project_slug: str | None = None)
         if not slug:
             return None
 
-    ws_dir = brain_root / slug
+    ws_dir = exomind_root / slug
     profile_path = ws_dir / "profile.yaml"
     if not profile_path.exists():
         return None
     raw = yaml.safe_load(profile_path.read_text(encoding="utf-8")) or {}
-    profile = BrainProfile(**raw)
-    return BrainWorkspace(ws_dir, profile)
+    profile = ExoMindProfile(**raw)
+    return ExoMindWorkspace(ws_dir, profile)
 
 
 def _split_items(raw: str) -> list[str]:
@@ -409,16 +409,16 @@ def interactive_onboarding(
     *,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
-) -> BrainWorkspace:
-    """Run the 5-step interactive `bra1n init` onboarding wizard (TR or EN)."""
-    output_fn("=== bra1n (Brain in AI) — Cognitive Memory Setup ===")
+) -> ExoMindWorkspace:
+    """Run the 5-step interactive `exomind init` onboarding wizard (TR or EN)."""
+    output_fn("=== ExoMind — Cognitive Memory Setup ===")
     lang_raw = input_fn("[1/5] Language / Dil (en/tr) [en]: ").strip().lower()
     lang: Literal["en", "tr"] = "tr" if lang_raw.startswith("tr") else "en"
 
     if lang == "tr":
         user_name = input_fn("[2/5] Adınız [Kullanıcı]: ").strip() or "Kullanıcı"
         user_context = input_fn("      Kısa bağlamınız (örn. bölüm, iş, odak): ").strip()
-        agent_name = input_fn("[3/5] Ajan adı [bra1n]: ").strip() or "bra1n"
+        agent_name = input_fn("[3/5] Ajan adı [ExoMind]: ").strip() or "ExoMind"
         agent_role = input_fn("      Ajan rolü [Bilişsel Düşünme Ortağı]: ").strip() or "Bilişsel Düşünme Ortağı"
         agent_tone = input_fn("      Ton [doğrudan, yüksek sinyal, öz]: ").strip() or "doğrudan, yüksek sinyal, öz"
         project_name = input_fn("[4/5] Proje adı [Ana Proje]: ").strip() or "Ana Proje"
@@ -427,14 +427,14 @@ def interactive_onboarding(
     else:
         user_name = input_fn("[2/5] Your name [User]: ").strip() or "User"
         user_context = input_fn("      Short context (e.g. role, focus area): ").strip()
-        agent_name = input_fn("[3/5] Agent name [bra1n]: ").strip() or "bra1n"
+        agent_name = input_fn("[3/5] Agent name [ExoMind]: ").strip() or "ExoMind"
         agent_role = input_fn("      Agent role [Cognitive Thinking Partner]: ").strip() or "Cognitive Thinking Partner"
         agent_tone = input_fn("      Tone [direct, concise, high-signal]: ").strip() or "direct, concise, high-signal"
         project_name = input_fn("[4/5] Project name [Main Project]: ").strip() or "Main Project"
         goals_raw = input_fn("      Primary goals (separate with ';'): ").strip()
         rules_raw = input_fn("[5/5] Initial invariant rules (omega=5.0, separate with ';'): ").strip()
 
-    profile = BrainProfile(
+    profile = ExoMindProfile(
         language=lang,
         user_name=user_name,
         user_context=user_context,
@@ -445,9 +445,9 @@ def interactive_onboarding(
         goals=_split_items(goals_raw),
         rules=_split_items(rules_raw),
     )
-    ws = init_brain_workspace(base_dir, profile)
+    ws = init_exomind_workspace(base_dir, profile)
     if lang == "tr":
-        output_fn(f"\n[OK] bra1n çalışma alanı oluşturuldu: {ws.workspace_dir}")
+        output_fn(f"\n[OK] ExoMind çalışma alanı oluşturuldu: {ws.workspace_dir}")
     else:
-        output_fn(f"\n[OK] bra1n workspace initialized at: {ws.workspace_dir}")
+        output_fn(f"\n[OK] ExoMind workspace initialized at: {ws.workspace_dir}")
     return ws
