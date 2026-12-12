@@ -1,6 +1,9 @@
 """Cognitive modeling layer: Ebbinghaus decay (Eq. 2), importance omega (Eq. 3), and causal PPR (Eq. 4)."""
 
-from cogmem.cognitive.causal_graph import CausalConceptGraph, PPRResult
+from __future__ import annotations
+
+from typing import Any
+
 from cogmem.cognitive.ebbinghaus import (
     compute_card_retention,
     compute_retention,
@@ -23,6 +26,15 @@ from cogmem.cognitive.importance import (
     extract_entities_and_roots,
     tr_lower,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("CausalConceptGraph", "PPRResult"):
+        from cogmem.cognitive import causal_graph
+
+        return getattr(causal_graph, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "CausalConceptGraph",

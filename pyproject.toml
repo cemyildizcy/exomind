@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exomind"
-version = "0.2.0"
-description = "ExoMind — Multi-Tier Cognitive Memory Architecture for Autonomous AI Agents (TUBITAK 2209-A)"
+version = "0.3.0"
+description = "ExoMind — Local-first memory for coding agents."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -15,11 +15,13 @@ authors = [
 keywords = [
     "llm",
     "cognitive-memory",
+    "mcp",
+    "coding-agents",
     "mcdm",
     "ebbinghaus",
     "personalized-pagerank",
-    "rag",
-    "ai-agents",
+    "sqlite-fts5",
+    "local-first",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -32,31 +34,55 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "faiss-cpu",
-    "networkx",
-    "scipy",
-    "statsmodels",
-    "optuna",
-    "stanza",
-    "zemberek-python",
-    "sentence-transformers",
-    "transformers",
-    "accelerate",
-    "datasets",
-    "pyarrow",
-    "tiktoken",
-    "pyyaml",
-    "matplotlib",
-    "seaborn",
-    "scikit-learn",
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "tiktoken>=0.7",
 ]
 
 [project.urls]
-Homepage = "https://github.com/cemyildizcy/exomind"
+Homepage = "https://exomind.tr"
 Repository = "https://github.com/cemyildizcy/exomind"
 Issues = "https://github.com/cemyildizcy/exomind/issues"
 
 [project.optional-dependencies]
+dense = [
+    "faiss-cpu",
+    "sentence-transformers",
+    "transformers",
+    "accelerate",
+]
+nlp = [
+    "stanza",
+    "zemberek-python",
+]
+research = [
+    "networkx",
+    "scipy",
+    "statsmodels",
+    "optuna",
+    "datasets",
+    "pyarrow",
+    "matplotlib",
+    "seaborn",
+    "scikit-learn",
+]
+all = [
+    "faiss-cpu",
+    "sentence-transformers",
+    "transformers",
+    "accelerate",
+    "stanza",
+    "zemberek-python",
+    "networkx",
+    "scipy",
+    "statsmodels",
+    "optuna",
+    "datasets",
+    "pyarrow",
+    "matplotlib",
+    "seaborn",
+    "scikit-learn",
+]
 dev = [
     "pytest",
     "pytest-cov",

@@ -283,6 +283,7 @@ class CogMemPipeline:
         max_rule_tokens: int | None = None,
         top_k_candidates: int | None = None,
         reinforce_selected: bool = True,
+        lexical_scores: dict[str, float] | None = None,
     ) -> GateDecision:
         """Execute causal retrieval and gating for the specified orthogonal arm."""
         t0 = time.perf_counter()
@@ -295,12 +296,16 @@ class CogMemPipeline:
         )
         raw_tokens = self._raw_history_tokens(query)
 
-        # Fetch all strictly causal cards from SQLite
-        causal_cards = self.sqlite_store.get_causal_cards(
-            dialogue_id=query.dialogue_id,
-            query_ts_hours=query.query_ts_hours,
-            query_turn_index=query.turn_index,
-        )
+        # Fetch all strictly causal non-archived cards from SQLite
+        causal_cards = [
+            c
+            for c in self.sqlite_store.get_causal_cards(
+                dialogue_id=query.dialogue_id,
+                query_ts_hours=query.query_ts_hours,
+                query_turn_index=query.turn_index,
+            )
+            if not c.metadata.get("archived", False)
+        ]
         if not causal_cards:
             return GateDecision(
                 arm_id=arm_id,
@@ -348,7 +353,11 @@ class CogMemPipeline:
         enable_rule_tier = arm_id == "arm5"
         pinned_rules: list[MemoryCard] = []
         if enable_rule_tier:
-            rule_cards = [c for c in causal_cards if c.tier == MemoryTier.RULE]
+            rule_cards = [
+                c
+                for c in causal_cards
+                if c.tier == MemoryTier.RULE and (c.rule_prop is None or c.rule_prop.active)
+            ]
             pinned_rules = resolve_active_rules(rule_cards, max_rule_tokens=min(b_rule_cap, b_total))
 
         budget_rule_used, budget_dyn_cap = allocate_budgets(
@@ -400,6 +409,16 @@ class CogMemPipeline:
         candidates = [card_by_id[cid] for cid in cand_ids if cid in card_by_id]
 
         raw_sem = [float(sem_map.get(c.card_id, 0.0)) for c in candidates]
+        if lexical_scores:
+            # Fuse FTS5 BM25 lexical signal with dense/hash cosine similarity for exact-term recall
+            lex_vals = [max(0.0, float(lexical_scores.get(c.card_id, 0.0))) for c in candidates]
+            max_lex = max(lex_vals, default=0.0)
+            if max_lex > 1e-12:
+                dense_norm = normalize_semantic_scores(raw_sem)
+                raw_sem = [
+                    0.55 * d + 0.45 * (lx / max_lex)
+                    for d, lx in zip(dense_norm, lex_vals, strict=True)
+                ]
 
         # Temporal retention C_temp (Eq. 2)
         if arm_id in ("arm4", "arm5"):

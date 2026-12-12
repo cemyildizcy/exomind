@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, Sequence
 
 import yaml
 
+from cogmem.cognitive.ebbinghaus import compute_card_retention
 from cogmem.cognitive.importance import (
     OMEGA_RULE,
     build_rule_proposition,
@@ -19,10 +21,15 @@ from cogmem.cognitive.importance import (
     extract_entities_and_roots,
 )
 from cogmem.contracts import CausalQuery, DialogueTurn, GateDecision, MemoryCard, MemoryTier
-from cogmem.pipeline import ArmId, create_offline_pipeline
 from cogmem.storage.markdown_cards import MarkdownCardStore
 from cogmem.storage.sqlite_fts import SQLiteFTSStore
 from cogmem.tokenization import count_tokens
+
+ArmId = Literal["arm1", "arm2", "arm3", "arm4", "arm5"]
+
+_CANONICAL_RULE_BUCKETS: frozenset[str] = frozenset(
+    {"database", "language", "format", "diet", "security", "framework"}
+)
 
 _TR_ASCII_MAP = str.maketrans(
     {
@@ -47,6 +54,17 @@ def slugify_project(name: str) -> str:
     ascii_str = name.translate(_TR_ASCII_MAP).lower().strip()
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_str).strip("-")
     return slug or "default-project"
+
+
+def find_exomind_root(start_dir: Path | str) -> Path | None:
+    """Walk upward from ``start_dir`` to find the nearest directory containing ``.exomind/``."""
+    current = Path(start_dir).resolve()
+    if current.is_file():
+        current = current.parent
+    for candidate in (current, *current.parents):
+        if (candidate / ".exomind").is_dir():
+            return candidate
+    return None
 
 
 @dataclass
@@ -137,18 +155,31 @@ def _render_goals_md(profile: ExoMindProfile) -> str:
     return fm + heading + "\n".join(lines) + "\n"
 
 
-def _render_rules_md(profile: ExoMindProfile) -> str:
+def _render_rules_md(
+    profile: ExoMindProfile,
+    superseded_entries: Sequence[tuple[str, str]] = (),
+) -> str:
     fm = _frontmatter(f"{profile.project_name} Rules", "rules", profile)
     if profile.language == "tr":
         heading = "# Değişmez Kurallar (M_rule, omega = 5.0)\n\n"
         empty = "_Henüz kural eklenmedi._\n"
+        sup_heading = "\n## Geçersiz Kılınan Kurallar\n\n"
     else:
         heading = "# Invariant Rules (M_rule, omega = 5.0)\n\n"
         empty = "_No rules added yet._\n"
-    if not profile.rules:
-        return fm + heading + empty
-    lines = [f"- {r.strip()}" for r in profile.rules if r.strip()]
-    return fm + heading + "\n".join(lines) + "\n"
+        sup_heading = "\n## Superseded Rules\n\n"
+
+    active_lines = [f"- {r.strip()}" for r in profile.rules if r.strip()]
+    body = ("\n".join(active_lines) + "\n") if active_lines else empty
+    if superseded_entries:
+        sup_lines = [
+            f"* ~~{raw_text.strip()}~~ (`superseded_by={sup_by}`)"
+            for raw_text, sup_by in superseded_entries
+            if raw_text.strip()
+        ]
+        if sup_lines:
+            body += sup_heading + "\n".join(sup_lines) + "\n"
+    return fm + heading + body
 
 
 def _render_last_session_md(profile: ExoMindProfile) -> str:
@@ -159,10 +190,10 @@ def _render_last_session_md(profile: ExoMindProfile) -> str:
 
 
 def _render_threads_md(profile: ExoMindProfile) -> str:
-    fm = _frontmatter("Open Threads", "threads", profile)
+    fm = _frontmatter("Threads", "threads", profile)
     if profile.language == "tr":
-        return f"{fm}# Açık Konular (Threads)\n\n## Open Threads\n\n_Henüz açık konu yok._\n\n## Closed Threads\n"
-    return f"{fm}# Open Threads\n\n## Open Threads\n\n_No open threads yet._\n\n## Closed Threads\n"
+        return f"{fm}# Konular (Threads)\n\n## Open Threads\n\n_Henüz açık konu yok._\n\n## Closed Threads\n"
+    return f"{fm}# Threads\n\n## Open Threads\n\n_No open threads yet._\n\n## Closed Threads\n"
 
 
 def _render_journal_md(profile: ExoMindProfile) -> str:
@@ -227,6 +258,7 @@ def _scaffold_obsidian_vault(ws_dir: Path, profile: ExoMindProfile) -> None:
             {"query": "file:Threads", "color": {"a": 1, "rgb": 4886754}},
             {"query": "path:daily", "color": {"a": 1, "rgb": 10066329}},
             {"query": "path:knowledge", "color": {"a": 1, "rgb": 3394611}},
+            {"query": "path:cards", "color": {"a": 1, "rgb": 2450411}},
         ],
     }
     (obs_dir / "app.json").write_text(json.dumps(app_cfg, indent=2), encoding="utf-8")
@@ -234,11 +266,69 @@ def _scaffold_obsidian_vault(ws_dir: Path, profile: ExoMindProfile) -> None:
     (ws_dir / "Dashboard.md").write_text(_render_dashboard_md(profile), encoding="utf-8")
 
 
+def _card_raw_rule_text(card: MemoryCard) -> str:
+    if card.rule_prop is not None and card.rule_prop.raw_text.strip():
+        return card.rule_prop.raw_text.strip()
+    if ":" in card.text:
+        return card.text.split(":", 1)[1].strip()
+    return card.text.strip()
+
+
+def _is_card_active(card: MemoryCard) -> bool:
+    if card.metadata.get("archived", False):
+        return False
+    if card.tier == MemoryTier.RULE and card.rule_prop is not None and not card.rule_prop.active:
+        return False
+    return True
+
+
+def _rules_conflict(new_card: MemoryCard, old_card: MemoryCard) -> bool:
+    """Return True if ``new_card`` directly contradicts or supersedes ``old_card``."""
+    if new_card.card_id == old_card.card_id:
+        return False
+    if new_card.tier != MemoryTier.RULE or old_card.tier != MemoryTier.RULE:
+        return False
+    np_prop = new_card.rule_prop
+    op_prop = old_card.rule_prop
+    if np_prop is None or op_prop is None or not op_prop.active:
+        return False
+
+    new_mand = {t.lower() for t in np_prop.mandatory_terms}
+    new_forb = {t.lower() for t in np_prop.forbidden_terms}
+    old_mand = {t.lower() for t in op_prop.mandatory_terms}
+    old_forb = {t.lower() for t in op_prop.forbidden_terms}
+
+    # 1. Explicit polarity inversion on shared target terms (e.g. old mandates postgresql, new forbids postgresql)
+    if (new_forb & old_mand) or (new_mand & old_forb):
+        return True
+
+    # 2. Same canonical domain bucket (e.g. database/language/format) with conflicting targets or polarity
+    new_key = np_prop.entity_key.strip().lower()
+    old_key = op_prop.entity_key.strip().lower()
+    if new_key and new_key == old_key:
+        if new_key in _CANONICAL_RULE_BUCKETS:
+            if np_prop.polarity != op_prop.polarity:
+                return True
+            if new_mand and old_mand and new_mand != old_mand:
+                return True
+        elif np_prop.polarity != op_prop.polarity:
+            return True
+
+    return False
+
+
 class ExoMindWorkspace:
     """Project-scoped `.exomind/<project_slug>/` workspace with full companion layer + SQLite/FTS5 + Markdown cards."""
 
-    def __init__(self, workspace_dir: Path, profile: ExoMindProfile) -> None:
+    def __init__(
+        self,
+        workspace_dir: Path,
+        profile: ExoMindProfile,
+        *,
+        connect_db: bool = True,
+    ) -> None:
         self.workspace_dir = Path(workspace_dir)
+        self.project_root = self.workspace_dir.parent.parent
         self.profile = profile
         self.profile_path = self.workspace_dir / "profile.yaml"
         self.core_path = self.workspace_dir / "Core.md"
@@ -257,14 +347,29 @@ class ExoMindWorkspace:
         self.sqlite_path = self.workspace_dir / "memory.sqlite"
         self.cards_dir = self.workspace_dir / "cards"
 
-        self.sqlite_store = SQLiteFTSStore(self.sqlite_path)
+        self._sqlite_store: SQLiteFTSStore | None = (
+            SQLiteFTSStore(self.sqlite_path) if connect_db else None
+        )
         self.markdown_store = MarkdownCardStore(self.cards_dir)
+
+    @property
+    def sqlite_store(self) -> SQLiteFTSStore:
+        if self._sqlite_store is None:
+            self._sqlite_store = SQLiteFTSStore(self.sqlite_path)
+        return self._sqlite_store
 
     @property
     def dialogue_id(self) -> str:
         return self.profile.project_slug
 
-    def _next_turn_index_and_ts(self) -> tuple[int, float]:
+    def _elapsed_hours(self, now_dt: datetime | None = None) -> float:
+        now_utc = now_dt if now_dt is not None else datetime.now(timezone.utc)
+        created_dt = datetime.strptime(self.profile.created_at_utc, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc
+        )
+        return max(0.0, (now_utc - created_dt).total_seconds() / 3600.0)
+
+    def _next_turn_index_and_ts(self, now_dt: datetime | None = None) -> tuple[int, float]:
         existing = self.sqlite_store.get_causal_cards(
             dialogue_id=self.dialogue_id,
             query_ts_hours=1e12,
@@ -274,12 +379,64 @@ class ExoMindWorkspace:
             return 0, 0.0
         max_idx = max(int(c.metadata.get("turn_index", 0)) for c in existing)
         max_ts = max(float(c.created_ts_hours) for c in existing)
-        created_dt = datetime.strptime(self.profile.created_at_utc, "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=timezone.utc
-        )
-        elapsed_h = max(0.0, (datetime.now(timezone.utc) - created_dt).total_seconds() / 3600.0)
+        elapsed_h = self._elapsed_hours(now_dt)
         next_ts = max(elapsed_h, max_ts + 0.01)
         return max_idx + 1, next_ts
+
+    def _save_profile(self) -> None:
+        self.profile_path.write_text(
+            yaml.safe_dump(asdict(self.profile), allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
+    def sync_rules_files(self) -> None:
+        """Synchronize ``Rules.md`` and ``profile.yaml`` from authoritative SQLite rule states."""
+        all_cards = self.sqlite_store.get_causal_cards(
+            dialogue_id=self.dialogue_id,
+            query_ts_hours=1e12,
+            query_turn_index=10**9,
+            tiers=[MemoryTier.RULE],
+        )
+        active_texts: list[str] = []
+        superseded: list[tuple[str, str]] = []
+        for c in all_cards:
+            raw_txt = _card_raw_rule_text(c)
+            if not raw_txt:
+                continue
+            if _is_card_active(c):
+                if raw_txt not in active_texts:
+                    active_texts.append(raw_txt)
+            else:
+                sup_by = (
+                    c.rule_prop.superseded_by
+                    if (c.rule_prop is not None and c.rule_prop.superseded_by)
+                    else str(c.metadata.get("archived_reason", "inactive"))
+                )
+                superseded.append((raw_txt, sup_by))
+
+        self.profile.rules = active_texts
+        self.rules_path.write_text(
+            _render_rules_md(self.profile, superseded_entries=superseded),
+            encoding="utf-8",
+        )
+        self._save_profile()
+
+    def find_conflicting_rules(self, candidate: MemoryCard) -> list[MemoryCard]:
+        """Return active ``RULE`` cards in SQLite that directly conflict with ``candidate``."""
+        if candidate.tier != MemoryTier.RULE or candidate.rule_prop is None:
+            return []
+        active_rules = [
+            c
+            for c in self.sqlite_store.get_causal_cards(
+                dialogue_id=self.dialogue_id,
+                query_ts_hours=1e12,
+                query_turn_index=10**9,
+                tiers=[MemoryTier.RULE],
+                active_rules_only=True,
+            )
+            if _is_card_active(c)
+        ]
+        return [old for old in active_rules if _rules_conflict(candidate, old)]
 
     def remember(
         self,
@@ -288,13 +445,15 @@ class ExoMindWorkspace:
         speaker: str = "user",
         force_rule: bool = False,
         session_id: int = 1,
+        auto_supersede: bool = True,
+        now_dt: datetime | None = None,
     ) -> MemoryCard:
         """Classify and persist a memory entry (or explicit invariant rule) into SQLite + Markdown."""
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("Cannot remember empty text.")
 
-        turn_index, ts_hours = self._next_turn_index_and_ts()
+        turn_index, ts_hours = self._next_turn_index_and_ts(now_dt=now_dt)
         turn_id = f"{self.dialogue_id}_t{turn_index}"
         lang = self.profile.language
 
@@ -349,17 +508,183 @@ class ExoMindWorkspace:
                 "importance_reason": reason,
             },
         )
+
+        # Write-time conflict detection & automatic supersession to prevent split-brain
+        superseded_ids: list[str] = []
+        superseded_texts: list[str] = []
+        if tier == MemoryTier.RULE and rule_prop is not None:
+            conflicts = self.find_conflicting_rules(card)
+            if conflicts and auto_supersede:
+                for old in conflicts:
+                    if old.rule_prop is not None:
+                        old.rule_prop.active = False
+                        old.rule_prop.superseded_by = rule_prop.rule_id
+                        self.sqlite_store.upsert_card(old)
+                        self.markdown_store.save_card(old)
+                        superseded_ids.append(old.card_id)
+                        superseded_texts.append(_card_raw_rule_text(old))
+            elif conflicts:
+                card.metadata["conflict_warning_card_ids"] = [c.card_id for c in conflicts]
+
+        if superseded_ids:
+            card.metadata["superseded_card_ids"] = superseded_ids
+            card.metadata["superseded_texts"] = superseded_texts
+
         self.sqlite_store.upsert_card(card, turn_index=turn_index)
         self.markdown_store.save_card(card)
 
-        if tier == MemoryTier.RULE and cleaned not in self.profile.rules:
-            self.profile.rules.append(cleaned)
-            self.rules_path.write_text(_render_rules_md(self.profile), encoding="utf-8")
-            self.profile_path.write_text(
-                yaml.safe_dump(asdict(self.profile), allow_unicode=True, sort_keys=False),
-                encoding="utf-8",
-            )
+        if tier == MemoryTier.RULE:
+            self.sync_rules_files()
         return card
+
+    def list_cards(
+        self,
+        *,
+        tier: str | None = None,
+        include_inactive: bool = False,
+    ) -> list[MemoryCard]:
+        """List stored memory cards in the workspace, optionally filtered by tier."""
+        tiers = [MemoryTier(tier.lower())] if tier else None
+        cards = self.sqlite_store.get_causal_cards(
+            dialogue_id=self.dialogue_id,
+            query_ts_hours=1e12,
+            query_turn_index=10**9,
+            tiers=tiers,
+        )
+        if include_inactive:
+            return cards
+        return [c for c in cards if _is_card_active(c)]
+
+    def inspect_card(self, identifier: str, *, now_dt: datetime | None = None) -> dict[str, Any] | None:
+        """Inspect full metadata, rule proposition, and live Ebbinghaus retention for a card or rule ID."""
+        card = self.sqlite_store.get_card_by_id_or_rule_id(identifier)
+        if card is None or card.dialogue_id != self.dialogue_id:
+            return None
+        current_ts = max(self._elapsed_hours(now_dt), card.created_ts_hours)
+        retention = compute_card_retention(
+            card,
+            current_ts_hours=current_ts,
+            clamp_negative_delta=True,
+        )
+        rule_info: dict[str, Any] | None = None
+        if card.rule_prop is not None:
+            rp = card.rule_prop
+            rule_info = {
+                "rule_id": rp.rule_id,
+                "entity_key": rp.entity_key,
+                "polarity": rp.polarity,
+                "mandatory_terms": list(rp.mandatory_terms),
+                "forbidden_terms": list(rp.forbidden_terms),
+                "active": rp.active,
+                "superseded_by": rp.superseded_by,
+                "raw_text": rp.raw_text,
+            }
+        return {
+            "card_id": card.card_id,
+            "tier": card.tier.value,
+            "active": _is_card_active(card),
+            "archived": bool(card.metadata.get("archived", False)),
+            "omega": card.omega,
+            "token_count": card.token_count,
+            "retrieval_count": card.retrieval_count,
+            "created_ts_hours": round(card.created_ts_hours, 4),
+            "last_access_ts_hours": round(card.last_access_ts_hours, 4),
+            "current_retention": round(retention, 4),
+            "entities": list(card.entities),
+            "concept_roots": list(card.concept_roots),
+            "text": card.text,
+            "rule": rule_info,
+            "metadata": dict(card.metadata),
+        }
+
+    def supersede_card(
+        self,
+        identifier: str,
+        new_text: str,
+        *,
+        speaker: str = "user",
+        now_dt: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Explicitly supersede an existing rule or memory card with a new active invariant rule."""
+        cleaned = new_text.strip()
+        if not cleaned:
+            raise ValueError("Replacement text for supersede cannot be empty.")
+        old_card = self.sqlite_store.get_card_by_id_or_rule_id(identifier)
+        if old_card is None or old_card.dialogue_id != self.dialogue_id:
+            raise ValueError(f"Card or rule not found: {identifier}")
+
+        new_card = self.remember(
+            cleaned,
+            speaker=speaker,
+            force_rule=True,
+            auto_supersede=True,
+            now_dt=now_dt,
+        )
+        new_ref = new_card.rule_prop.rule_id if new_card.rule_prop else new_card.card_id
+
+        # Reload old card in case remember() already deactivated it via conflict detection
+        refreshed_old = self.sqlite_store.get_card(old_card.card_id) or old_card
+        if refreshed_old.rule_prop is not None:
+            refreshed_old.rule_prop.active = False
+            refreshed_old.rule_prop.superseded_by = new_ref
+        else:
+            refreshed_old.metadata["archived"] = True
+            refreshed_old.metadata["archived_reason"] = f"superseded_by:{new_ref}"
+        self.sqlite_store.upsert_card(refreshed_old)
+        self.markdown_store.save_card(refreshed_old)
+        self.sync_rules_files()
+
+        return {
+            "superseded_card_id": refreshed_old.card_id,
+            "superseded_text": _card_raw_rule_text(refreshed_old),
+            "new_card_id": new_card.card_id,
+            "new_rule_id": new_ref,
+            "new_text": cleaned,
+        }
+
+    def forget_card(
+        self,
+        identifier: str,
+        *,
+        reason: str = "forgotten",
+        now_dt: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Soft-archive a memory card or rule (never silent data loss) and sync Rules.md."""
+        card = self.sqlite_store.get_card_by_id_or_rule_id(identifier)
+        if card is None or card.dialogue_id != self.dialogue_id:
+            raise ValueError(f"Card or rule not found: {identifier}")
+
+        card.metadata["archived"] = True
+        card.metadata["archived_reason"] = reason
+        if card.rule_prop is not None:
+            card.rule_prop.active = False
+            card.rule_prop.superseded_by = reason
+        self.sqlite_store.upsert_card(card)
+        self.markdown_store.save_card(card)
+
+        # Write non-destructive audit trail entry to archive/forgotten.md
+        dt = now_dt if now_dt is not None else datetime.now(timezone.utc)
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
+        forgot_path = self.archive_dir / "forgotten.md"
+        if not forgot_path.exists():
+            forgot_path.write_text("# Forgotten / Archived Memory Cards\n\n", encoding="utf-8")
+        with forgot_path.open("a", encoding="utf-8") as fh:
+            fh.write(
+                f"- **{dt.strftime('%Y-%m-%d %H:%M')} UTC** | `{card.card_id}` (`{card.tier.value}`, reason={reason}): "
+                f"{card.text}\n"
+            )
+
+        if card.tier == MemoryTier.RULE:
+            self.sync_rules_files()
+
+        return {
+            "card_id": card.card_id,
+            "tier": card.tier.value,
+            "archived": True,
+            "reason": reason,
+            "archive_path": str(forgot_path),
+            "text": card.text,
+        }
 
     def recall(
         self,
@@ -368,13 +693,23 @@ class ExoMindWorkspace:
         arm_id: ArmId = "arm5",
         budget_total: int = 1000,
         max_rule_tokens: int = 250,
+        now_dt: datetime | None = None,
     ) -> GateDecision:
-        """Run causal retrieval + explainable MCDM gating over all stored workspace memories."""
-        cards = self.sqlite_store.get_causal_cards(
+        """Run hybrid FTS5 + semantic + wall-clock Ebbinghaus + causal PPR MCDM gating over active memories."""
+        cleaned_query = query_text.strip()
+        if not cleaned_query:
+            raise ValueError("Recall query cannot be empty.")
+        if budget_total < 0:
+            raise ValueError(f"budget_total must be >= 0, got {budget_total}")
+        if max_rule_tokens < 0:
+            raise ValueError(f"max_rule_tokens must be >= 0, got {max_rule_tokens}")
+
+        all_cards = self.sqlite_store.get_causal_cards(
             dialogue_id=self.dialogue_id,
             query_ts_hours=1e12,
             query_turn_index=10**9,
         )
+        cards = [c for c in all_cards if _is_card_active(c)]
         if not cards:
             return GateDecision(
                 arm_id=arm_id,
@@ -390,16 +725,31 @@ class ExoMindWorkspace:
                 ppr_pruned_bplan=False,
             )
 
-        max_idx = max(int(c.metadata.get("turn_index", 0)) for c in cards)
-        max_ts = max(float(c.created_ts_hours) for c in cards)
+        max_idx = max(int(c.metadata.get("turn_index", 0)) for c in all_cards)
+        max_ts = max(max(float(c.created_ts_hours), float(c.last_access_ts_hours)) for c in all_cards)
+        elapsed_h = self._elapsed_hours(now_dt)
+        query_ts_hours = max(elapsed_h, max_ts + 0.01)
+
         query = CausalQuery(
             query_id=f"q_{int(time.time() * 1000)}",
             dialogue_id=self.dialogue_id,
-            text=query_text.strip(),
-            query_ts_hours=max_ts + 0.1,
+            text=cleaned_query,
+            query_ts_hours=query_ts_hours,
             turn_index=max_idx + 1,
             language=self.profile.language,
         )
+
+        # Hybrid FTS5 BM25 lexical signal directly from workspace SQLite FTS5 index
+        fts_hits = self.sqlite_store.search_fts(
+            dialogue_id=self.dialogue_id,
+            query_text=cleaned_query,
+            query_ts_hours=query_ts_hours,
+            query_turn_index=max_idx + 1,
+            limit=50,
+        )
+        lexical_scores = {c.card_id: score for c, score in fts_hits if _is_card_active(c)}
+
+        from cogmem.pipeline import create_offline_pipeline
 
         pipeline = create_offline_pipeline(dim=128, use_nlp_models=False)
         try:
@@ -429,8 +779,9 @@ class ExoMindWorkspace:
                 query,
                 arm_id=arm_id,
                 budget_total=budget_total,
-                max_rule_tokens=max_rule_tokens,
+                max_rule_tokens=min(max_rule_tokens, budget_total),
                 reinforce_selected=True,
+                lexical_scores=lexical_scores or None,
             )
             for sc in decision.selected_cards:
                 self.sqlite_store.upsert_card(sc)
@@ -440,12 +791,13 @@ class ExoMindWorkspace:
             pipeline.close()
 
     def status(self) -> dict[str, Any]:
-        """Return workspace summary including memory counts by tier, continuity files, and active rules."""
-        cards = self.sqlite_store.get_causal_cards(
+        """Return workspace summary including active memory counts by tier, continuity files, and active rules."""
+        all_cards = self.sqlite_store.get_causal_cards(
             dialogue_id=self.dialogue_id,
             query_ts_hours=1e12,
             query_turn_index=10**9,
         )
+        cards = [c for c in all_cards if _is_card_active(c)]
         tier_counts = {
             "rule": sum(1 for c in cards if c.tier == MemoryTier.RULE),
             "semantic": sum(1 for c in cards if c.tier == MemoryTier.SEMANTIC),
@@ -461,17 +813,53 @@ class ExoMindWorkspace:
             "obsidian": bool(self.profile.obsidian),
             "workspace_dir": str(self.workspace_dir),
             "total_cards": len(cards),
+            "inactive_cards": len(all_cards) - len(cards),
             "tier_counts": tier_counts,
             "goals_count": len(self.profile.goals),
-            "active_rules": [c.text for c in cards if c.tier == MemoryTier.RULE],
+            "active_rules": [_card_raw_rule_text(c) for c in cards if c.tier == MemoryTier.RULE],
         }
 
 
-def init_exomind_workspace(base_dir: Path | str, profile: ExoMindProfile) -> ExoMindWorkspace:
-    """Create `.exomind/<project_slug>/`, scaffold full companion/continuity layer, optional Obsidian config, and seed M_rule cards."""
+def init_exomind_workspace(
+    base_dir: Path | str,
+    profile: ExoMindProfile,
+    *,
+    force: bool = False,
+) -> ExoMindWorkspace:
+    """Create `.exomind/<project_slug>/`, scaffold full companion/continuity layer, optional Obsidian config, and seed M_rule cards.
+
+    Refuses to overwrite an existing workspace unless ``force=True``.
+    """
     root = Path(base_dir)
     exomind_root = root / ".exomind"
     ws_dir = exomind_root / profile.project_slug
+
+    existing_markers = (
+        ws_dir / "profile.yaml",
+        ws_dir / "Last-Session.md",
+        ws_dir / "Rules.md",
+        ws_dir / "memory.sqlite",
+    )
+    if any(p.exists() for p in existing_markers) and not force:
+        raise FileExistsError(
+            f"ExoMind workspace already exists at {ws_dir}. "
+            "Pass --force to reinitialize (this overwrites continuity files), "
+            "or choose a different --project name."
+        )
+
+    if force and ws_dir.exists():
+        # Cleanly reset SQLite + cards so forced re-init never leaves stale DB drift
+        for db_file in (
+            ws_dir / "memory.sqlite",
+            ws_dir / "memory.sqlite-wal",
+            ws_dir / "memory.sqlite-shm",
+        ):
+            if db_file.exists():
+                db_file.unlink()
+        cards_path = ws_dir / "cards"
+        if cards_path.exists():
+            shutil.rmtree(cards_path, ignore_errors=True)
+
     for sub in ("cards", "daily", "knowledge/concepts", "receipts", "archive"):
         (ws_dir / sub).mkdir(parents=True, exist_ok=True)
 
@@ -504,11 +892,24 @@ def init_exomind_workspace(base_dir: Path | str, profile: ExoMindProfile) -> Exo
     return ws
 
 
-def load_active_workspace(base_dir: Path | str, project_slug: str | None = None) -> ExoMindWorkspace | None:
-    """Load the active `.exomind/<project_slug>/` workspace from `base_dir`, or None if uninitialized."""
-    exomind_root = Path(base_dir) / ".exomind"
-    if not exomind_root.exists():
+def load_active_workspace(
+    base_dir: Path | str,
+    project_slug: str | None = None,
+    *,
+    search_parents: bool = True,
+    connect_db: bool = True,
+) -> ExoMindWorkspace | None:
+    """Load the active `.exomind/<project_slug>/` workspace from `base_dir` (walking parent dirs by default)."""
+    resolved_root: Path | None
+    if search_parents:
+        resolved_root = find_exomind_root(base_dir)
+    else:
+        cand = Path(base_dir)
+        resolved_root = cand if (cand / ".exomind").is_dir() else None
+
+    if resolved_root is None:
         return None
+    exomind_root = resolved_root / ".exomind"
 
     slug = project_slug
     if not slug:
@@ -526,7 +927,7 @@ def load_active_workspace(base_dir: Path | str, project_slug: str | None = None)
         return None
     raw = yaml.safe_load(profile_path.read_text(encoding="utf-8")) or {}
     profile = ExoMindProfile(**raw)
-    return ExoMindWorkspace(ws_dir, profile)
+    return ExoMindWorkspace(ws_dir, profile, connect_db=connect_db)
 
 
 def _split_items(raw: str) -> list[str]:
@@ -539,11 +940,12 @@ def _split_items(raw: str) -> list[str]:
 def interactive_onboarding(
     base_dir: Path | str,
     *,
+    force: bool = False,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> ExoMindWorkspace:
     """Run the 6-step interactive `exomind init` onboarding wizard (TR or EN), including optional Obsidian mode."""
-    output_fn("=== ExoMind — Cognitive Memory Setup ===")
+    output_fn("=== ExoMind — Local-First Memory Setup ===")
     lang_raw = input_fn("[1/6] Language / Dil (en/tr) [en]: ").strip().lower()
     lang: Literal["en", "tr"] = "tr" if lang_raw.startswith("tr") else "en"
 
@@ -559,7 +961,7 @@ def interactive_onboarding(
         obs_raw = (
             input_fn(
                 "[6/6] Obsidian Vault modu açılsın mı? (Zorunlu DEĞİLDİR, tamamen isteğe bağlıdır — "
-                "yalnızca şık Graph View ve görsel not gezintisi içindir) [e/H]: "
+                "yalnızca Graph View ve görsel not gezintisi içindir) [e/H]: "
             )
             .strip()
             .lower()
@@ -577,7 +979,7 @@ def interactive_onboarding(
         obs_raw = (
             input_fn(
                 "[6/6] Enable Obsidian Vault mode? (NOT mandatory, completely optional — "
-                "purely for sleek Graph View and visual note browsing) [y/N]: "
+                "for Graph View and visual note browsing) [y/N]: "
             )
             .strip()
             .lower()
@@ -596,9 +998,17 @@ def interactive_onboarding(
         rules=_split_items(rules_raw),
         obsidian=obsidian,
     )
-    ws = init_exomind_workspace(base_dir, profile)
+    ws = init_exomind_workspace(base_dir, profile, force=force)
     if lang == "tr":
         output_fn(f"\n[OK] ExoMind çalışma alanı oluşturuldu: {ws.workspace_dir}")
+        output_fn(
+            "Sonraki adımlar: `exomind hooks install --auto --mcp` ile ajanını bağla, "
+            "`exomind status` veya `exomind doctor` ile durumu kontrol et."
+        )
     else:
         output_fn(f"\n[OK] ExoMind workspace initialized at: {ws.workspace_dir}")
+        output_fn(
+            "Next steps: run `exomind hooks install --auto --mcp` to wire your coding agent, "
+            "or `exomind status` / `exomind doctor` to verify."
+        )
     return ws

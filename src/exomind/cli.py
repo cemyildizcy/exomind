@@ -1,24 +1,143 @@
-"""CLI entrypoint for `exomind` v0.2.0."""
+"""CLI entrypoint for `exomind` v0.3.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
-from cogmem.cli import _cmd_demo, _cmd_info
-from exomind.continuity import compact_workspace, record_receipt
-from exomind.doctor import run_doctor
-from exomind.hooks import ALL_AGENTS, install_agent_hooks, run_session_end, run_session_start
-from exomind.onboarding import (
-    ExoMindProfile,
-    _split_items,
-    init_exomind_workspace,
-    interactive_onboarding,
-    load_active_workspace,
+from exomind import __version__
+
+_AGENT_CHOICES: tuple[str, ...] = (
+    "claude",
+    "codex",
+    "cursor",
+    "opencode",
+    "hermes",
+    "antigravity",
+    "all",
+    "auto",
 )
+
+
+def _configure_console_utf8() -> None:
+    """Reconfigure stdout/stderr to UTF-8 with replacement so Windows cp857/cp1252 never crash."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def _resolve_dir(args: argparse.Namespace, fallback: str | None = None) -> Path:
+    val = getattr(args, "dir", None)
+    if val is not None:
+        return Path(val)
+    if fallback:
+        return Path(fallback)
+    return Path(".")
+
+
+def _read_piped_stdin(stdin_text: str | None = None, *, timeout_s: float = 0.05) -> str:
+    """Read optional piped hook JSON from stdin without EVER blocking on an idle open pipe."""
+    if stdin_text is not None:
+        return stdin_text
+    stream = sys.stdin
+    if stream is None:
+        return ""
+    try:
+        if stream.isatty():
+            return ""
+    except Exception:
+        return ""
+
+    # In-memory test streams (e.g. io.StringIO) have no fileno()
+    try:
+        fd = stream.fileno()
+    except Exception:
+        try:
+            return stream.read()
+        except Exception:
+            return ""
+
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+        import os
+        import time
+
+        FILE_TYPE_DISK = 0x0001
+        FILE_TYPE_CHAR = 0x0002
+        FILE_TYPE_PIPE = 0x0003
+        kernel32 = ctypes.windll.kernel32
+        try:
+            handle = msvcrt.get_osfhandle(fd)
+        except Exception:
+            return ""
+        ftype = int(kernel32.GetFileType(ctypes.c_void_p(handle))) & 0x7FFF
+        if ftype == FILE_TYPE_CHAR:
+            return ""
+        if ftype == FILE_TYPE_DISK:
+            try:
+                return stream.read()
+            except Exception:
+                return ""
+        if ftype == FILE_TYPE_PIPE:
+            avail = ctypes.c_uint32(0)
+            deadline = time.monotonic() + timeout_s
+            chunks: list[bytes] = []
+            while True:
+                avail.value = 0
+                ok = kernel32.PeekNamedPipe(
+                    ctypes.c_void_p(handle),
+                    None,
+                    0,
+                    None,
+                    ctypes.byref(avail),
+                    None,
+                )
+                if not ok:
+                    # Pipe closed / EOF reached
+                    break
+                if avail.value > 0:
+                    data = os.read(fd, min(avail.value, 65536))
+                    if not data:
+                        break
+                    chunks.append(data)
+                    deadline = time.monotonic() + 0.02
+                    continue
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.005)
+            return b"".join(chunks).decode("utf-8", errors="replace")
+        return ""
+
+    # POSIX non-blocking readiness check via select()
+    import select
+
+    try:
+        ready, _, _ = select.select([fd], [], [], timeout_s)
+    except Exception:
+        return ""
+    if not ready:
+        return ""
+    try:
+        return stream.read()
+    except Exception:
+        return ""
+
+
+def _add_common_dir_arg(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--dir",
+        default=argparse.SUPPRESS,
+        help="Workspace or project directory (walks parent dirs to find `.exomind/`).",
+    )
 
 
 def _cmd_init(
@@ -27,40 +146,64 @@ def _cmd_init(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> int:
-    base_dir = Path(args.dir)
-    if args.non_interactive:
-        lang = args.lang
-        profile = ExoMindProfile(
-            language=lang,
-            user_name=args.user or ("Kullanıcı" if lang == "tr" else "User"),
-            user_context=args.context or "",
-            agent_name=args.agent or "ExoMind",
-            agent_role=args.role or ("Bilişsel Düşünme Ortağı" if lang == "tr" else "Cognitive Thinking Partner"),
-            agent_tone=args.tone or ("doğrudan, yüksek sinyal" if lang == "tr" else "direct, concise, high-signal"),
-            project_name=args.project or ("Ana Proje" if lang == "tr" else "Main Project"),
-            goals=_split_items(args.goal or ""),
-            rules=_split_items(args.rules or ""),
-            obsidian=bool(args.obsidian),
-        )
-        ws = init_exomind_workspace(base_dir, profile)
+    from exomind.onboarding import (
+        ExoMindProfile,
+        _split_items,
+        init_exomind_workspace,
+        interactive_onboarding,
+    )
+
+    base_dir = _resolve_dir(args)
+    force = bool(getattr(args, "force", False))
+    try:
+        if args.non_interactive:
+            lang = args.lang
+            profile = ExoMindProfile(
+                language=lang,
+                user_name=args.user or ("Kullanıcı" if lang == "tr" else "User"),
+                user_context=args.context or "",
+                agent_name=args.agent or "ExoMind",
+                agent_role=args.role or ("Bilişsel Düşünme Ortağı" if lang == "tr" else "Cognitive Thinking Partner"),
+                agent_tone=args.tone or ("doğrudan, yüksek sinyal" if lang == "tr" else "direct, concise, high-signal"),
+                project_name=args.project or ("Ana Proje" if lang == "tr" else "Main Project"),
+                goals=_split_items(args.goal or ""),
+                rules=_split_items(args.rules or ""),
+                obsidian=bool(args.obsidian),
+            )
+            ws = init_exomind_workspace(base_dir, profile, force=force)
+            if args.json:
+                output_fn(json.dumps(ws.status(), ensure_ascii=False, indent=2))
+            else:
+                obs_str = "obsidian=on" if profile.obsidian else "obsidian=off"
+                output_fn(
+                    f"Initialized ExoMind workspace: {ws.workspace_dir} "
+                    f"({len(profile.rules)} invariant rules, {obs_str})"
+                )
+                if lang == "tr":
+                    output_fn(
+                        "Sonraki adımlar: `exomind hooks install --auto --mcp` ile ajanını bağla, "
+                        "`exomind status` veya `exomind doctor` ile kontrol et."
+                    )
+                else:
+                    output_fn(
+                        "Next steps: run `exomind hooks install --auto --mcp` to wire your coding agent, "
+                        "or `exomind status` / `exomind doctor` to verify."
+                    )
+            return 0
+
+        ws = interactive_onboarding(base_dir, force=force, input_fn=input_fn, output_fn=output_fn)
         if args.json:
             output_fn(json.dumps(ws.status(), ensure_ascii=False, indent=2))
-        else:
-            obs_str = "obsidian=on" if profile.obsidian else "obsidian=off"
-            output_fn(
-                f"Initialized ExoMind workspace: {ws.workspace_dir} "
-                f"({len(profile.rules)} invariant rules, {obs_str})"
-            )
         return 0
-
-    ws = interactive_onboarding(base_dir, input_fn=input_fn, output_fn=output_fn)
-    if args.json:
-        output_fn(json.dumps(ws.status(), ensure_ascii=False, indent=2))
-    return 0
+    except FileExistsError as exc:
+        output_fn(f"Error: {exc}")
+        return 1
 
 
 def _cmd_status(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
-    ws = load_active_workspace(Path(args.dir), project_slug=args.project)
+    from exomind.onboarding import load_active_workspace
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
@@ -80,18 +223,28 @@ def _cmd_status(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
 
 
 def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
-    ws = load_active_workspace(Path(args.dir), project_slug=args.project)
+    from exomind.onboarding import load_active_workspace
+
+    if not args.text or not args.text.strip():
+        output_fn("Error: Cannot remember empty text.")
+        return 2
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
     card = ws.remember(args.text, speaker=args.speaker, force_rule=bool(args.rule))
+    superseded_ids = list(card.metadata.get("superseded_card_ids", []))
+    superseded_texts = list(card.metadata.get("superseded_texts", []))
     payload = {
         "card_id": card.card_id,
+        "rule_id": card.rule_prop.rule_id if card.rule_prop else None,
         "tier": card.tier.value,
         "omega": card.omega,
         "token_count": card.token_count,
         "entities": list(card.entities),
         "concept_roots": list(card.concept_roots),
+        "superseded_card_ids": superseded_ids,
+        "superseded_texts": superseded_texts,
         "text": card.text,
     }
     if args.json:
@@ -101,11 +254,23 @@ def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = p
             f"[stored] {card.card_id} | tier={card.tier.value} | omega={card.omega:.1f} | "
             f"tokens={card.token_count}\n  {card.text}"
         )
+        if superseded_ids:
+            output_fn(
+                f"  [conflict] Superseded {len(superseded_ids)} conflicting rule(s): {', '.join(superseded_ids)}"
+            )
     return 0
 
 
 def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
-    ws = load_active_workspace(Path(args.dir), project_slug=args.project)
+    from exomind.onboarding import load_active_workspace
+
+    if not args.query or not args.query.strip():
+        output_fn("Error: Recall query cannot be empty.")
+        return 2
+    if args.budget < 0:
+        output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
+        return 2
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
@@ -160,14 +325,137 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
     return 0
 
 
-def _cmd_hook(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
-    ws = load_active_workspace(Path(args.dir), project_slug=args.project)
+def _cmd_list(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.onboarding import _is_card_active, load_active_workspace
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    cards = ws.list_cards(tier=args.tier, include_inactive=bool(args.inactive))
+    items = [
+        {
+            "card_id": c.card_id,
+            "rule_id": c.rule_prop.rule_id if c.rule_prop else None,
+            "tier": c.tier.value,
+            "active": _is_card_active(c),
+            "omega": c.omega,
+            "retrieval_count": c.retrieval_count,
+            "superseded_by": c.rule_prop.superseded_by if c.rule_prop else c.metadata.get("archived_reason"),
+            "text": c.text,
+        }
+        for c in cards
+    ]
+    if args.json:
+        output_fn(json.dumps({"project": ws.dialogue_id, "count": len(items), "cards": items}, ensure_ascii=False, indent=2))
+    else:
+        if not items:
+            output_fn("No matching memory cards found.")
+            return 0
+        for item in items:
+            state = "active" if item["active"] else f"inactive({item['superseded_by'] or 'archived'})"
+            output_fn(
+                f"  - {item['card_id']} [{item['tier']} | {state} | omega={item['omega']:.1f}] {item['text']}"
+            )
+    return 0
+
+
+def _cmd_inspect(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.onboarding import load_active_workspace
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    info = ws.inspect_card(args.id)
+    if info is None:
+        output_fn(f"Error: Card or rule not found: {args.id}")
+        return 2
+    if args.json:
+        output_fn(json.dumps(info, ensure_ascii=False, indent=2))
+    else:
+        status_str = "active" if info["active"] else "inactive"
+        output_fn(
+            f"Card {info['card_id']} | tier={info['tier']} | status={status_str} | "
+            f"omega={info['omega']:.1f} | retention={info['current_retention']:.3f} | "
+            f"retrievals={info['retrieval_count']}\n"
+            f"  Text: {info['text']}\n"
+            f"  Entities: {', '.join(info['entities']) or '(none)'}"
+        )
+        if info["rule"]:
+            rp = info["rule"]
+            output_fn(
+                f"  Rule: id={rp['rule_id']} | key={rp['entity_key']} | polarity={rp['polarity']} | "
+                f"active={rp['active']} | superseded_by={rp['superseded_by']}"
+            )
+    return 0
+
+
+def _cmd_supersede(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.onboarding import load_active_workspace
+
+    if not args.new_text or not args.new_text.strip():
+        output_fn("Error: Replacement text for supersede cannot be empty.")
+        return 2
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    res = ws.supersede_card(args.id, args.new_text, speaker=args.speaker)
+    if args.json:
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        output_fn(
+            f"[superseded] {res['superseded_card_id']} -> {res['new_card_id']} ({res['new_rule_id']})\n"
+            f"  New rule: {res['new_text']}"
+        )
+    return 0
+
+
+def _cmd_forget(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.onboarding import load_active_workspace
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    res = ws.forget_card(args.id, reason=args.reason)
+    if args.json:
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        output_fn(f"[forgotten] {res['card_id']} ({res['tier']}) -> archived in {res['archive_path']}")
+    return 0
+
+
+def _cmd_hook(
+    args: argparse.Namespace,
+    output_fn: Callable[[str], None] = print,
+    *,
+    stdin_text: str | None = None,
+) -> int:
+    from exomind.hooks import parse_hook_stdin, run_session_end, run_session_start
+    from exomind.onboarding import load_active_workspace
+
+    raw_stdin = _read_piped_stdin(stdin_text)
+    stdin_payload = parse_hook_stdin(raw_stdin)
+    stdin_cwd = str(stdin_payload.get("cwd", "")).strip() or None
+    base_dir = _resolve_dir(args, fallback=stdin_cwd)
+
+    ws = load_active_workspace(base_dir, project_slug=args.project)
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
 
     if args.hook_action == "session-start":
-        res = run_session_start(ws, query=args.query or "", budget=args.budget)
+        if args.budget < 0:
+            output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
+            return 2
+        res = run_session_start(
+            ws,
+            query=args.query or "",
+            budget=args.budget,
+            stdin_payload=stdin_payload,
+        )
         if args.json:
             output_fn(json.dumps(res, ensure_ascii=False, indent=2))
         else:
@@ -175,6 +463,7 @@ def _cmd_hook(args: argparse.Namespace, output_fn: Callable[[str], None] = print
         return 0
 
     if args.hook_action == "session-end":
+        all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
         res = run_session_end(
             ws,
             summary=args.summary,
@@ -183,11 +472,14 @@ def _cmd_hook(args: argparse.Namespace, output_fn: Callable[[str], None] = print
             threads=args.thread or (),
             facts=args.fact or (),
             decisions=args.decision or (),
-            files=args.file or (),
+            files=all_files,
             session_id=args.session_id,
+            stdin_payload=stdin_payload,
         )
         if args.json:
             output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+        elif res.get("skipped"):
+            output_fn(f"[session-end] skipped ({res.get('reason', 'noop')})")
         else:
             output_fn(
                 f"[session-end] project={res['project']} | session={res['session_id']} | "
@@ -199,27 +491,88 @@ def _cmd_hook(args: argparse.Namespace, output_fn: Callable[[str], None] = print
 
 
 def _cmd_hooks(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.hooks import (
+        detect_installed_hooks,
+        detect_workspace_agents,
+        install_agent_hooks,
+        uninstall_agent_hooks,
+    )
+
+    base_dir = _resolve_dir(args)
     if args.hooks_action == "install":
-        res = install_agent_hooks(Path(args.dir), agent=args.agent, project_slug=args.project)
+        res = install_agent_hooks(
+            base_dir,
+            agent=args.agent,
+            project_slug=args.project,
+            auto=bool(args.auto),
+            mcp=bool(args.mcp),
+        )
         if args.json:
             output_fn(json.dumps(res, ensure_ascii=False, indent=2))
         else:
-            output_fn(f"Installed ExoMind hooks for `{args.agent}` ({len(res['installed'])} file(s)):")
-            for item in res["installed"]:
+            if not res["installed"]:
+                output_fn(
+                    "No coding agents auto-detected in this directory. "
+                    "Pass `--agent claude|codex|cursor|opencode|hermes|antigravity|all` or `--mcp`."
+                )
+            else:
+                output_fn(
+                    f"Installed ExoMind hooks for `{res['agent']}` ({len(res['installed'])} file(s)):"
+                )
+                for item in res["installed"]:
+                    output_fn(f"  - [{item['agent']}] {item['file']} ({item['status']})")
+        return 0
+
+    if args.hooks_action == "uninstall":
+        agents = args.agent or ["all"]
+        all_removed: list[dict[str, str]] = []
+        for idx, ag in enumerate(agents):
+            res = uninstall_agent_hooks(
+                base_dir,
+                agent=ag,
+                remove_mcp=bool(args.mcp) and idx == len(agents) - 1,
+            )
+            all_removed.extend(res["removed"])
+        label = ", ".join(agents)
+        payload = {"base_dir": str(base_dir), "agent": agents[0] if len(agents) == 1 else agents, "removed": all_removed}
+        if args.json:
+            output_fn(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            output_fn(f"Uninstalled ExoMind hooks for `{label}` ({len(all_removed)} file(s)):")
+            for item in all_removed:
                 output_fn(f"  - [{item['agent']}] {item['file']} ({item['status']})")
+        return 0
+
+    if args.hooks_action == "detect":
+        detected = detect_workspace_agents(base_dir)
+        installed = detect_installed_hooks(base_dir)
+        payload = {"base_dir": str(base_dir), "detected_agents": detected, "installed_hooks": installed}
+        if args.json:
+            output_fn(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            output_fn(f"Detected agents: {', '.join(detected) if detected else 'none'}")
+            active_hooks = [k for k, v in installed.items() if v]
+            output_fn(f"Installed hooks: {', '.join(active_hooks) if active_hooks else 'none'}")
         return 0
     return 1
 
 
 def _cmd_receipt(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
-    ws = load_active_workspace(Path(args.dir), project_slug=args.project)
+    from exomind.continuity import record_receipt
+    from exomind.onboarding import load_active_workspace
+
+    if not args.summary or not args.summary.strip():
+        output_fn("Error: receipt requires a non-empty --summary.")
+        return 2
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
+    all_files = [*(args.files or ()), *(getattr(args, "file", None) or ())]
     rec = record_receipt(
         ws,
         summary=args.summary,
-        files=args.files or (),
+        files=all_files,
         decisions=args.decision or (),
         session_id=args.session_id,
     )
@@ -230,32 +583,67 @@ def _cmd_receipt(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
     return 0
 
 
-def _cmd_doctor(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
-    ws = load_active_workspace(Path(args.dir), project_slug=args.project)
+def _cmd_sync(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.doctor import sync_workspace
+    from exomind.onboarding import load_active_workspace
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project, connect_db=False)
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
-    rep = run_doctor(ws, Path(args.dir))
+    res = sync_workspace(ws)
+    if args.json:
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        output_fn(
+            f"[sync] project={res['project']} | rules_added={res['rules_added_to_db']} | "
+            f"rules_deactivated={res['rules_deactivated_in_db']} | fts_rebuilt={res['fts_rows_rebuilt']}"
+        )
+        for act in res["actions"]:
+            output_fn(f"  - {act}")
+    return 0
+
+
+def _cmd_doctor(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.doctor import run_doctor
+    from exomind.onboarding import load_active_workspace
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project, connect_db=False)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    rep = run_doctor(ws, ws.project_root, fix=bool(getattr(args, "fix", False)))
     if args.json:
         output_fn(json.dumps(rep, ensure_ascii=False, indent=2))
     else:
         c = rep["checks"]
+        active_hooks = [k for k, v in c["hooks"].items() if v]
+        hooks_str = ", ".join(active_hooks) if active_hooks else "none"
         output_fn(
             f"ExoMind Doctor [{rep['project']}]: {rep['status'].upper()}\n"
             f"  Files: {'OK' if c['files_ok'] else 'MISSING'} | SQLite: {c['sqlite_integrity']} ({c['total_cards']} cards)\n"
             f"  Rules Parity: {'OK' if c['rules_parity_ok'] else 'DRIFT'} (md={c['rules_md_count']}, db={c['rules_db_count']})\n"
+            f"  Hooks: {hooks_str}\n"
             f"  Obsidian: {'enabled' if c['obsidian']['enabled'] else 'disabled'} ({'OK' if c['obsidian']['ok'] else 'MISSING'})\n"
             f"  Hygiene: Last-Session cards={c['hygiene']['last_session_cards']} ({c['hygiene']['last_session_chars']} chars)"
         )
+        for err in rep.get("errors", []):
+            output_fn(f"  [FAIL] {err}")
         for w in rep["warnings"]:
             output_fn(f"  [WARN] {w}")
         for rec in rep["recommendations"]:
             output_fn(f"  [TIP] {rec}")
-    return 0
+    return 1 if rep["status"] == "fail" else 0
 
 
 def _cmd_compact(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
-    ws = load_active_workspace(Path(args.dir), project_slug=args.project)
+    from exomind.continuity import compact_workspace
+    from exomind.onboarding import load_active_workspace
+
+    if args.keep < 1:
+        output_fn(f"Error: --keep must be >= 1, got {args.keep}.")
+        return 2
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
@@ -271,18 +659,54 @@ def _cmd_compact(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
     return 0
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from exomind.mcp_server import ExoMindMCPServer
+
+    server = ExoMindMCPServer(base_dir=_resolve_dir(args), project_slug=args.project)
+    return server.serve_stdio()
+
+
+def _cmd_info(output_fn: Callable[[str], None] = print) -> int:
+    optional_pkgs = {
+        "faiss": importlib.util.find_spec("faiss") is not None,
+        "sentence_transformers": importlib.util.find_spec("sentence_transformers") is not None,
+        "torch": importlib.util.find_spec("torch") is not None,
+        "networkx": importlib.util.find_spec("networkx") is not None,
+        "scipy": importlib.util.find_spec("scipy") is not None,
+    }
+    payload = {
+        "package": "exomind",
+        "version": __version__,
+        "python": sys.version.split()[0],
+        "optional_backends": optional_pkgs,
+    }
+    output_fn(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="exomind",
-        description="ExoMind — Multi-Tier Cognitive Memory CLI",
+        description="ExoMind — Local-first memory for coding agents.",
     )
-    parser.add_argument("--dir", default=".", help="Base directory for `.exomind/` workspace (default: cwd).")
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"exomind {__version__}",
+    )
+    parser.add_argument(
+        "--dir",
+        default=None,
+        help="Base directory for `.exomind/` workspace (default: cwd, searches parent dirs).",
+    )
     sub = parser.add_subparsers(dest="command", required=False)
 
     # init
-    init_p = sub.add_parser("init", help="Initialize a new project-scoped `.exomind/` cognitive memory workspace.")
-    init_p.add_argument("--dir", default=".", help="Base directory for `.exomind/`.")
+    init_p = sub.add_parser("init", help="Initialize a new project-scoped `.exomind/` memory workspace.")
+    _add_common_dir_arg(init_p)
     init_p.add_argument("--non-interactive", action="store_true", help="Skip interactive prompts.")
+    init_p.add_argument("--force", action="store_true", help="Overwrite an existing workspace for this project.")
     init_p.add_argument("--lang", choices=["en", "tr"], default="en")
     init_p.add_argument("--user", "--name", dest="user", default="")
     init_p.add_argument("--context", default="")
@@ -299,80 +723,142 @@ def build_parser() -> argparse.ArgumentParser:
 
     # status
     st_p = sub.add_parser("status", help="Show active ExoMind workspace status.")
-    st_p.add_argument("--dir", default=".")
+    _add_common_dir_arg(st_p)
     st_p.add_argument("--project", default=None)
     st_p.add_argument("--json", action="store_true")
 
     # remember
     rem_p = sub.add_parser("remember", help="Classify and store a memory entry or invariant rule.")
     rem_p.add_argument("text", help="Memory text to store.")
-    rem_p.add_argument("--dir", default=".")
+    _add_common_dir_arg(rem_p)
     rem_p.add_argument("--project", default=None)
     rem_p.add_argument("--speaker", default="user")
     rem_p.add_argument("--rule", action="store_true", help="Force storage as MemoryTier.RULE (omega=5.0).")
     rem_p.add_argument("--json", action="store_true")
 
     # recall
-    rec_p = sub.add_parser("recall", help="Recall memory cards with explainable MCDM breakdown.")
+    rec_p = sub.add_parser("recall", help="Recall memory cards with hybrid FTS5 + explainable MCDM breakdown.")
     rec_p.add_argument("query", help="Query string.")
-    rec_p.add_argument("--dir", default=".")
+    _add_common_dir_arg(rec_p)
     rec_p.add_argument("--project", default=None)
     rec_p.add_argument("--arm", choices=["arm1", "arm2", "arm3", "arm4", "arm5"], default="arm5")
     rec_p.add_argument("--budget", type=int, default=1000)
     rec_p.add_argument("--json", action="store_true")
+
+    # list
+    lst_p = sub.add_parser("list", help="List stored memory cards and rules.")
+    _add_common_dir_arg(lst_p)
+    lst_p.add_argument("--project", default=None)
+    lst_p.add_argument("--tier", choices=["rule", "semantic", "episodic"], default=None)
+    lst_p.add_argument("--inactive", action="store_true", help="Include superseded and forgotten cards.")
+    lst_p.add_argument("--json", action="store_true")
+
+    # inspect
+    ins_p = sub.add_parser("inspect", help="Inspect full metadata and live retention of a card or rule ID.")
+    ins_p.add_argument("id", help="card_id or rule_id to inspect.")
+    _add_common_dir_arg(ins_p)
+    ins_p.add_argument("--project", default=None)
+    ins_p.add_argument("--json", action="store_true")
+
+    # supersede
+    sup_p = sub.add_parser("supersede", help="Supersede an existing rule or card with a new invariant rule.")
+    sup_p.add_argument("id", help="card_id or rule_id to supersede.")
+    sup_p.add_argument("new_text", help="Replacement invariant rule text.")
+    _add_common_dir_arg(sup_p)
+    sup_p.add_argument("--project", default=None)
+    sup_p.add_argument("--speaker", default="user")
+    sup_p.add_argument("--json", action="store_true")
+
+    # forget
+    fgt_p = sub.add_parser("forget", help="Soft-archive a memory card or rule into archive/forgotten.md.")
+    fgt_p.add_argument("id", help="card_id or rule_id to archive.")
+    _add_common_dir_arg(fgt_p)
+    fgt_p.add_argument("--project", default=None)
+    fgt_p.add_argument("--reason", default="forgotten")
+    fgt_p.add_argument("--json", action="store_true")
+
+    # mcp
+    mcp_p = sub.add_parser("mcp", help="Run the native pure-stdlib stdio MCP server for coding agents.")
+    _add_common_dir_arg(mcp_p)
+    mcp_p.add_argument("--project", default=None)
 
     # hook (session-start / session-end)
     hook_p = sub.add_parser("hook", help="Run automatic agent lifecycle hooks (session-start / session-end).")
     hook_sub = hook_p.add_subparsers(dest="hook_action", required=True)
 
     hs = hook_sub.add_parser("session-start", help="Emit token-budgeted context injection block for an AI agent.")
-    hs.add_argument("--dir", default=".")
+    _add_common_dir_arg(hs)
     hs.add_argument("--project", default=None)
     hs.add_argument("--budget", type=int, default=1000)
     hs.add_argument("--query", default="")
     hs.add_argument("--json", action="store_true")
 
-    he = hook_sub.add_parser("session-end", help="Record session summary, rules, threads, facts, daily log, and receipt.")
-    he.add_argument("--summary", required=True)
+    he = hook_sub.add_parser(
+        "session-end",
+        help="Record session summary (from --summary or stdin JSON/transcript), rules, threads, facts, daily log, and receipt.",
+    )
+    he.add_argument("--summary", default=None, help="Session summary (optional when piped hook JSON/transcript provides one).")
     he.add_argument("--tag", default="session")
     he.add_argument("--rule", action="append", default=[])
     he.add_argument("--thread", action="append", default=[])
     he.add_argument("--fact", action="append", default=[])
     he.add_argument("--decision", action="append", default=[])
     he.add_argument("--file", action="append", default=[])
+    he.add_argument("--files", nargs="*", default=[])
     he.add_argument("--session-id", default=None)
-    he.add_argument("--dir", default=".")
+    _add_common_dir_arg(he)
     he.add_argument("--project", default=None)
     he.add_argument("--json", action="store_true")
 
-    # hooks (install)
-    hooks_p = sub.add_parser("hooks", help="Manage native AI agent hook integrations.")
+    # hooks (install / uninstall / detect)
+    hooks_p = sub.add_parser("hooks", help="Manage native AI agent hook and MCP integrations.")
     hooks_sub = hooks_p.add_subparsers(dest="hooks_action", required=True)
-    hi = hooks_sub.add_parser("install", help="Idempotently install native hooks for supported AI agents.")
-    hi.add_argument("--agent", choices=[*ALL_AGENTS, "all"], default="all")
-    hi.add_argument("--dir", default=".")
+
+    hi = hooks_sub.add_parser("install", help="Idempotently install native hooks (and optional MCP config) for coding agents.")
+    hi.add_argument("--agent", choices=_AGENT_CHOICES, default="all")
+    hi.add_argument("--auto", action="store_true", help="Auto-detect installed agents in this repo/environment.")
+    hi.add_argument("--mcp", action="store_true", help="Also wire native stdio MCP server in .mcp.json / .cursor/mcp.json.")
+    _add_common_dir_arg(hi)
     hi.add_argument("--project", default=None)
     hi.add_argument("--json", action="store_true")
+
+    hu = hooks_sub.add_parser("uninstall", help="Cleanly remove ExoMind hook entries without touching user content.")
+    hu.add_argument("--agent", action="append", choices=_AGENT_CHOICES, default=None)
+    hu.add_argument("--mcp", action="store_true", help="Also remove ExoMind entries from .mcp.json / .cursor/mcp.json.")
+    _add_common_dir_arg(hu)
+    hu.add_argument("--json", action="store_true")
+
+    hd = hooks_sub.add_parser("detect", help="Detect coding agents and installed ExoMind hooks.")
+    _add_common_dir_arg(hd)
+    hd.add_argument("--json", action="store_true")
 
     # receipt
     rcp_p = sub.add_parser("receipt", help="Record a source-linked work receipt.")
     rcp_p.add_argument("--summary", required=True)
     rcp_p.add_argument("--files", nargs="*", default=[])
+    rcp_p.add_argument("--file", action="append", default=[])
     rcp_p.add_argument("--decision", action="append", default=[])
     rcp_p.add_argument("--session-id", default=None)
-    rcp_p.add_argument("--dir", default=".")
+    _add_common_dir_arg(rcp_p)
     rcp_p.add_argument("--project", default=None)
     rcp_p.add_argument("--json", action="store_true")
 
+    # sync
+    sync_p = sub.add_parser("sync", help="Two-way Markdown <-> SQLite sync and FTS5 index rebuild.")
+    _add_common_dir_arg(sync_p)
+    sync_p.add_argument("--project", default=None)
+    sync_p.add_argument("--json", action="store_true")
+
     # doctor
     doc_p = sub.add_parser("doctor", help="Audit workspace health, SQLite integrity, rule parity, hooks, and hygiene.")
-    doc_p.add_argument("--dir", default=".")
+    _add_common_dir_arg(doc_p)
     doc_p.add_argument("--project", default=None)
+    doc_p.add_argument("--fix", action="store_true", help="Auto-repair missing files, corrupt SQLite, and Rules.md <-> SQLite drift.")
     doc_p.add_argument("--json", action="store_true")
 
     # compact
     cmp_p = sub.add_parser("compact", help="Non-destructively archive older Last-Session.md cards into archive/.")
-    cmp_p.add_argument("--dir", default=".")
+    _add_common_dir_arg(cmp_p)
     cmp_p.add_argument("--project", default=None)
     cmp_p.add_argument("--keep", type=int, default=5)
     cmp_p.add_argument("--dry-run", action="store_true")
@@ -384,7 +870,7 @@ def build_parser() -> argparse.ArgumentParser:
     demo_p.add_argument("--budget", type=int, default=1000)
     demo_p.add_argument("--lang", choices=["en", "tr"], default="tr")
 
-    sub.add_parser("info", help="Display package version, PyTorch, and CUDA diagnostics.")
+    sub.add_parser("info", help="Display package version and installed optional backend diagnostics.")
     return parser
 
 
@@ -393,41 +879,64 @@ def main(
     *,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
+    stdin_text: str | None = None,
 ) -> int:
+    _configure_console_utf8()
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.command is None:
-        ws = load_active_workspace(Path(args.dir))
-        if ws is None:
-            interactive_onboarding(Path(args.dir), input_fn=input_fn, output_fn=output_fn)
-            return 0
-        ns = argparse.Namespace(dir=args.dir, project=None, json=False)
-        return _cmd_status(ns, output_fn=output_fn)
+    try:
+        if args.command is None:
+            from exomind.onboarding import interactive_onboarding, load_active_workspace
 
-    if args.command == "init":
-        return _cmd_init(args, input_fn=input_fn, output_fn=output_fn)
-    if args.command == "status":
-        return _cmd_status(args, output_fn=output_fn)
-    if args.command == "remember":
-        return _cmd_remember(args, output_fn=output_fn)
-    if args.command == "recall":
-        return _cmd_recall(args, output_fn=output_fn)
-    if args.command == "hook":
-        return _cmd_hook(args, output_fn=output_fn)
-    if args.command == "hooks":
-        return _cmd_hooks(args, output_fn=output_fn)
-    if args.command == "receipt":
-        return _cmd_receipt(args, output_fn=output_fn)
-    if args.command == "doctor":
-        return _cmd_doctor(args, output_fn=output_fn)
-    if args.command == "compact":
-        return _cmd_compact(args, output_fn=output_fn)
-    if args.command == "demo":
-        return _cmd_demo(arm=args.arm, budget=args.budget, lang=args.lang)
-    if args.command == "info":
-        return _cmd_info()
-    return 1
+            base_dir = _resolve_dir(args)
+            ws = load_active_workspace(base_dir)
+            if ws is None:
+                interactive_onboarding(base_dir, input_fn=input_fn, output_fn=output_fn)
+                return 0
+            ns = argparse.Namespace(dir=str(base_dir), project=None, json=False)
+            return _cmd_status(ns, output_fn=output_fn)
+
+        if args.command == "init":
+            return _cmd_init(args, input_fn=input_fn, output_fn=output_fn)
+        if args.command == "status":
+            return _cmd_status(args, output_fn=output_fn)
+        if args.command == "remember":
+            return _cmd_remember(args, output_fn=output_fn)
+        if args.command == "recall":
+            return _cmd_recall(args, output_fn=output_fn)
+        if args.command == "list":
+            return _cmd_list(args, output_fn=output_fn)
+        if args.command == "inspect":
+            return _cmd_inspect(args, output_fn=output_fn)
+        if args.command == "supersede":
+            return _cmd_supersede(args, output_fn=output_fn)
+        if args.command == "forget":
+            return _cmd_forget(args, output_fn=output_fn)
+        if args.command == "mcp":
+            return _cmd_mcp(args)
+        if args.command == "hook":
+            return _cmd_hook(args, output_fn=output_fn, stdin_text=stdin_text)
+        if args.command == "hooks":
+            return _cmd_hooks(args, output_fn=output_fn)
+        if args.command == "receipt":
+            return _cmd_receipt(args, output_fn=output_fn)
+        if args.command == "sync":
+            return _cmd_sync(args, output_fn=output_fn)
+        if args.command == "doctor":
+            return _cmd_doctor(args, output_fn=output_fn)
+        if args.command == "compact":
+            return _cmd_compact(args, output_fn=output_fn)
+        if args.command == "demo":
+            from cogmem.cli import _cmd_demo
+
+            return _cmd_demo(arm=args.arm, budget=args.budget, lang=args.lang)
+        if args.command == "info":
+            return _cmd_info(output_fn=output_fn)
+        return 1
+    except ValueError as exc:
+        output_fn(f"Error: {exc}")
+        return 2
 
 
 if __name__ == "__main__":

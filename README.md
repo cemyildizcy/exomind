@@ -1,8 +1,10 @@
 # ExoMind
 
-**ExoMind**: Cognitive-Inspired Multi-Criteria Decision Making (MCDM) Memory Architecture for Budgeted Long-Term LLM Conversations (TÜBİTAK 2209-A).
+**Local-first memory for coding agents.**
 
-`ExoMind` replaces flat top-$k$ semantic retrieval with a strictly causal, token-budgeted memory gate that jointly scores candidate memory cards along three orthogonal axes—dense semantic relevance ($C_{\text{sem}}$), Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$)—paired with a dedicated rule-pinning budget and a deterministic single-pass contradiction gate.
+ExoMind scores, links, and decays project context in plain Markdown and SQLite. Invariant rules stay pinned across sessions inside a strict token budget.
+
+Built as a TÜBİTAK 2209-A research project (`cogmem-mcdm`), ExoMind replaces flat top-$k$ vector lookup with a strictly causal, token-budgeted memory gate combining hybrid FTS5 + semantic relevance ($C_{\text{sem}}$), wall-clock Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$)—paired with a hard-pinned rule lane ($B_{\text{rule}} \le 250$), write-time conflict supersession, native `stdio` MCP tools, and automatic lifecycle hooks for coding agents.
 
 - **Website & Docs:** [https://exomind.tr](https://exomind.tr) ([Documentation](https://exomind.tr/docs))
 - **Full Paper (PDF):** [paper/main.pdf](paper/main.pdf) ([LaTeX source](paper/main.tex) | [Turkish manuscript](paper/manuscript_tr.md))
@@ -13,17 +15,20 @@
 
 ## Installation
 
-Requires Python 3.11+ (Windows PowerShell 5.1 or Linux/macOS).
+Requires Python 3.11+ (Windows PowerShell 5.1+, Linux, or macOS). The core package is lean (<50 MB: `numpy`, `pyyaml`, `tiktoken`, and Python stdlib SQLite FTS5).
 
 ```bash
-# From PyPI
+# Lean core install (CLI, SQLite FTS5, Markdown cards, hooks, stdio MCP server)
 pip install exomind
 
-# Or directly from GitHub
-pip install git+https://github.com/cemyildizcy/exomind.git
+# Optional extras
+pip install "exomind[dense]"     # FAISS HNSW + BAAI/bge-m3 dense embeddings
+pip install "exomind[nlp]"       # Stanza + zemberek-python morphological analyzers
+pip install "exomind[research]"  # NetworkX, SciPy, Optuna, Statsmodels, plotting
+pip install "exomind[all]"       # Full research & dense stack
 ```
 
-For local development and running the full test suite:
+For local development and running the test suite:
 
 ```bash
 git clone https://github.com/cemyildizcy/exomind.git
@@ -31,57 +36,111 @@ cd exomind
 python -m venv .venv
 # Windows: .venv\Scripts\activate
 # Linux/macOS: source .venv/bin/activate
-pip install -e ".[dev]"
-pytest tests/
+pip install -e ".[all,dev]"
+pytest --cov=src
 ```
 
 ---
 
-## Quick Start (`exomind` CLI)
+## Quick Start (`exomind` CLI & MCP)
 
-Initialize a project-scoped `.exomind/` cognitive memory workspace (interactive in Turkish or English, storing initial invariant rules at `MemoryTier.RULE`, $\omega = 5.0$):
+Initialize a project-scoped `.exomind/<project_slug>/` workspace (6-step EN/TR setup; Obsidian Vault mode is optional and off by default):
 
 ```bash
+# Plain Markdown + SQLite workspace (default)
 exomind init
+
+# Optional Obsidian Vault scaffolding (.obsidian/app.json, graph.json, Dashboard.md)
+exomind init --obsidian
+
+# Re-initialize an existing workspace explicitly (guarded against accidental overwrite)
+exomind init --force
 ```
 
-Everyday commands:
+All commands work from the repository root or any nested subdirectory (upward `.exomind/` discovery) and via `python -m exomind`:
 
 ```bash
-# Inspect workspace profile, active rules, and card counts
+# Inspect active workspace status, rule counts, and tier breakdown
 exomind status
 
-# Store a new memory turn or user constraint
-exomind remember "Always use PostgreSQL for production storage, never SQLite."
+# Store a memory entry or pin an invariant rule (omega = 5.0; auto-supersedes conflicting rules)
+exomind remember "Always use PostgreSQL in production." --rule
+exomind remember "Stripe webhook idempotency keys use a 72-hour TTL."
 
-# Retrieve ranked memory cards with explainable MCDM attribution (eta_sem, eta_temp, eta_graph)
-exomind recall "Which database should we use in production?"
+# Recall ranked cards with hybrid FTS5 + semantic + wall-clock decay + causal PPR attribution
+exomind recall "Which database should we use in production?" --budget 1000
 
-# Run the built-in end-to-end cognitive memory demonstration
-exomind demo
-
-# Print architecture & version details
-exomind info
+# Inspect, list, supersede, or soft-archive (forget) memory cards and rules
+exomind list --tier rule --inactive
+exomind inspect <card_or_rule_id>
+exomind supersede <card_or_rule_id> "Never use PostgreSQL in production; always use MySQL instead."
+exomind forget <card_or_rule_id>
 ```
 
-*(Backward-compatible `cogmem` CLI alias is also retained.)*
+### Native `stdio` MCP Server & Agent Lifecycle Hooks
+
+Wire ExoMind into Claude Code, Codex, Cursor, OpenCode, Hermes, or Antigravity in one command:
+
+```bash
+# Auto-detect agents in your repo/PATH and wire native hooks + .mcp.json / .cursor/mcp.json
+exomind hooks install --auto --mcp
+
+# Or target a specific agent (claude | codex | cursor | opencode | hermes | antigravity | all)
+exomind hooks install --agent claude --mcp
+exomind hooks detect
+exomind hooks uninstall --agent claude --mcp
+
+# Run the pure-stdlib JSON-RPC 2.0 stdio MCP server directly
+exomind mcp
+```
+
+Exposed MCP tools: `exomind_recall`, `exomind_remember`, `exomind_status`, `exomind_list`, `exomind_supersede`, `exomind_forget`, and `exomind_doctor`.
+
+### Continuity, Two-Way Sync, Health Diagnostics & Compaction
+
+```bash
+# Lifecycle hooks (session-start & session-end parse piped Claude/Codex stdin JSON + transcript_path)
+exomind hook session-start --budget 1000
+exomind hook session-end --summary "Implemented billing webhook handler" --file src/billing.py
+
+# Record a standalone source-linked receipt
+exomind receipt --summary "Verified SQLite migration" --files src/db.py
+
+# Two-way Markdown <-> SQLite synchronization (honors manual edits in Rules.md)
+exomind sync
+
+# Audit workspace files, SQLite integrity, Rules.md parity, hooks, Obsidian config, and hygiene
+exomind doctor
+exomind doctor --fix
+
+# Non-destructively archive older Last-Session.md cards into archive/
+exomind compact --keep 5 --dry-run
+exomind compact --keep 5
+
+# Diagnostics and deterministic offline 5-arm demo
+exomind --version
+exomind info
+exomind demo --arm arm5 --lang en
+```
+
+*(The backward-compatible `cogmem` CLI alias is retained.)*
 
 ---
 
 ## Core Architecture & Formulation
 
-Every conversation turn is stored in a three-tier cognitive store (`EPISODIC`, `SEMANTIC`, `RULE`) backed by Markdown cards, SQLite FTS5, a causal HNSW dense index (`BAAI/bge-m3`), and a directed causal concept graph. At query time $t_q$, only strictly past memory cards ($t_i < t_q$ and $\text{turn}_i < \text{turn}_q$) are eligible:
+Every memory entry is stored in a three-tier cognitive store (`EPISODIC`, `SEMANTIC`, `RULE`) backed by plain UTF-8 Markdown cards, SQLite FTS5 (WAL), a causal vector index (FAISS HNSW or NumPy fallback), and a directed causal concept graph. At query time $t_q$, only strictly past memory cards ($t_i < t_q$ and $\text{turn}_i < \text{turn}_q$) are eligible:
 
 $$
 S(c_i, q) = w_1^{\text{eff}} C_{\text{sem}}(c_i, q) + w_2^{\text{eff}} C_{\text{temp}}(c_i, t_q) + w_3^{\text{eff}} C_{\text{graph}}(c_i, q), \qquad \sum_{j=1}^{3} w_j^{\text{eff}} = 1
 $$
 
-- **Semantic Relevance ($C_{\text{sem}}$):** Min-max normalized cosine similarity over `BAAI/bge-m3` 1024-d L2-normalized embeddings.
-- **Temporal Retention ($C_{\text{temp}}$):** Ebbinghaus/ACT-R decay $R(t) = \exp(-\Delta t / S_{\text{eff}})$ with discrete importance weighting $\omega \in \{1.0, 2.0, 3.0, 5.0\}$ and reinforcement stability $S_{\text{eff}} = S_0 \cdot \omega \cdot (1 + \beta \ln(1 + n))$.
-- **Causal Concept Graph ($C_{\text{graph}}$):** Sparse Personalized PageRank (PPR) seeded from query entities over strictly causal concept edges; falls back cleanly to re-normalized $(w_1^{\text{eff}}, w_2^{\text{eff}})$ when no seed entities exist.
+- **Hybrid Semantic + Lexical Relevance ($C_{\text{sem}}$):** Combines SQLite FTS5 BM25 lexical matches with L2-normalized cosine similarity (`HashEmbeddingProvider` offline or optional `BAAI/bge-m3` 1024-d dense vectors).
+- **Wall-Clock Temporal Retention ($C_{\text{temp}}$):** Ebbinghaus/ACT-R decay $R(t) = \exp(-\Delta t / S_{\text{eff}})$ advancing with real elapsed wall-clock hours, discrete importance weighting $\omega \in \{1.0, 2.0, 3.0, 5.0\}$, and reinforcement stability $S_{\text{eff}} = S_0 \cdot \omega \cdot (1 + \beta \ln(1 + n))$.
+- **Causal Concept Graph ($C_{\text{graph}}$):** Sparse Personalized PageRank (PPR) seeded from query entities over strictly causal concept edges; re-normalizes $(w_1^{\text{eff}}, w_2^{\text{eff}})$ when no seed entities exist.
 - **Explainable Attribution ($\eta$):** Each selected card exposes normalized criterion contributions $\eta_{\text{sem}} + \eta_{\text{temp}} + \eta_{\text{graph}} = 1$.
 - **Strict Token Budget & Rule Pinning:** Active user constraints (`RULE`, $\omega = 5.0$) receive up to $B_{\text{rule}} \le 250$ tokens; remaining dynamic budget $B_{\text{dyn}} = B - B_{\text{rule}}$ is packed greedily by $S(c_i, q)$ with $L_{\text{used}} \le B$ enforced on 100% of queries.
-- **Contradiction Gate (Arm 5):** Deterministic single-pass check against active user rules before returning the final response, evaluated by an independent, non-circular `ExternalRuleJudge`.
+- **Contradiction Gate & Supersession (Arm 5):** Deterministic single-pass check against active user rules plus synchronized rule supersession across SQLite, `Rules.md`, `profile.yaml`, and `session-start`.
 
 ---
 

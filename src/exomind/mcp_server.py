@@ -1,0 +1,390 @@
+"""Native pure-stdlib JSON-RPC 2.0 MCP server over stdio (`exomind mcp`)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any, TextIO
+
+from exomind import __version__
+
+PROTOCOL_VERSION = "2024-11-05"
+
+MCP_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "exomind_recall",
+        "description": (
+            "Recall ranked project memory cards and pinned invariant rules using hybrid FTS5 + "
+            "semantic similarity, wall-clock Ebbinghaus decay, and causal PPR within a strict token budget."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Natural-language or code-identifier recall query."},
+                "budget": {"type": "integer", "default": 1000, "minimum": 0, "description": "Maximum token budget."},
+                "arm": {
+                    "type": "string",
+                    "enum": ["arm1", "arm2", "arm3", "arm4", "arm5"],
+                    "default": "arm5",
+                },
+            },
+            "required": ["query"],
+        },
+        "annotations": {
+            "title": "Recall Memory",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "exomind_remember",
+        "description": (
+            "Classify and store a new fact, preference, or hard-pinned invariant rule (omega=5.0) "
+            "in SQLite + plain Markdown. Automatically detects and supersedes conflicting rules."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Memory text or invariant rule to store."},
+                "rule": {"type": "boolean", "default": False, "description": "Pin explicitly as MemoryTier.RULE (omega=5.0)."},
+                "speaker": {"type": "string", "default": "user"},
+            },
+            "required": ["text"],
+        },
+        "annotations": {
+            "title": "Remember Fact or Rule",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "exomind_status",
+        "description": "Return active ExoMind workspace status, memory counts by tier, and pinned rules.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {
+            "title": "Workspace Status",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "exomind_list",
+        "description": "List stored memory cards in the workspace, optionally filtered by tier or inactive status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tier": {"type": "string", "enum": ["rule", "semantic", "episodic"]},
+                "include_inactive": {"type": "boolean", "default": False},
+            },
+        },
+        "annotations": {
+            "title": "List Memory Cards",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "exomind_supersede",
+        "description": (
+            "Explicitly replace an existing rule or memory card with a new invariant rule, "
+            "keeping Rules.md, profile.yaml, SQLite, and session-start synchronized."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Existing card_id or rule_id to supersede."},
+                "new_text": {"type": "string", "description": "New replacement invariant rule text."},
+            },
+            "required": ["id", "new_text"],
+        },
+        "annotations": {
+            "title": "Supersede Rule or Card",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "exomind_forget",
+        "description": "Soft-archive a memory card or rule into archive/forgotten.md and remove it from active recall.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Existing card_id or rule_id to archive."},
+                "reason": {"type": "string", "default": "forgotten"},
+            },
+            "required": ["id"],
+        },
+        "annotations": {
+            "title": "Forget (Soft-Archive) Card",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "exomind_doctor",
+        "description": "Audit workspace health, SQLite integrity, Rules.md <-> SQLite parity, hooks, and hygiene.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fix": {"type": "boolean", "default": False, "description": "Auto-repair missing files and sync Rules.md <-> SQLite."},
+            },
+        },
+        "annotations": {
+            "title": "Workspace Doctor",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+]
+
+
+class ExoMindMCPServer:
+    """Zero-dependency MCP JSON-RPC 2.0 server backed by a local `.exomind/` workspace."""
+
+    def __init__(self, base_dir: Path | str = ".", project_slug: str | None = None) -> None:
+        self.base_dir = Path(base_dir)
+        self.project_slug = project_slug
+
+    def _load_workspace(self, *, connect_db: bool = True) -> Any:
+        from exomind.onboarding import load_active_workspace
+
+        ws = load_active_workspace(
+            self.base_dir,
+            project_slug=self.project_slug,
+            search_parents=True,
+            connect_db=connect_db,
+        )
+        if ws is None:
+            raise RuntimeError("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return ws
+
+    def _call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "exomind_status":
+            ws = self._load_workspace()
+            return ws.status()
+
+        if name == "exomind_recall":
+            query = str(arguments.get("query", "")).strip()
+            budget = int(arguments.get("budget", 1000))
+            arm = str(arguments.get("arm", "arm5"))
+            ws = self._load_workspace()
+            dec = ws.recall(query, arm_id=arm, budget_total=budget)  # type: ignore[arg-type]
+            b_map = {b.card_id: b for b in dec.ranked_breakdowns}
+            return {
+                "arm_id": dec.arm_id,
+                "budget_total": dec.budget_total,
+                "budget_rule_used": dec.budget_rule_used,
+                "budget_dyn_used": dec.budget_dyn_used,
+                "pinned_rules": [{"card_id": r.card_id, "omega": r.omega, "text": r.text} for r in dec.pinned_rules],
+                "selected_cards": [
+                    {
+                        "card_id": c.card_id,
+                        "tier": c.tier.value,
+                        "text": c.text,
+                        "score": round(b_map[c.card_id].score, 4) if c.card_id in b_map else 0.0,
+                        "eta_sem": round(b_map[c.card_id].eta_sem, 4) if c.card_id in b_map else 0.0,
+                        "eta_temp": round(b_map[c.card_id].eta_temp, 4) if c.card_id in b_map else 0.0,
+                        "eta_graph": round(b_map[c.card_id].eta_graph, 4) if c.card_id in b_map else 0.0,
+                    }
+                    for c in dec.selected_cards
+                ],
+            }
+
+        if name == "exomind_remember":
+            text = str(arguments.get("text", ""))
+            force_rule = bool(arguments.get("rule", False))
+            speaker = str(arguments.get("speaker", "user"))
+            ws = self._load_workspace()
+            card = ws.remember(text, speaker=speaker, force_rule=force_rule)
+            return {
+                "card_id": card.card_id,
+                "tier": card.tier.value,
+                "omega": card.omega,
+                "token_count": card.token_count,
+                "entities": list(card.entities),
+                "superseded_card_ids": list(card.metadata.get("superseded_card_ids", [])),
+                "text": card.text,
+            }
+
+        if name == "exomind_list":
+            tier = arguments.get("tier")
+            include_inactive = bool(arguments.get("include_inactive", False))
+            ws = self._load_workspace()
+            cards = ws.list_cards(tier=tier, include_inactive=include_inactive)
+            return {
+                "count": len(cards),
+                "cards": [
+                    {
+                        "card_id": c.card_id,
+                        "rule_id": c.rule_prop.rule_id if c.rule_prop else None,
+                        "tier": c.tier.value,
+                        "active": (not c.metadata.get("archived", False))
+                        and (c.rule_prop is None or c.rule_prop.active),
+                        "omega": c.omega,
+                        "text": c.text,
+                    }
+                    for c in cards
+                ],
+            }
+
+        if name == "exomind_supersede":
+            target_id = str(arguments.get("id", "")).strip()
+            new_text = str(arguments.get("new_text", ""))
+            ws = self._load_workspace()
+            return ws.supersede_card(target_id, new_text)
+
+        if name == "exomind_forget":
+            target_id = str(arguments.get("id", "")).strip()
+            reason = str(arguments.get("reason", "forgotten"))
+            ws = self._load_workspace()
+            return ws.forget_card(target_id, reason=reason)
+
+        if name == "exomind_doctor":
+            from exomind.doctor import run_doctor
+
+            fix = bool(arguments.get("fix", False))
+            ws = self._load_workspace(connect_db=False)
+            return run_doctor(ws, ws.project_root, fix=fix)
+
+        raise KeyError(f"Unknown tool: {name}")
+
+    def handle_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        """Process a single JSON-RPC 2.0 request or notification and return response dict (or None for notifications)."""
+        req_id = message.get("id")
+        method = str(message.get("method", ""))
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+
+        # Notifications have no `id` and expect no reply
+        if req_id is None and method.startswith("notifications/"):
+            return None
+
+        if method == "initialize":
+            client_proto = str(params.get("protocolVersion") or PROTOCOL_VERSION)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": client_proto if client_proto.startswith("202") else PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "exomind", "version": __version__},
+                },
+            }
+
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}}
+
+        if method == "tools/call":
+            tool_name = str(params.get("name", ""))
+            arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            try:
+                result_data = self._call_tool(tool_name, arguments)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(result_data, ensure_ascii=False, indent=2)}],
+                        "isError": False,
+                    },
+                }
+            except KeyError as exc:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": str(exc)},
+                }
+            except Exception as exc:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
+                        "isError": True,
+                    },
+                }
+
+        if req_id is None:
+            return None
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        }
+
+    def serve_stdio(
+        self,
+        in_stream: TextIO | None = None,
+        out_stream: TextIO | None = None,
+    ) -> int:
+        """Run the blocking JSON-RPC 2.0 stdio loop until EOF."""
+        reader = in_stream if in_stream is not None else sys.stdin
+        writer = out_stream if out_stream is not None else sys.stdout
+
+        while True:
+            line = reader.readline()
+            if not line:
+                break
+            stripped = line.strip()
+            if not stripped:
+                continue
+
+            # Support optional Content-Length framing as well as newline-delimited JSON-RPC
+            use_content_length = False
+            if stripped.lower().startswith("content-length:"):
+                use_content_length = True
+                try:
+                    length = int(stripped.split(":", 1)[1].strip())
+                except ValueError:
+                    continue
+                while True:
+                    hdr = reader.readline()
+                    if not hdr or not hdr.strip():
+                        break
+                payload_text = reader.read(length)
+            else:
+                payload_text = stripped
+
+            try:
+                message = json.loads(payload_text)
+            except Exception as exc:
+                err = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                }
+                self._write_response(writer, err, framed=use_content_length)
+                continue
+
+            if not isinstance(message, dict):
+                continue
+            response = self.handle_message(message)
+            if response is not None:
+                self._write_response(writer, response, framed=use_content_length)
+        return 0
+
+    @staticmethod
+    def _write_response(writer: TextIO, payload: dict[str, Any], *, framed: bool = False) -> None:
+        encoded = json.dumps(payload, ensure_ascii=False)
+        if framed:
+            byte_len = len(encoded.encode("utf-8"))
+            writer.write(f"Content-Length: {byte_len}\r\n\r\n{encoded}")
+        else:
+            writer.write(encoded + "\n")
+        writer.flush()

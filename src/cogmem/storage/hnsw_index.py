@@ -1,18 +1,30 @@
-"""FAISS IndexHNSWFlat (inner-product / cosine over L2-normalized vectors) with strict causal ID filtering."""
+"""FAISS IndexHNSWFlat (inner-product / cosine over L2-normalized vectors) with strict causal ID filtering.
+
+Falls back to exact NumPy inner-product search when ``faiss-cpu`` is not installed
+(lean core installation without ``exomind[dense]``).
+"""
 
 from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
-import faiss
 import numpy as np
 
 from cogmem.contracts import MemoryCard, MemoryTier
 from cogmem.embeddings.bge_m3 import l2_normalize
 from cogmem.storage.sqlite_fts import infer_card_turn_index
+
+
+def _try_import_faiss() -> Any:
+    try:
+        import faiss
+
+        return faiss
+    except Exception:
+        return None
 
 
 @dataclass
@@ -40,16 +52,25 @@ class CausalHNSWIndex:
         self.ef_construction = int(ef_construction)
         self.ef_search = int(ef_search)
 
-        self._index = faiss.IndexHNSWFlat(self.dim, self.m, faiss.METRIC_INNER_PRODUCT)
-        self._index.hnsw.efConstruction = self.ef_construction
-        self._index.hnsw.efSearch = self.ef_search
+        self._faiss = _try_import_faiss()
+        self._vectors: list[np.ndarray] = []
+        if self._faiss is not None:
+            self._index: Any = self._faiss.IndexHNSWFlat(
+                self.dim, self.m, self._faiss.METRIC_INNER_PRODUCT
+            )
+            self._index.hnsw.efConstruction = self.ef_construction
+            self._index.hnsw.efSearch = self.ef_search
+        else:
+            self._index = None
 
         self._entries: list[_IndexedEntry] = []
         self._card_to_latest_fid: dict[str, int] = {}
 
     @property
     def ntotal(self) -> int:
-        return int(self._index.ntotal)
+        if self._index is not None:
+            return int(self._index.ntotal)
+        return len(self._entries)
 
     def add_cards(
         self,
@@ -69,7 +90,10 @@ class CausalHNSWIndex:
 
         norm_vecs = np.ascontiguousarray(l2_normalize(vecs), dtype=np.float32)
         start_fid = len(self._entries)
-        self._index.add(norm_vecs)
+        if self._index is not None:
+            self._index.add(norm_vecs)
+        else:
+            self._vectors.append(norm_vecs)
 
         for i, card in enumerate(cards):
             fid = start_fid + i
@@ -139,33 +163,52 @@ class CausalHNSWIndex:
         q = np.ascontiguousarray(l2_normalize(np.asarray(query_vector, dtype=np.float32)).reshape(1, self.dim))
         k = min(int(top_k), len(eligible_fids))
 
-        # Use FAISS IDSelectorBatch + SearchParametersHNSW for exact in-graph causal filtering
-        selector = faiss.IDSelectorBatch(np.array(eligible_fids, dtype=np.int64))
-        params = faiss.SearchParametersHNSW()
-        params.efSearch = max(self.ef_search, k * 2)
-        params.sel = selector
+        if self._index is not None and self._faiss is not None:
+            # Use FAISS IDSelectorBatch + SearchParametersHNSW for exact in-graph causal filtering
+            selector = self._faiss.IDSelectorBatch(np.array(eligible_fids, dtype=np.int64))
+            params = self._faiss.SearchParametersHNSW()
+            params.efSearch = max(self.ef_search, k * 2)
+            params.sel = selector
 
-        scores, indices = self._index.search(q, k, params=params)
-        eligible_set = set(eligible_fids)
-        results: list[tuple[str, float]] = []
-        seen_cards: set[str] = set()
-        for score, fid in zip(scores[0], indices[0]):
-            if fid < 0 or int(fid) not in eligible_set:
-                continue
-            entry = self._entries[int(fid)]
-            if entry.card_id in seen_cards:
-                continue
-            seen_cards.add(entry.card_id)
-            results.append((entry.card_id, float(score)))
-        return results
+            scores, indices = self._index.search(q, k, params=params)
+            eligible_set = set(eligible_fids)
+            results: list[tuple[str, float]] = []
+            seen_cards: set[str] = set()
+            for score, fid in zip(scores[0], indices[0]):
+                if fid < 0 or int(fid) not in eligible_set:
+                    continue
+                entry = self._entries[int(fid)]
+                if entry.card_id in seen_cards:
+                    continue
+                seen_cards.add(entry.card_id)
+                results.append((entry.card_id, float(score)))
+            return results
+
+        # Pure NumPy fallback (lean core install without faiss-cpu)
+        mat = np.vstack(self._vectors) if len(self._vectors) > 1 else self._vectors[0]
+        sub = mat[eligible_fids]
+        sims = (sub @ q[0]).astype(np.float64)
+        order = np.argsort(-sims)[:k]
+        return [(self._entries[eligible_fids[int(pos)]].card_id, float(sims[int(pos)])) for pos in order]
 
     def save(self, prefix_path: Path | str) -> None:
         prefix = Path(prefix_path)
         prefix.parent.mkdir(parents=True, exist_ok=True)
         index_path = prefix.with_suffix(".faiss")
+        npy_path = prefix.with_suffix(".npy")
         meta_path = prefix.with_suffix(".meta.json")
-        faiss.write_index(self._index, str(index_path))
+        backend = "faiss" if (self._index is not None and self._faiss is not None) else "numpy"
+        if backend == "faiss":
+            self._faiss.write_index(self._index, str(index_path))
+        else:
+            mat = (
+                np.vstack(self._vectors)
+                if self._vectors
+                else np.empty((0, self.dim), dtype=np.float32)
+            )
+            np.save(str(npy_path), mat)
         meta = {
+            "backend": backend,
             "dim": self.dim,
             "m": self.m,
             "ef_construction": self.ef_construction,
@@ -179,6 +222,7 @@ class CausalHNSWIndex:
     def load(cls, prefix_path: Path | str) -> CausalHNSWIndex:
         prefix = Path(prefix_path)
         index_path = prefix.with_suffix(".faiss")
+        npy_path = prefix.with_suffix(".npy")
         meta_path = prefix.with_suffix(".meta.json")
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         obj = cls(
@@ -187,8 +231,14 @@ class CausalHNSWIndex:
             ef_construction=int(meta["ef_construction"]),
             ef_search=int(meta["ef_search"]),
         )
-        obj._index = faiss.read_index(str(index_path))
-        obj._index.hnsw.efSearch = obj.ef_search
+        backend = meta.get("backend", "faiss")
+        if backend == "faiss" and obj._faiss is not None and index_path.exists():
+            obj._index = obj._faiss.read_index(str(index_path))
+            obj._index.hnsw.efSearch = obj.ef_search
+        elif npy_path.exists():
+            obj._index = None
+            mat = np.load(str(npy_path), allow_pickle=False)
+            obj._vectors = [mat] if mat.size > 0 else []
         obj._entries = [_IndexedEntry(**e) for e in meta["entries"]]
         obj._card_to_latest_fid = {str(k): int(v) for k, v in meta["card_to_latest_fid"].items()}
         return obj

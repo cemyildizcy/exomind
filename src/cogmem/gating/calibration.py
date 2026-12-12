@@ -6,8 +6,6 @@ import math
 from collections.abc import Callable
 from typing import Any, Literal
 
-import optuna
-
 
 def _snap_to_simplex_grid(
     raw_weights: tuple[float, float, float],
@@ -88,11 +86,13 @@ def calibrate_mcdm_optuna(
     if n_steps <= 0 or not math.isclose(n_steps * step, 1.0, abs_tol=1e-6):
         raise ValueError(f"1.0 must be an integer multiple of step, got step={step}")
 
+    import optuna
+
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     sampler = optuna.samplers.TPESampler(seed=seed)
     study = optuna.create_study(direction="maximize", sampler=sampler)
 
-    def _objective(trial: optuna.Trial) -> float:
+    def _objective(trial: Any) -> float:
         if arm_mode == "full":
             # Dirichlet-regularized simplex transform mapped to 0.05-step grid
             u1 = trial.suggest_float("u1", 1e-4, 1.0)

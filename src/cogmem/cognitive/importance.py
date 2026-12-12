@@ -34,8 +34,9 @@ VALID_OMEGA_VALUES: frozenset[float] = frozenset(
 _TOKEN_RE = re.compile(r"[A-Za-zÇĞİÖŞÜçğıöşü0-9_+#.'’-]+", re.UNICODE)
 _WORD_RE = re.compile(r"[A-Za-zÇĞİÖŞÜçğıöşü]+", re.UNICODE)
 _PROPER_PHRASE_RE = re.compile(
-    r"\b(?:[A-ZÇĞİÖŞÜ][a-zçğıöşü0-9_+#.-]*(?:\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü0-9_+#.-]*){0,2}|[A-Z]{2,}[0-9]*)\b"
+    r"\b(?:[A-ZÇĞİÖŞÜ][a-zçğıöşü0-9_+#.]*(?:-[A-Za-zÇĞİÖŞÜçğıöşü0-9_+#.]+)*(?:\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü0-9_+#.]*(?:-[A-Za-zÇĞİÖŞÜçğıöşü0-9_+#.]+)*){0,2}|[A-Z]{2,}[0-9]*)\b"
 )
+_ASCII_ACRONYM_RE = re.compile(r"^[A-Z][A-Z0-9_+#.-]{1,}$")
 
 _EN_STOPWORDS: frozenset[str] = frozenset(
     {
@@ -323,6 +324,21 @@ def _zemberek_lemma(token: str, morphology: Any) -> str | None:
     return None
 
 
+def _normalize_entity_token(val: str, language: Literal["en", "tr"]) -> str:
+    stripped = val.strip(" .,;:!?\"'()[]{}-")
+    if not stripped:
+        return ""
+    if language == "tr" and _ASCII_ACRONYM_RE.fullmatch(stripped):
+        return stripped.lower()
+    if language == "tr" and " " in stripped:
+        parts = [
+            p.lower() if _ASCII_ACRONYM_RE.fullmatch(p) else tr_lower(p)
+            for p in stripped.split()
+        ]
+        return " ".join(parts)
+    return _normalize_text(stripped, language)
+
+
 def extract_entities_and_roots(
     text: str,
     language: Literal["en", "tr"] = "en",
@@ -343,12 +359,12 @@ def extract_entities_and_roots(
     roots: list[str] = []
 
     def _add_entity(val: str) -> None:
-        cleaned = _normalize_text(val.strip(" .,;:!?\"'()[]{}"), language)
+        cleaned = _normalize_entity_token(val, language)
         if len(cleaned) >= 2 and cleaned not in stopwords and cleaned not in entities:
             entities.append(cleaned)
 
     def _add_root(val: str) -> None:
-        cleaned = _normalize_text(val.strip(" .,;:!?\"'()[]{}"), language)
+        cleaned = _normalize_entity_token(val, language)
         if len(cleaned) >= 2 and cleaned not in stopwords and cleaned not in roots:
             roots.append(cleaned)
 
@@ -581,7 +597,13 @@ def _derive_entity_key(
     mandatory_terms: tuple[str, ...],
     forbidden_terms: tuple[str, ...],
 ) -> str:
-    """Derive a stable canonical entity_key for last-write-wins rule revision."""
+    """Derive a stable canonical entity_key for last-write-wins rule revision.
+
+    Domain buckets (e.g., ``database``, ``format``, ``language``) only match when
+    the rule's active mandatory/forbidden terms actually target that domain (or
+    when no specific non-domain term was extracted), preventing unrelated
+    architectural decisions that merely mention a database from colliding.
+    """
     norm = _normalize_text(text, language)
     # Recognize common cross-session rule domains so updates to the same topic share entity_key.
     domain_buckets: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -592,6 +614,19 @@ def _derive_entity_key(
         ("security", ("password", "şifre", "secret", "token", "api_key", "key", "encryption", "şifreleme", "tls")),
         ("framework", ("framework", "fastapi", "flask", "django", "pytorch", "tensorflow", "react")),
     )
+    rule_terms = [t.lower() for t in (*mandatory_terms, *forbidden_terms) if t.strip()]
+
+    def _term_matches_kw(term: str, kw: str) -> bool:
+        return term == kw or term.startswith(kw) or kw.startswith(term)
+
+    if rule_terms:
+        for bucket, keywords in domain_buckets:
+            if any(_term_matches_kw(t, kw) for t in rule_terms for kw in keywords):
+                return bucket
+        # Rule targets a specific non-bucket subject (e.g. Stripe webhook idempotency):
+        # keep it scoped to that term so database/format switches never wipe it out.
+        return rule_terms[0]
+
     for bucket, keywords in domain_buckets:
         if any(kw in norm for kw in keywords):
             return bucket
@@ -600,10 +635,6 @@ def _derive_entity_key(
         return entities[0]
     if concept_roots:
         return concept_roots[0]
-    if mandatory_terms:
-        return mandatory_terms[0]
-    if forbidden_terms:
-        return forbidden_terms[0]
     return "general_rule"
 
 

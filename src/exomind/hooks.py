@@ -1,27 +1,85 @@
-"""Automatic agent lifecycle hooks (`session-start`, `session-end`) and idempotent hook installer."""
+"""Automatic agent lifecycle hooks (`session-start`, `session-end`), stdin/transcript parsing, and hook installer."""
 
 from __future__ import annotations
 
 import json
 import re
+import shutil
+import sys
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
 from cogmem.tokenization import TiktokenCounter
 from exomind.continuity import (
+    _normalize_session_id,
     _split_session_cards,
     append_daily_log,
     record_receipt,
     upsert_last_session_card,
     upsert_thread,
 )
-from exomind.onboarding import ExoMindWorkspace
+from exomind.onboarding import ExoMindWorkspace, load_active_workspace
 
-AgentTarget = Literal["claude", "codex", "cursor", "opencode", "hermes", "antigravity", "all"]
+AgentTarget = Literal["claude", "codex", "cursor", "opencode", "hermes", "antigravity", "all", "auto"]
 ALL_AGENTS: tuple[str, ...] = ("claude", "codex", "cursor", "opencode", "hermes", "antigravity")
 
 _MARKER_START = "<!-- exomind:hooks:start -->"
 _MARKER_END = "<!-- exomind:hooks:end -->"
+_FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n---\r?\n*", re.DOTALL)
+_LINKS_TAIL_RE = re.compile(r"\n+##\s+(?:Bağlantılar|Links)\b.*\Z", re.DOTALL)
+_SUPERSEDED_SECTION_RE = re.compile(
+    r"\n+##\s+(?:Superseded Rules|Geçersiz Kılınan Kurallar)\b.*\Z", re.DOTALL
+)
+
+
+def resolve_exomind_command(*, force_python_module: bool = False) -> tuple[str, str, list[str]]:
+    """Resolve a `.venv`-safe CLI command string plus structured ``(exe, args)`` for MCP/plugins.
+
+    When running inside a virtual environment or when ``exomind`` is not globally on PATH,
+    returns a direct ``<sys.executable> -m exomind`` invocation so PowerShell, cmd.exe,
+    and bash hooks work out of the box without global PATH activation.
+    """
+    py_exe = str(Path(sys.executable).resolve())
+    in_venv = sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+    global_bin = shutil.which("exomind")
+
+    if not force_python_module and not in_venv and global_bin is not None:
+        return "exomind", py_exe, ["-m", "exomind"]
+
+    if " " in py_exe:
+        cli_cmd = f'"{py_exe}" -m exomind'
+    else:
+        cli_cmd = f"{py_exe} -m exomind"
+    return cli_cmd, py_exe, ["-m", "exomind"]
+
+
+def _strip_md_for_prompt(text: str, *, strip_superseded: bool = False) -> str:
+    """Strip Obsidian YAML frontmatter, navigation link footers, and redundant top-level H1."""
+    cleaned = _FRONTMATTER_RE.sub("", text).strip()
+    if strip_superseded:
+        cleaned = _SUPERSEDED_SECTION_RE.sub("", cleaned).strip()
+    cleaned = _LINKS_TAIL_RE.sub("", cleaned).strip()
+    # Drop redundant top-level H1 heading because session-start adds `### <Section Title>`
+    lines = cleaned.splitlines()
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
+def _truncate_at_boundary(tok: TiktokenCounter, text: str, max_tokens: int) -> str:
+    """Truncate text to ``max_tokens`` without slicing mid-word at a BPE boundary."""
+    if max_tokens <= 0 or not text:
+        return ""
+    snippet = tok.truncate(text, max_tokens)
+    if len(snippet) >= len(text):
+        return snippet
+    # Snap back to the last newline or whitespace so we never leave truncated half-words like `## Bağl`
+    cut_nl = snippet.rfind("\n")
+    cut_ws = max(snippet.rfind(" "), snippet.rfind("\t"))
+    best_cut = cut_nl if cut_nl >= int(len(snippet) * 0.5) else cut_ws
+    if best_cut >= int(len(snippet) * 0.4):
+        return snippet[:best_cut].rstrip()
+    return snippet.rstrip()
 
 
 def _upsert_marked_block(path: Path, block: str) -> str:
@@ -31,7 +89,7 @@ def _upsert_marked_block(path: Path, block: str) -> str:
         content = path.read_text(encoding="utf-8")
         pattern = re.compile(rf"(?ms){re.escape(_MARKER_START)}.*?{re.escape(_MARKER_END)}")
         if pattern.search(content):
-            new_content = pattern.sub(marked, content, count=1)
+            new_content = pattern.sub(lambda _m: marked, content, count=1)
             status = "updated"
         else:
             new_content = content.rstrip() + "\n\n" + marked + "\n"
@@ -44,13 +102,123 @@ def _upsert_marked_block(path: Path, block: str) -> str:
     return status
 
 
+def _remove_marked_block(path: Path) -> str:
+    """Remove only the ExoMind marked block from a file, preserving all other user content."""
+    if not path.exists():
+        return "not_found"
+    content = path.read_text(encoding="utf-8")
+    pattern = re.compile(rf"(?ms)\n*{re.escape(_MARKER_START)}.*?{re.escape(_MARKER_END)}\n*")
+    if not pattern.search(content):
+        return "unchanged"
+    remaining = pattern.sub("\n\n", content).strip()
+    if remaining:
+        path.write_text(remaining + "\n", encoding="utf-8")
+        return "cleaned"
+    path.unlink()
+    return "removed"
+
+
+def parse_hook_stdin(raw_stdin: str | None) -> dict[str, Any]:
+    """Safely parse Claude Code / Codex / Cursor JSON hook payloads from stdin.
+
+    Returns an empty dict on empty or malformed input (never crashes).
+    """
+    if not raw_stdin or not raw_stdin.strip():
+        return {}
+    try:
+        data = json.loads(raw_stdin)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
+    """Extract a concise summary and touched file paths from a Claude Code / Codex JSONL or JSON transcript."""
+    path = Path(transcript_path)
+    if not path.exists() or not path.is_file():
+        return {"summary": "", "files": []}
+
+    raw_text = path.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw_text:
+        return {"summary": "", "files": []}
+
+    records: list[dict[str, Any]] = []
+    if raw_text.startswith("["):
+        try:
+            loaded = json.loads(raw_text)
+            if isinstance(loaded, list):
+                records = [r for r in loaded if isinstance(r, dict)]
+        except Exception:
+            records = []
+    else:
+        for line in raw_text.splitlines()[-80:]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict):
+                    records.append(obj)
+            except Exception:
+                continue
+
+    last_assistant_text = ""
+    last_user_text = ""
+    touched_files: list[str] = []
+
+    def _extract_text_and_files(content: Any) -> str:
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            parts: list[str] = []
+            for block in content:
+                if isinstance(block, str):
+                    parts.append(block.strip())
+                elif isinstance(block, dict):
+                    btype = block.get("type", "")
+                    if btype == "text" and isinstance(block.get("text"), str):
+                        parts.append(block["text"].strip())
+                    elif btype == "tool_use" and isinstance(block.get("input"), dict):
+                        inp = block["input"]
+                        for key in ("file_path", "path", "TargetFile", "filename"):
+                            val = inp.get(key)
+                            if isinstance(val, str) and val.strip() and val.strip() not in touched_files:
+                                touched_files.append(val.strip())
+            return " ".join(p for p in parts if p)
+        return ""
+
+    for rec in records:
+        msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
+        role = str(msg.get("role") or rec.get("type") or "").lower()
+        txt = _extract_text_and_files(msg.get("content") or rec.get("text") or rec.get("summary") or "")
+        if not txt:
+            continue
+        compact = re.sub(r"\s+", " ", txt).strip()
+        if role in ("assistant", "model"):
+            last_assistant_text = compact
+        elif role == "user":
+            last_user_text = compact
+
+    chosen = last_assistant_text or last_user_text
+    if len(chosen) > 240:
+        chosen = chosen[:237].rstrip() + "..."
+    return {"summary": chosen, "files": touched_files[:20]}
+
+
 def run_session_start(
     ws: ExoMindWorkspace,
     *,
     query: str = "",
     budget: int = 1000,
+    stdin_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Emit a token-budgeted context injection block (Core + Rules + latest Last-Session + Threads + MCDM recall)."""
+    """Emit a token-budgeted context injection block (Rules + Core + latest Last-Session + Threads + MCDM recall)."""
+    if budget < 0:
+        raise ValueError(f"budget must be >= 0, got {budget}")
+
+    payload = stdin_payload or {}
+    effective_query = query.strip() or str(payload.get("query") or payload.get("prompt") or "").strip()
+
     tok = TiktokenCounter("cl100k_base")
     sections: list[str] = []
     used_tokens = 0
@@ -69,18 +237,24 @@ def run_session_start(
         body_budget = max(0, cap - header_toks)
         if body_budget <= 0:
             return
-        snippet = tok.truncate(cleaned, body_budget)
+        snippet = _truncate_at_boundary(tok, cleaned, body_budget)
+        if not snippet:
+            return
         block = header + snippet
         sections.append(block)
         used_tokens += tok.count_tokens(block)
 
-    # 1. Hard-pinned Invariant Rules (B_rule <= 250)
+    # 1. Hard-pinned Invariant Rules (B_rule <= 250) — active rules only (zero superseded/frontmatter bloat)
     if ws.rules_path.exists():
-        _try_add("Invariant Rules (M_rule, omega=5.0)", ws.rules_path.read_text(encoding="utf-8"), 250)
+        rules_body = _strip_md_for_prompt(
+            ws.rules_path.read_text(encoding="utf-8"), strip_superseded=True
+        )
+        _try_add("Invariant Rules (M_rule, omega=5.0)", rules_body, 250)
 
-    # 2. Core Identity Anchor
+    # 2. Core Identity Anchor (frontmatter & Obsidian links stripped so nothing truncates mid-word)
     if ws.core_path.exists():
-        _try_add("Core Identity", ws.core_path.read_text(encoding="utf-8"), 220)
+        core_body = _strip_md_for_prompt(ws.core_path.read_text(encoding="utf-8"))
+        _try_add("Core Identity", core_body, 220)
 
     # 3. Latest Last-Session Handoff Card
     if ws.last_session_path.exists():
@@ -88,17 +262,18 @@ def run_session_start(
         if cards:
             _try_add("Latest Session Handoff", cards[0][1], 220)
 
-    # 4. Active Open Threads
+    # 4. Active Open Threads (strip frontmatter and Closed Threads section)
     if ws.threads_path.exists():
-        threads_txt = ws.threads_path.read_text(encoding="utf-8")
-        if "### " in threads_txt:
-            _try_add("Active Threads", threads_txt, 180)
+        threads_txt = _strip_md_for_prompt(ws.threads_path.read_text(encoding="utf-8"))
+        open_part = threads_txt.split("## Closed Threads", 1)[0].strip()
+        if "### " in open_part:
+            _try_add("Active Threads", open_part, 180)
 
     # 5. Top MCDM-recalled dynamic facts in remaining budget
     rem_budget = max(0, budget - used_tokens)
     recalled_items: list[dict[str, Any]] = []
     if rem_budget >= 32:
-        recall_q = query.strip() or ws.profile.project_name
+        recall_q = effective_query or ws.profile.project_name
         dec = ws.recall(recall_q, arm_id="arm5", budget_total=rem_budget, max_rule_tokens=0)
         b_map = {b.card_id: b for b in dec.ranked_breakdowns}
         mem_lines: list[str] = []
@@ -121,6 +296,7 @@ def run_session_start(
     )
     return {
         "project": ws.dialogue_id,
+        "session_id": str(payload.get("session_id", "")).strip() or None,
         "budget_total": budget,
         "tokens_used": used_tokens,
         "recalled_count": len(recalled_items),
@@ -131,7 +307,7 @@ def run_session_start(
 def run_session_end(
     ws: ExoMindWorkspace,
     *,
-    summary: str,
+    summary: str | None = None,
     tag: str = "session",
     rules: Sequence[str] = (),
     threads: Sequence[str] = (),
@@ -139,10 +315,42 @@ def run_session_end(
     decisions: Sequence[str] = (),
     files: Sequence[str] = (),
     session_id: str | None = None,
+    stdin_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Auto-record session end: daily log, Last-Session card, Threads, Rules, Facts (SQLite), and Receipt."""
-    if not summary.strip():
-        raise ValueError("session-end requires a non-empty --summary.")
+    """Auto-record session end: daily log, Last-Session card, Threads, Rules, Facts (SQLite), and Receipt.
+
+    Supports Claude Code / Codex / Cursor hook JSON payloads via ``stdin_payload`` including
+    ``session_id``, ``transcript_path``, ``last_assistant_message``, and ``stop_hook_active``.
+    """
+    payload = stdin_payload or {}
+    if payload.get("stop_hook_active") is True:
+        return {
+            "project": ws.dialogue_id,
+            "skipped": True,
+            "reason": "stop_hook_active",
+        }
+
+    transcript_info: dict[str, Any] = {"summary": "", "files": []}
+    tp = payload.get("transcript_path")
+    if isinstance(tp, str) and tp.strip():
+        transcript_info = extract_from_transcript(tp.strip())
+
+    raw_sid = session_id or (str(payload.get("session_id")).strip() if payload.get("session_id") else None)
+
+    resolved_summary = (
+        (summary.strip() if isinstance(summary, str) else "")
+        or str(payload.get("summary") or "").strip()
+        or str(payload.get("last_assistant_message") or "").strip()
+        or str(transcript_info.get("summary") or "").strip()
+    )
+    if not resolved_summary:
+        event_name = str(payload.get("hook_event_name") or "").strip()
+        if event_name:
+            resolved_summary = f"{event_name} checkpoint" + (f" ({raw_sid})" if raw_sid else "")
+        else:
+            raise ValueError("session-end requires a non-empty --summary or a hook stdin JSON payload.")
+
+    merged_files = list(dict.fromkeys([*(f.strip() for f in files if f.strip()), *transcript_info.get("files", [])]))
 
     stored_rules: list[str] = []
     for r in rules:
@@ -164,30 +372,30 @@ def run_session_end(
         if ":" in raw:
             t_title, t_body = raw.split(":", 1)
         else:
-            t_title, t_body = raw, summary.strip()
+            t_title, t_body = raw, resolved_summary
         updated_threads.append(upsert_thread(ws, t_title.strip(), t_body.strip(), status="open"))
 
     receipt = record_receipt(
         ws,
-        summary=summary.strip(),
-        files=files,
+        summary=resolved_summary,
+        files=merged_files,
         decisions=decisions,
-        session_id=session_id,
+        session_id=raw_sid,
     )
     sid = receipt["session_id"]
 
     session_card = upsert_last_session_card(
         ws,
-        summary=summary.strip(),
+        summary=resolved_summary,
         tag=tag,
         session_id=sid,
         decisions=decisions,
         open_items=[t["title"] for t in updated_threads],
-        refs=[*files, f"receipts/{Path(receipt['receipt_path']).name}"],
+        refs=[*merged_files, f"receipts/{Path(receipt['receipt_path']).name}"],
     )
     daily_path = append_daily_log(
         ws,
-        summary=summary.strip(),
+        summary=resolved_summary,
         tag=tag,
         session_id=sid,
         rules=rules,
@@ -198,6 +406,7 @@ def run_session_end(
     return {
         "project": ws.dialogue_id,
         "session_id": sid,
+        "summary": resolved_summary,
         "daily_log": str(daily_path),
         "last_session": session_card,
         "threads_updated": updated_threads,
@@ -207,7 +416,40 @@ def run_session_end(
     }
 
 
-def _install_claude_hooks(base_dir: Path, proj_flag: str) -> list[dict[str, str]]:
+def _workspace_language(base_dir: Path, project_slug: str | None) -> str:
+    try:
+        ws = load_active_workspace(base_dir, project_slug=project_slug, search_parents=False, connect_db=False)
+        if ws is not None:
+            return ws.profile.language
+    except Exception:
+        pass
+    return "en"
+
+
+def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
+    start_cmd = f"{cli_cmd} hook session-start{proj_flag}"
+    end_cmd = f'{cli_cmd} hook session-end{proj_flag} --summary "..."'
+    if lang == "tr":
+        return (
+            "## ExoMind Yerel Bellek Protokolü\n"
+            f"- Oturum başında `{start_cmd}` komutunu çalıştırıp sabit `M_rule` kurallarını, `Core.md`, `Last-Session.md` ve MCDM bellek kartlarını yükle.\n"
+            f"- Anlamlı bir iş bittiğinde `{end_cmd}` komutunu çalıştırarak günlük log, devir kartı ve kaynaklı fiş üret.\n"
+            f"- Kural eklemek veya güncellemek için `{cli_cmd} remember --rule \"...\"` veya `{cli_cmd} supersede <id> \"...\"` kullan."
+        )
+    return (
+        "## ExoMind Local Memory Protocol\n"
+        f"- At session start, run `{start_cmd}` to load pinned `M_rule` invariants, `Core.md`, `Last-Session.md`, and MCDM-recalled facts.\n"
+        f"- After completing meaningful work, run `{end_cmd}` to update `daily/`, `Last-Session.md`, `Threads.md`, and emit a receipt.\n"
+        f"- To add or update project rules, use `{cli_cmd} remember --rule \"...\"` or `{cli_cmd} supersede <id> \"...\"`."
+    )
+
+
+def _install_claude_hooks(
+    base_dir: Path,
+    proj_flag: str,
+    cli_cmd: str,
+    lang: str,
+) -> list[dict[str, str]]:
     settings_path = base_dir / ".claude" / "settings.json"
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     if settings_path.exists():
@@ -216,101 +458,245 @@ def _install_claude_hooks(base_dir: Path, proj_flag: str) -> list[dict[str, str]
         data = {}
 
     hooks = data.setdefault("hooks", {})
-    start_cmd = f"exomind hook session-start{proj_flag}"
-    stop_cmd = f'exomind hook session-end{proj_flag} --summary "Claude session checkpoint"'
+    start_cmd = f"{cli_cmd} hook session-start{proj_flag}"
+    end_cmd = f"{cli_cmd} hook session-end{proj_flag}"
 
-    def _ensure_hook_event(event_name: str, cmd: str) -> None:
+    def _upsert_hook_event(event_name: str, cmd: str) -> None:
         entries = hooks.setdefault(event_name, [])
+        # Replace any existing ExoMind hook entry cleanly instead of duplicating
         for entry in entries:
             for h in entry.get("hooks", []):
-                if h.get("command") == cmd:
+                if "exomind hook" in str(h.get("command", "")):
+                    h["command"] = cmd
                     return
         entries.append({"matcher": "", "hooks": [{"type": "command", "command": cmd}]})
 
-    _ensure_hook_event("SessionStart", start_cmd)
-    _ensure_hook_event("Stop", stop_cmd)
+    # Clean up legacy noisy Stop checkpoint hook if present
+    if "Stop" in hooks and isinstance(hooks["Stop"], list):
+        hooks["Stop"] = [
+            e
+            for e in hooks["Stop"]
+            if not any("exomind hook" in str(h.get("command", "")) for h in e.get("hooks", []))
+        ]
+        if not hooks["Stop"]:
+            del hooks["Stop"]
+
+    _upsert_hook_event("SessionStart", start_cmd)
+    _upsert_hook_event("SessionEnd", end_cmd)
     settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     claude_md = base_dir / "CLAUDE.md"
-    snippet = (
-        "## ExoMind Cognitive Memory\n"
-        f"- At session start, run `{start_cmd}` to load pinned `M_rule` invariants, `Core.md`, `Last-Session.md`, and MCDM-recalled facts.\n"
-        f"- When a meaningful milestone completes, run `exomind hook session-end{proj_flag} --summary \"...\" --rule \"...\" --fact \"...\"`."
-    )
-    md_status = _upsert_marked_block(claude_md, snippet)
+    md_status = _upsert_marked_block(claude_md, _protocol_markdown(lang, cli_cmd, proj_flag))
     return [
         {"agent": "claude", "file": str(settings_path), "status": "configured"},
         {"agent": "claude", "file": str(claude_md), "status": md_status},
     ]
 
 
-def _install_codex_hooks(base_dir: Path, proj_flag: str) -> list[dict[str, str]]:
+def _install_codex_hooks(
+    base_dir: Path,
+    proj_flag: str,
+    cli_cmd: str,
+    lang: str,
+) -> list[dict[str, str]]:
     agents_md = base_dir / "AGENTS.md"
-    snippet = (
-        "## ExoMind Cognitive Memory Protocol\n"
-        f"- Session start: run `exomind hook session-start{proj_flag}` for budgeted context (`Rules`, `Core`, `Last-Session`, `Threads`, MCDM recall).\n"
-        f"- Session end: run `exomind hook session-end{proj_flag} --summary \"...\"` to update `daily/`, `Last-Session.md`, `Threads.md`, and emit a receipt."
-    )
-    status = _upsert_marked_block(agents_md, snippet)
+    status = _upsert_marked_block(agents_md, _protocol_markdown(lang, cli_cmd, proj_flag))
     return [{"agent": "codex", "file": str(agents_md), "status": status}]
 
 
-def _install_cursor_hooks(base_dir: Path, proj_flag: str) -> list[dict[str, str]]:
+def _install_cursor_hooks(
+    base_dir: Path,
+    proj_flag: str,
+    cli_cmd: str,
+    lang: str,
+) -> list[dict[str, str]]:
     mdc_path = base_dir / ".cursor" / "rules" / "exomind.mdc"
     mdc_path.parent.mkdir(parents=True, exist_ok=True)
     content = (
         "---\n"
-        "description: ExoMind cognitive memory continuity & invariant rule enforcement\n"
+        "description: ExoMind local-first memory continuity & invariant rule enforcement\n"
         "alwaysApply: true\n"
         "---\n\n"
-        f"1. Start sessions by running `exomind hook session-start{proj_flag}` and obeying all `M_rule` constraints.\n"
-        f"2. End meaningful tasks by running `exomind hook session-end{proj_flag} --summary \"...\"`.\n"
+        + _protocol_markdown(lang, cli_cmd, proj_flag)
+        + "\n"
     )
     mdc_path.write_text(content, encoding="utf-8")
     return [{"agent": "cursor", "file": str(mdc_path), "status": "configured"}]
 
 
-def _install_opencode_hooks(base_dir: Path, proj_flag: str) -> list[dict[str, str]]:
+def _install_opencode_hooks(
+    base_dir: Path,
+    proj_flag: str,
+    cli_cmd: str,
+    lang: str,
+) -> list[dict[str, str]]:
+    del cli_cmd, lang
+    _, py_exe, py_args = resolve_exomind_command(force_python_module=True)
+    extra_args = proj_flag.split() if proj_flag.strip() else []
     js_path = base_dir / ".opencode" / "plugins" / "exomind.js"
     js_path.parent.mkdir(parents=True, exist_ok=True)
-    content = (
-        "// ExoMind OpenCode lifecycle plugin\n"
-        "export const exomindHook = {\n"
-        f'  sessionStart: "exomind hook session-start{proj_flag}",\n'
-        f'  sessionEnd: "exomind hook session-end{proj_flag} --summary \\"OpenCode session checkpoint\\"",\n'
-        "};\n"
-    )
+    py_exe_json = json.dumps(py_exe)
+    base_args_json = json.dumps(py_args)
+    extra_args_json = json.dumps(extra_args)
+    content = f"""// ExoMind OpenCode lifecycle plugin (executable ESM)
+import {{ execFileSync }} from "node:child_process";
+
+const PYTHON_BIN = {py_exe_json};
+const BASE_ARGS = {base_args_json};
+const PROJECT_ARGS = {extra_args_json};
+
+function runExoMind(subArgs, cwd, stdinPayload) {{
+  try {{
+    return execFileSync(
+      PYTHON_BIN,
+      [...BASE_ARGS, ...subArgs, ...PROJECT_ARGS],
+      {{
+        cwd,
+        input: stdinPayload ? JSON.stringify(stdinPayload) : undefined,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+      }}
+    );
+  }} catch (_err) {{
+    return "";
+  }}
+}}
+
+export const ExoMindPlugin = async ({{ directory }}) => {{
+  const workDir = directory || process.cwd();
+  return {{
+    event: async ({{ event }}) => {{
+      if (!event || !event.type) return;
+      if (event.type === "session.created") {{
+        runExoMind(["hook", "session-start"], workDir, {{
+          session_id: event.properties?.id || event.sessionID || "",
+          cwd: workDir,
+          hook_event_name: "SessionStart",
+        }});
+      }} else if (event.type === "session.idle" || event.type === "session.deleted") {{
+        runExoMind(["hook", "session-end"], workDir, {{
+          session_id: event.properties?.id || event.sessionID || "",
+          cwd: workDir,
+          hook_event_name: "SessionEnd",
+          summary: event.properties?.title || "OpenCode session checkpoint",
+        }});
+      }}
+    }},
+  }};
+}};
+
+export default ExoMindPlugin;
+"""
     js_path.write_text(content, encoding="utf-8")
     return [{"agent": "opencode", "file": str(js_path), "status": "configured"}]
 
 
-def _install_hermes_hooks(base_dir: Path, proj_flag: str) -> list[dict[str, str]]:
+def _install_hermes_hooks(
+    base_dir: Path,
+    proj_flag: str,
+    cli_cmd: str,
+    lang: str,
+) -> list[dict[str, str]]:
+    del lang
     yaml_path = base_dir / ".hermes" / "exomind-hooks.yaml"
     yaml_path.parent.mkdir(parents=True, exist_ok=True)
     content = (
         "name: exomind-memory\n"
         "hooks:\n"
-        f'  session_start: "exomind hook session-start{proj_flag}"\n'
-        f'  session_end: "exomind hook session-end{proj_flag} --summary \\"Hermes session checkpoint\\""\n'
+        f'  session_start: "{cli_cmd} hook session-start{proj_flag}"\n'
+        f'  session_end: "{cli_cmd} hook session-end{proj_flag}"\n'
     )
     yaml_path.write_text(content, encoding="utf-8")
     return [{"agent": "hermes", "file": str(yaml_path), "status": "configured"}]
 
 
-def _install_antigravity_hooks(base_dir: Path, proj_flag: str) -> list[dict[str, str]]:
+def _install_antigravity_hooks(
+    base_dir: Path,
+    proj_flag: str,
+    cli_cmd: str,
+    lang: str,
+) -> list[dict[str, str]]:
     skill_path = base_dir / ".agents" / "skills" / "exomind" / "SKILL.md"
     skill_path.parent.mkdir(parents=True, exist_ok=True)
     content = (
         "---\n"
         "name: exomind\n"
-        "description: ExoMind cognitive memory continuity, invariant rule enforcement, and budgeted MCDM recall.\n"
+        "description: ExoMind local-first memory continuity, invariant rule enforcement, and budgeted MCDM recall.\n"
         "---\n\n"
         "# ExoMind Skill\n\n"
-        f"- At session start, run `exomind hook session-start{proj_flag}`.\n"
-        f"- After meaningful work, run `exomind hook session-end{proj_flag} --summary \"...\"`.\n"
+        + _protocol_markdown(lang, cli_cmd, proj_flag)
+        + "\n"
     )
     skill_path.write_text(content, encoding="utf-8")
     return [{"agent": "antigravity", "file": str(skill_path), "status": "configured"}]
+
+
+def detect_workspace_agents(base_dir: Path | str, *, include_path_clis: bool = True) -> list[str]:
+    """Detect coding agents present in ``base_dir`` (and optionally installed on PATH)."""
+    root = Path(base_dir)
+    found: list[str] = []
+
+    checks = {
+        "claude": (root / ".claude").exists() or (root / "CLAUDE.md").exists(),
+        "codex": (root / "AGENTS.md").exists() or (root / ".codex").exists(),
+        "cursor": (root / ".cursor").exists(),
+        "opencode": (root / ".opencode").exists(),
+        "hermes": (root / ".hermes").exists(),
+        "antigravity": (root / ".agents").exists(),
+    }
+    for agent_name, present in checks.items():
+        if present:
+            found.append(agent_name)
+
+    if include_path_clis:
+        cli_map = {"claude": "claude", "codex": "codex", "cursor": "cursor", "opencode": "opencode"}
+        for agent_name, binary in cli_map.items():
+            if agent_name not in found and shutil.which(binary) is not None:
+                found.append(agent_name)
+
+    return found
+
+
+def install_mcp_config(
+    base_dir: Path | str,
+    *,
+    targets: Sequence[str] = ("claude",),
+    project_slug: str | None = None,
+) -> list[dict[str, str]]:
+    """Idempotently wire ``exomind mcp`` into `.mcp.json` and (if Cursor targeted) `.cursor/mcp.json`."""
+    root = Path(base_dir).resolve()
+    _, py_exe, py_args = resolve_exomind_command(force_python_module=True)
+    mcp_args = [*py_args, "mcp", "--dir", str(root)]
+    if project_slug:
+        mcp_args.extend(["--project", project_slug])
+    server_entry = {"command": py_exe, "args": mcp_args}
+
+    config_paths = [root / ".mcp.json"]
+    if "cursor" in targets or "all" in targets:
+        config_paths.append(root / ".cursor" / "mcp.json")
+
+    installed: list[dict[str, str]] = []
+    for cfg_path in config_paths:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        if cfg_path.exists():
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+        else:
+            data = {}
+        servers = data.setdefault("mcpServers", {})
+        existed = "exomind" in servers
+        servers["exomind"] = server_entry
+        cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        installed.append(
+            {
+                "agent": "mcp",
+                "file": str(cfg_path),
+                "status": "updated" if existed else "configured",
+            }
+        )
+    return installed
 
 
 def install_agent_hooks(
@@ -318,11 +704,24 @@ def install_agent_hooks(
     *,
     agent: AgentTarget = "all",
     project_slug: str | None = None,
+    auto: bool = False,
+    mcp: bool = False,
 ) -> dict[str, Any]:
-    """Idempotently install native automatic ExoMind hook configs for one or all supported AI agents."""
+    """Idempotently install native automatic ExoMind hook configs for one, detected (`--auto`), or all agents."""
     root = Path(base_dir)
     proj_flag = f" --project {project_slug}" if project_slug else ""
-    targets = list(ALL_AGENTS) if agent == "all" else [agent]
+    cli_cmd, _, _ = resolve_exomind_command()
+    lang = _workspace_language(root, project_slug)
+
+    if auto or agent == "auto":
+        targets = detect_workspace_agents(root)
+        effective_agent = "auto"
+    elif agent == "all":
+        targets = list(ALL_AGENTS)
+        effective_agent = "all"
+    else:
+        targets = [agent]
+        effective_agent = agent
 
     installers = {
         "claude": _install_claude_hooks,
@@ -336,18 +735,113 @@ def install_agent_hooks(
     for t in targets:
         if t not in installers:
             raise ValueError(f"Unsupported agent target: {t}")
-        installed.extend(installers[t](root, proj_flag))
+        installed.extend(installers[t](root, proj_flag, cli_cmd, lang))
 
-    return {"base_dir": str(root), "agent": agent, "installed": installed}
+    if mcp:
+        installed.extend(install_mcp_config(root, targets=targets or ("claude",), project_slug=project_slug))
+
+    return {
+        "base_dir": str(root),
+        "agent": effective_agent,
+        "targets": targets,
+        "command": cli_cmd,
+        "mcp_enabled": bool(mcp),
+        "installed": installed,
+    }
+
+
+def uninstall_agent_hooks(
+    base_dir: Path | str,
+    *,
+    agent: AgentTarget = "all",
+    remove_mcp: bool = False,
+) -> dict[str, Any]:
+    """Cleanly remove ExoMind hook blocks/files without damaging user-authored rules or settings."""
+    root = Path(base_dir)
+    targets = list(ALL_AGENTS) if agent in ("all", "auto") else [agent]
+    removed: list[dict[str, str]] = []
+
+    for t in targets:
+        if t not in ALL_AGENTS:
+            raise ValueError(f"Unsupported agent target: {t}")
+        if t == "claude":
+            settings_path = root / ".claude" / "settings.json"
+            if settings_path.exists():
+                try:
+                    data = json.loads(settings_path.read_text(encoding="utf-8"))
+                    hooks = data.get("hooks", {})
+                    if isinstance(hooks, dict):
+                        for ev in list(hooks.keys()):
+                            entries = hooks[ev]
+                            if isinstance(entries, list):
+                                hooks[ev] = [
+                                    e
+                                    for e in entries
+                                    if not any("exomind hook" in str(h.get("command", "")) for h in e.get("hooks", []))
+                                ]
+                                if not hooks[ev]:
+                                    del hooks[ev]
+                        settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        removed.append({"agent": "claude", "file": str(settings_path), "status": "cleaned"})
+                except Exception:
+                    pass
+            st = _remove_marked_block(root / "CLAUDE.md")
+            if st != "not_found":
+                removed.append({"agent": "claude", "file": str(root / "CLAUDE.md"), "status": st})
+        elif t == "codex":
+            st = _remove_marked_block(root / "AGENTS.md")
+            if st != "not_found":
+                removed.append({"agent": "codex", "file": str(root / "AGENTS.md"), "status": st})
+        elif t == "cursor":
+            p = root / ".cursor" / "rules" / "exomind.mdc"
+            if p.exists():
+                p.unlink()
+                removed.append({"agent": "cursor", "file": str(p), "status": "removed"})
+        elif t == "opencode":
+            p = root / ".opencode" / "plugins" / "exomind.js"
+            if p.exists():
+                p.unlink()
+                removed.append({"agent": "opencode", "file": str(p), "status": "removed"})
+        elif t == "hermes":
+            p = root / ".hermes" / "exomind-hooks.yaml"
+            if p.exists():
+                p.unlink()
+                removed.append({"agent": "hermes", "file": str(p), "status": "removed"})
+        elif t == "antigravity":
+            p = root / ".agents" / "skills" / "exomind" / "SKILL.md"
+            if p.exists():
+                p.unlink()
+                removed.append({"agent": "antigravity", "file": str(p), "status": "removed"})
+
+    if remove_mcp:
+        for cfg_path in (root / ".mcp.json", root / ".cursor" / "mcp.json"):
+            if cfg_path.exists():
+                try:
+                    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    servers = data.get("mcpServers", {})
+                    if isinstance(servers, dict) and "exomind" in servers:
+                        del servers["exomind"]
+                        if servers or len(data) > 1:
+                            cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                            removed.append({"agent": "mcp", "file": str(cfg_path), "status": "cleaned"})
+                        else:
+                            cfg_path.unlink()
+                            removed.append({"agent": "mcp", "file": str(cfg_path), "status": "removed"})
+                except Exception:
+                    pass
+
+    return {"base_dir": str(root), "agent": agent, "removed": removed}
 
 
 def detect_installed_hooks(base_dir: Path | str) -> dict[str, bool]:
-    """Check which agent hook configurations are present under `base_dir`."""
+    """Check which agent hook configurations (and MCP configs) are present under `base_dir`."""
     root = Path(base_dir)
     claude_ok = (root / ".claude" / "settings.json").exists() and (
-        "exomind hook" in (root / ".claude" / "settings.json").read_text(encoding="utf-8")
+        "exomind hook" in (root / ".claude" / "settings.json").read_text(encoding="utf-8", errors="replace")
     )
-    codex_ok = (root / "AGENTS.md").exists() and (_MARKER_START in (root / "AGENTS.md").read_text(encoding="utf-8"))
+    codex_ok = (root / "AGENTS.md").exists() and (
+        _MARKER_START in (root / "AGENTS.md").read_text(encoding="utf-8", errors="replace")
+    )
     cursor_ok = (root / ".cursor" / "rules" / "exomind.mdc").exists()
     opencode_ok = (root / ".opencode" / "plugins" / "exomind.js").exists()
     hermes_ok = (root / ".hermes" / "exomind-hooks.yaml").exists()

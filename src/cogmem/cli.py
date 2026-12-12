@@ -5,12 +5,21 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
-from typing import Sequence
+from typing import Literal, Sequence
 
 from cogmem import __version__
-from cogmem.contracts import CausalQuery, DialogueBenchmarkSample, DialogueTurn
-from cogmem.pipeline import ArmId, CogMemPipeline, create_offline_pipeline
+
+ArmId = Literal["arm1", "arm2", "arm3", "arm4", "arm5"]
+
+
+def _configure_utf8() -> None:
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 
 def _cmd_info() -> int:
@@ -39,6 +48,9 @@ def _cmd_info() -> int:
 
 
 def _cmd_demo(arm: ArmId, budget: int, lang: str) -> int:
+    from cogmem.contracts import CausalQuery, DialogueBenchmarkSample, DialogueTurn
+    from cogmem.pipeline import create_offline_pipeline
+
     if lang == "tr":
         turns = [
             DialogueTurn("t0", "demo_tr", 1, 0, "user", "Fıstık alerjim var, asla fıstık önerme.", 0.0, "tr"),
@@ -109,6 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8()
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "info":

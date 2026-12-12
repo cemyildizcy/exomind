@@ -18,11 +18,9 @@ import time
 from collections import Counter, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
-import networkx as nx
 import numpy as np
-from scipy import sparse
 
 from cogmem.contracts import DialogueTurn, MemoryCard
 
@@ -210,8 +208,10 @@ class CausalConceptGraph:
         tfidf_scale = 0.5 * (self.compute_idf(u) + self.compute_idf(v))
         return (math.log1p(count_uv) + ppmi) * tfidf_scale
 
-    def to_networkx(self) -> nx.DiGraph:
+    def to_networkx(self) -> Any:
         """Materialize G_{<t} = (V, E, W) as a NetworkX DiGraph with strictly positive weights."""
+        import networkx as nx
+
         g = nx.DiGraph()
         for node, df in self._node_df.items():
             g.add_node(node, df=df)
@@ -224,13 +224,14 @@ class CausalConceptGraph:
 
     def extract_ego_subgraph(
         self,
-        full_graph: nx.DiGraph,
+        full_graph: Any,
         seed_nodes: Sequence[str],
         *,
         radius: int = 2,
         max_nodes: int = 100,
-    ) -> nx.DiGraph:
+    ) -> Any:
         """Risk R2 B-Plan: extract r-hop ego-graph around V_q capped at max_nodes highest incident-weight nodes."""
+        import networkx as nx
         if radius < 1:
             raise ValueError(f"radius must be >= 1, got {radius!r}")
         if max_nodes < 1:
@@ -334,7 +335,6 @@ class CausalConceptGraph:
                 latency_ms=elapsed_ms,
             )
 
-        full_graph = self.to_networkx()
         should_prune = (
             pruning_mode == "always"
             or (
@@ -346,46 +346,90 @@ class CausalConceptGraph:
             )
         )
 
+        # Build adjacency dict directly (zero external deps for lean core installs;
+        # uses scipy.sparse CSR when available for large research graphs).
+        adj_out: dict[str, list[tuple[str, float]]] = {u: [] for u in self._node_df}
+        adj_in: dict[str, list[tuple[str, float]]] = {u: [] for u in self._node_df}
+        for (u, v), count in self._edge_cooc.items():
+            if count >= self.min_cooccurrence:
+                w = self.edge_weight(u, v)
+                if w > 0.0:
+                    adj_out.setdefault(u, []).append((v, w))
+                    adj_in.setdefault(v, []).append((u, w))
+
         if should_prune:
-            work_graph = self.extract_ego_subgraph(
-                full_graph,
-                seed_nodes,
-                radius=ego_radius,
-                max_nodes=max_ego_nodes,
-            )
+            visited: set[str] = set(seed_nodes)
+            queue: deque[tuple[str, int]] = deque((s, 0) for s in seed_nodes)
+            while queue:
+                curr, depth = queue.popleft()
+                if depth >= ego_radius:
+                    continue
+                for nbr, _ in adj_out.get(curr, ()):
+                    if nbr not in visited:
+                        visited.add(nbr)
+                        queue.append((nbr, depth + 1))
+                for nbr, _ in adj_in.get(curr, ()):
+                    if nbr not in visited:
+                        visited.add(nbr)
+                        queue.append((nbr, depth + 1))
+            if len(visited) > max_ego_nodes:
+                inc_w: dict[str, float] = {}
+                for node in visited:
+                    w_in = sum(w for nbr, w in adj_in.get(node, ()) if nbr in visited)
+                    w_out = sum(w for nbr, w in adj_out.get(node, ()) if nbr in visited)
+                    inc_w[node] = w_in + w_out
+                seed_set = set(seed_nodes)
+                kept_seeds = sorted(seed_nodes, key=lambda n: (-inc_w.get(n, 0.0), n))[:max_ego_nodes]
+                rem_slots = max_ego_nodes - len(kept_seeds)
+                non_seeds = sorted(
+                    (n for n in visited if n not in seed_set),
+                    key=lambda n: (-inc_w.get(n, 0.0), n),
+                )
+                active_set = set(kept_seeds) | set(non_seeds[:rem_slots])
+            else:
+                active_set = visited
             pruned_bplan = True
         else:
-            work_graph = full_graph
+            active_set = set(self._node_df.keys())
             pruned_bplan = False
 
-        node_list = sorted(work_graph.nodes())
+        node_list = sorted(active_set)
         n = len(node_list)
         node_to_idx = {node: idx for idx, node in enumerate(node_list)}
 
-        # Build sparse CSR row-normalized transition matrix P.
         rows: list[int] = []
         cols: list[int] = []
         data: list[float] = []
         dangling_mask = np.zeros(n, dtype=bool)
+        in_edges_idx: list[list[tuple[int, float]]] = [[] for _ in range(n)]
 
         for i, u in enumerate(node_list):
-            out_edges = list(work_graph.out_edges(u, data=True))
+            out_edges = [(v, w) for v, w in adj_out.get(u, ()) if v in active_set and w > 0.0]
             if not out_edges:
                 dangling_mask[i] = True
                 continue
-            row_sum = sum(float(d.get("weight", 0.0)) for _, _, d in out_edges)
+            row_sum = sum(w for _, w in out_edges)
             if row_sum <= 0.0:
                 dangling_mask[i] = True
                 continue
-            for _, v, d in out_edges:
-                w = float(d.get("weight", 0.0))
-                if w > 0.0:
-                    rows.append(i)
-                    cols.append(node_to_idx[v])
-                    data.append(w / row_sum)
+            for v, w in out_edges:
+                j = node_to_idx[v]
+                prob = w / row_sum
+                rows.append(i)
+                cols.append(j)
+                data.append(prob)
+                in_edges_idx[j].append((i, prob))
 
-        p_csr = sparse.csr_matrix((data, (rows, cols)), shape=(n, n), dtype=np.float64)
-        p_t_csr = p_csr.T.tocsr()
+        try:
+            from scipy import sparse as _scipy_sparse
+        except Exception:
+            _scipy_sparse = None
+
+        p_t_csr = (
+            _scipy_sparse.csr_matrix((data, (rows, cols)), shape=(n, n), dtype=np.float64).T.tocsr()
+            if _scipy_sparse is not None
+            else None
+        )
 
         # Personalization vector p^(0): uniform over V_q (within active subgraph).
         p0 = np.zeros(n, dtype=np.float64)
@@ -401,7 +445,14 @@ class CausalConceptGraph:
         for it in range(1, max_iter + 1):
             iterations = it
             dangling_mass = float(pi[dangling_mask].sum()) if has_dangling else 0.0
-            pi_next = alpha_ppr * (p_t_csr.dot(pi) + dangling_mass * p0) + (1.0 - alpha_ppr) * p0
+            if p_t_csr is not None:
+                prop = p_t_csr.dot(pi)
+            else:
+                prop = np.zeros(n, dtype=np.float64)
+                for j, inc in enumerate(in_edges_idx):
+                    if inc:
+                        prop[j] = sum(pi[src] * prob for src, prob in inc)
+            pi_next = alpha_ppr * (prop + dangling_mass * p0) + (1.0 - alpha_ppr) * p0
             l1_delta = float(np.abs(pi_next - pi).sum())
             pi = pi_next
             if l1_delta < tol:

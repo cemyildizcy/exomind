@@ -11,16 +11,32 @@ from typing import Any, Sequence
 
 from exomind.onboarding import ExoMindWorkspace, slugify_project
 
-_SESSION_HEADING_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+·\s+(.+?)\s+·\s+([A-Za-z0-9_-]{4,16})\s*$")
+_SESSION_HEADING_RE = re.compile(
+    r"^##\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+·\s+(.+?)\s+·\s+([A-Za-z0-9_.-]{4,48})\s*$"
+)
+_ARCHIVED_FOOTER_RE = re.compile(
+    r"\n*_Archived \d+ older session card\(s\) to `[^`]+`\._\s*$",
+    re.MULTILINE,
+)
 
 
 def _now(now_dt: datetime | None = None) -> datetime:
     return now_dt if now_dt is not None else datetime.now(timezone.utc)
 
 
+def _normalize_session_id(raw: str | None, fallback_seed: str) -> str:
+    """Sanitize explicit session IDs (preserving up to 32 chars to prevent collisions) or generate an 8-char hash."""
+    if raw and raw.strip():
+        cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw.strip()).strip("-")
+        if len(cleaned) >= 4:
+            return cleaned[:32]
+    return hashlib.sha256(fallback_seed.encode("utf-8")).hexdigest()[:8]
+
+
 def _split_session_cards(text: str) -> tuple[str, list[tuple[str, str]]]:
-    """Split Last-Session.md into (preamble, [(session_id_short, full_card_block), ...])."""
-    lines = text.splitlines()
+    """Split Last-Session.md into (preamble, [(session_id, full_card_block), ...]), stripping archival footers."""
+    cleaned_text = _ARCHIVED_FOOTER_RE.sub("", text).rstrip()
+    lines = cleaned_text.splitlines()
     preamble_lines: list[str] = []
     cards: list[tuple[str, list[str]]] = []
     current_sid: str | None = None
@@ -51,6 +67,34 @@ def _split_session_cards(text: str) -> tuple[str, list[tuple[str, str]]]:
     return preamble, [(sid, "\n".join(clines).rstrip()) for sid, clines in cards]
 
 
+def _parse_existing_card_fields(block: str) -> tuple[list[str], list[str], str, list[str]]:
+    """Extract existing Decision, Open, Next, and Refs values from a session card so upserts do not clobber them."""
+    decisions: list[str] = []
+    open_items: list[str] = []
+    next_step = ""
+    refs: list[str] = []
+    for line in block.splitlines():
+        s = line.strip()
+        if s.startswith("- **Decision:**"):
+            val = s[len("- **Decision:**") :].strip()
+            if val:
+                decisions.append(val)
+        elif s.startswith("- **Open:**"):
+            raw_open = s[len("- **Open:**") :].strip()
+            for item in raw_open.split(";"):
+                if item.strip():
+                    open_items.append(item.strip())
+        elif s.startswith("- **Next:**"):
+            next_step = s[len("- **Next:**") :].strip()
+        elif s.startswith("- **Refs:**"):
+            raw_refs = s[len("- **Refs:**") :].strip()
+            for part in raw_refs.split(","):
+                ref = part.strip().strip("`").strip()
+                if ref:
+                    refs.append(ref)
+    return decisions, open_items, next_step, refs
+
+
 def upsert_last_session_card(
     ws: ExoMindWorkspace,
     summary: str,
@@ -63,45 +107,58 @@ def upsert_last_session_card(
     refs: Sequence[str] = (),
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Insert or update in-place ONLY this session's card in Last-Session.md without clobbering other sessions."""
+    """Insert or update in-place ONLY this session's card in Last-Session.md without clobbering prior fields or other sessions."""
     dt = _now(now_dt)
     ts_str = dt.strftime("%Y-%m-%d %H:%M")
-    sid_full = session_id or hashlib.sha256(f"{ws.dialogue_id}|{ts_str}|{summary}".encode("utf-8")).hexdigest()
-    sid_short = sid_full[:8]
+    sid_norm = _normalize_session_id(session_id, f"{ws.dialogue_id}|{ts_str}|{summary}")
     clean_tag = re.sub(r"[\r\n·]+", " ", tag.strip()) or "session"
-
-    card_lines = [f"## {ts_str} · {clean_tag} · {sid_short}", "", f"- **Summary:** {summary.strip()}"]
-    for dec in decisions:
-        if dec.strip():
-            card_lines.append(f"- **Decision:** {dec.strip()}")
-    if open_items:
-        card_lines.append("- **Open:** " + "; ".join(x.strip() for x in open_items if x.strip()))
-    if next_step.strip():
-        card_lines.append(f"- **Next:** {next_step.strip()}")
-    if refs:
-        card_lines.append("- **Refs:** " + ", ".join(f"`{r}`" for r in refs if r.strip()))
-    new_block = "\n".join(card_lines)
 
     existing = ws.last_session_path.read_text(encoding="utf-8") if ws.last_session_path.exists() else "# Last Sessions\n"
     preamble, cards = _split_session_cards(existing)
 
+    # Preserve existing Decision / Open / Next / Refs when updating an existing session card
+    prior_decisions: list[str] = []
+    prior_open: list[str] = []
+    prior_next = ""
+    prior_refs: list[str] = []
+    for sid, blk in cards:
+        if sid == sid_norm:
+            prior_decisions, prior_open, prior_next, prior_refs = _parse_existing_card_fields(blk)
+            break
+
+    merged_decisions = list(dict.fromkeys([*prior_decisions, *(d.strip() for d in decisions if d.strip())]))
+    merged_open = list(dict.fromkeys([*prior_open, *(x.strip() for x in open_items if x.strip())]))
+    merged_next = next_step.strip() or prior_next
+    merged_refs = list(dict.fromkeys([*prior_refs, *(r.strip() for r in refs if r.strip())]))
+
+    card_lines = [f"## {ts_str} · {clean_tag} · {sid_norm}", "", f"- **Summary:** {summary.strip()}"]
+    for dec in merged_decisions:
+        card_lines.append(f"- **Decision:** {dec}")
+    if merged_open:
+        card_lines.append("- **Open:** " + "; ".join(merged_open))
+    if merged_next:
+        card_lines.append(f"- **Next:** {merged_next}")
+    if merged_refs:
+        card_lines.append("- **Refs:** " + ", ".join(f"`{r}`" for r in merged_refs))
+    new_block = "\n".join(card_lines)
+
     updated = False
     new_cards: list[tuple[str, str]] = []
     for sid, blk in cards:
-        if sid == sid_short:
-            new_cards.append((sid_short, new_block))
+        if sid == sid_norm:
+            new_cards.append((sid_norm, new_block))
             updated = True
         else:
             new_cards.append((sid, blk))
     if not updated:
-        new_cards.insert(0, (sid_short, new_block))
+        new_cards.insert(0, (sid_norm, new_block))
 
     parts = [preamble] if preamble else []
     parts.extend(blk for _, blk in new_cards)
     ws.last_session_path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
     return {
-        "session_id": sid_short,
-        "heading": f"## {ts_str} · {clean_tag} · {sid_short}",
+        "session_id": sid_norm,
+        "heading": f"## {ts_str} · {clean_tag} · {sid_norm}",
         "action": "updated" if updated else "inserted",
         "total_cards": len(new_cards),
     }
@@ -117,7 +174,7 @@ def upsert_thread(
     next_step: str = "",
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Update an existing thread in-place in Threads.md or insert a new thread under Open/Closed Threads."""
+    """Update an existing thread in-place in Threads.md or insert/move it under Open/Closed Threads."""
     dt = _now(now_dt)
     clean_title = title.strip()
     if not clean_title:
@@ -126,9 +183,9 @@ def upsert_thread(
     existing = (
         ws.threads_path.read_text(encoding="utf-8")
         if ws.threads_path.exists()
-        else "# Open Threads\n\n## Open Threads\n\n## Closed Threads\n"
+        else "# Threads\n\n## Open Threads\n\n## Closed Threads\n"
     )
-    existing = re.sub(r"\n*_(?:Henüz açık konu yok\.|No open threads yet\.)_\s*", "\n", existing)
+    existing = re.sub(r"\n*_(?:Henüz açık konu yok\.|No open threads yet\.)_\s*", "\n\n", existing)
 
     entry_lines = [f"### {clean_title}"]
     meta_bits = [f"status={status}", f"updated={dt.strftime('%Y-%m-%d')}"]
@@ -141,21 +198,32 @@ def upsert_thread(
         entry_lines.append(f"- **Next:** {next_step.strip()}")
     new_block = "\n".join(entry_lines)
 
-    # Replace existing ### <clean_title> section in-place if present
     pattern = re.compile(
         rf"(?ms)^###\s+{re.escape(clean_title)}\s*$.*?(?=^##\s+|^###\s+|\Z)"
     )
+    section_header = "## Closed Threads" if status.lower() == "closed" else "## Open Threads"
+
     if pattern.search(existing):
-        replaced = pattern.sub(new_block + "\n\n", existing, count=1)
-        ws.threads_path.write_text(replaced.rstrip() + "\n", encoding="utf-8")
+        if status.lower() == "closed":
+            # Move thread from Open Threads to Closed Threads cleanly
+            stripped = pattern.sub("", existing, count=1)
+            stripped = re.sub(r"\n{3,}", "\n\n", stripped).rstrip()
+            if section_header in stripped:
+                replaced = stripped.replace(section_header, f"{section_header}\n\n{new_block}", 1)
+            else:
+                replaced = stripped + f"\n\n{section_header}\n\n{new_block}"
+        else:
+            replaced = pattern.sub(new_block + "\n\n", existing, count=1)
+        replaced = re.sub(r"\n{3,}", "\n\n", replaced).rstrip() + "\n"
+        ws.threads_path.write_text(replaced, encoding="utf-8")
         return {"title": clean_title, "status": status, "action": "updated"}
 
-    section_header = "## Closed Threads" if status.lower() == "closed" else "## Open Threads"
     if section_header in existing:
-        replaced = existing.replace(section_header, f"{section_header}\n\n{new_block}", 1)
+        replaced = existing.replace(section_header, f"{section_header}\n\n{new_block}\n", 1)
     else:
         replaced = existing.rstrip() + f"\n\n{section_header}\n\n{new_block}"
-    ws.threads_path.write_text(replaced.rstrip() + "\n", encoding="utf-8")
+    replaced = re.sub(r"\n{3,}", "\n\n", replaced).rstrip() + "\n"
+    ws.threads_path.write_text(replaced, encoding="utf-8")
     return {"title": clean_title, "status": status, "action": "inserted"}
 
 
@@ -177,7 +245,7 @@ def append_daily_log(
     if not day_path.exists():
         day_path.write_text(f"# Daily Log — {dt.strftime('%Y-%m-%d')}\n\n", encoding="utf-8")
 
-    sid_suffix = f" · `{session_id[:8]}`" if session_id else ""
+    sid_suffix = f" · `{session_id}`" if session_id else ""
     lines = [f"## {dt.strftime('%H:%M')} UTC · {tag}{sid_suffix}", "", f"- {summary.strip()}"]
     for r in rules:
         if r.strip():
@@ -260,7 +328,7 @@ def record_receipt(
     receipt_id = hashlib.sha256(
         f"{ws.dialogue_id}|{ts_iso}|{summary}|{','.join(files)}".encode("utf-8")
     ).hexdigest()[:12]
-    sid = (session_id or receipt_id)[:8]
+    sid = _normalize_session_id(session_id, receipt_id)
 
     payload = {
         "receipt_id": receipt_id,

@@ -33,8 +33,8 @@ def _init_project(tmp_path: Path, *, obsidian: bool = False, lang: str = "en") -
     return tmp_path / ".exomind" / "exomind-core"
 
 
-def test_version_bumped_to_0_2_0() -> None:
-    assert __version__ == "0.2.0"
+def test_version_bumped_to_0_3_0() -> None:
+    assert __version__ == "0.3.0"
 
 
 def test_obsidian_vs_no_obsidian_init_modes(tmp_path: Path) -> None:
@@ -53,7 +53,8 @@ def test_obsidian_vs_no_obsidian_init_modes(tmp_path: Path) -> None:
     ws_obs = _init_project(dir_obs, obsidian=True, lang="tr")
     assert (ws_obs / ".obsidian" / "app.json").exists()
     graph_cfg = json.loads((ws_obs / ".obsidian" / "graph.json").read_text(encoding="utf-8"))
-    assert len(graph_cfg["colorGroups"]) == 5
+    assert len(graph_cfg["colorGroups"]) == 6
+    assert any(g["query"] == "path:cards" for g in graph_cfg["colorGroups"])
     dash = (ws_obs / "Dashboard.md").read_text(encoding="utf-8")
     assert "[[Core]]" in dash and "[[Rules]]" in dash and "[[Threads]]" in dash
     core_txt = (ws_obs / "Core.md").read_text(encoding="utf-8")
@@ -124,7 +125,8 @@ def test_hooks_session_start_end_receipt_install_and_doctor(tmp_path: Path) -> N
     assert "# Custom User Header" in agents_md.read_text(encoding="utf-8")
     settings = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
     assert len(settings["hooks"]["SessionStart"]) == 1
-    assert len(settings["hooks"]["Stop"]) == 1
+    assert len(settings["hooks"]["SessionEnd"]) == 1
+    assert "Stop" not in settings["hooks"]
 
     # 2. Run session-end hook with rule, fact, thread, decision, file
     out.clear()
@@ -158,7 +160,7 @@ def test_hooks_session_start_end_receipt_install_and_doctor(tmp_path: Path) -> N
         == 0
     )
     end_res = json.loads(out[-1])
-    assert end_res["session_id"] == "deadbeef"
+    assert end_res["session_id"] == "deadbeef1234"
     assert len(end_res["rules_stored"]) == 1
     assert len(end_res["facts_stored"]) == 1
     assert len(end_res["threads_updated"]) == 1

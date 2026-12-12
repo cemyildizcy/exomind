@@ -1,12 +1,15 @@
 """Gating, MCDM scoring, rule contradiction verification, calibration, and LLM backends."""
 
+from __future__ import annotations
+
+from typing import Any
+
 from cogmem.gating.budget import (
     DEFAULT_MAX_RULE_TOKENS,
     allocate_budgets,
     pack_dynamic_budget,
     resolve_active_rules,
 )
-from cogmem.gating.calibration import calibrate_mcdm_optuna
 from cogmem.gating.contradiction import (
     DEFAULT_NLI_CONTRADICTION_THRESHOLD,
     DEFAULT_NLI_MODEL_ID,
@@ -28,6 +31,15 @@ from cogmem.gating.mcdm import (
     normalize_semantic_scores,
     score_candidates_mcdm,
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "calibrate_mcdm_optuna":
+        from cogmem.gating.calibration import calibrate_mcdm_optuna
+
+        return calibrate_mcdm_optuna
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "DEFAULT_MAX_RULE_TOKENS",

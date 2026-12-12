@@ -165,6 +165,52 @@ class SQLiteFTSStore:
             return None
         return card_from_dict(json.loads(row["card_json"]))
 
+    def get_card_by_id_or_rule_id(self, identifier: str) -> MemoryCard | None:
+        """Look up a card by exact ``card_id`` or ``rule_id``."""
+        cleaned = identifier.strip()
+        if not cleaned:
+            return None
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT card_json FROM cards WHERE card_id = ? OR rule_id = ? LIMIT 1",
+                (cleaned, cleaned),
+            ).fetchone()
+        if row is None:
+            return None
+        return card_from_dict(json.loads(row["card_json"]))
+
+    def rebuild_fts(self, dialogue_id: str | None = None) -> int:
+        """Rebuild FTS5 rows from the authoritative ``cards`` table."""
+        with closing(self._connect()) as conn:
+            if dialogue_id is None:
+                rows = conn.execute("SELECT card_json FROM cards").fetchall()
+                conn.execute("DELETE FROM cards_fts")
+            else:
+                rows = conn.execute(
+                    "SELECT card_json FROM cards WHERE dialogue_id = ?",
+                    (dialogue_id,),
+                ).fetchall()
+                conn.execute("DELETE FROM cards_fts WHERE dialogue_id = ?", (dialogue_id,))
+            rebuilt = 0
+            for row in rows:
+                card = card_from_dict(json.loads(row["card_json"]))
+                conn.execute(
+                    """
+                    INSERT INTO cards_fts (card_id, dialogue_id, text, entities, concept_roots)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        card.card_id,
+                        card.dialogue_id,
+                        card.text,
+                        " ".join(card.entities),
+                        " ".join(card.concept_roots),
+                    ),
+                )
+                rebuilt += 1
+            conn.commit()
+        return rebuilt
+
     def get_causal_cards(
         self,
         dialogue_id: str,
