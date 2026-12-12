@@ -1,0 +1,345 @@
+"""Companion continuity layer: Last-Session cards, in-place Threads, daily logs, receipts, knowledge, and compaction."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Sequence
+
+from exomind.onboarding import ExoMindWorkspace, slugify_project
+
+_SESSION_HEADING_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+·\s+(.+?)\s+·\s+([A-Za-z0-9_-]{4,16})\s*$")
+
+
+def _now(now_dt: datetime | None = None) -> datetime:
+    return now_dt if now_dt is not None else datetime.now(timezone.utc)
+
+
+def _split_session_cards(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Split Last-Session.md into (preamble, [(session_id_short, full_card_block), ...])."""
+    lines = text.splitlines()
+    preamble_lines: list[str] = []
+    cards: list[tuple[str, list[str]]] = []
+    current_sid: str | None = None
+    current_lines: list[str] = []
+
+    for line in lines:
+        m = _SESSION_HEADING_RE.match(line.strip())
+        if m:
+            if current_sid is not None:
+                cards.append((current_sid, current_lines))
+            current_sid = m.group(3)
+            current_lines = [line]
+        elif current_sid is None:
+            preamble_lines.append(line)
+        else:
+            current_lines.append(line)
+
+    if current_sid is not None:
+        cards.append((current_sid, current_lines))
+
+    preamble = "\n".join(preamble_lines).rstrip()
+    # Strip placeholder line when first real card is added
+    preamble = re.sub(
+        r"\n*_(?:Henüz oturum devir kartı yok\.|No session handoff cards recorded yet\.)_\s*$",
+        "",
+        preamble,
+    ).rstrip()
+    return preamble, [(sid, "\n".join(clines).rstrip()) for sid, clines in cards]
+
+
+def upsert_last_session_card(
+    ws: ExoMindWorkspace,
+    summary: str,
+    *,
+    tag: str = "session",
+    session_id: str | None = None,
+    decisions: Sequence[str] = (),
+    open_items: Sequence[str] = (),
+    next_step: str = "",
+    refs: Sequence[str] = (),
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Insert or update in-place ONLY this session's card in Last-Session.md without clobbering other sessions."""
+    dt = _now(now_dt)
+    ts_str = dt.strftime("%Y-%m-%d %H:%M")
+    sid_full = session_id or hashlib.sha256(f"{ws.dialogue_id}|{ts_str}|{summary}".encode("utf-8")).hexdigest()
+    sid_short = sid_full[:8]
+    clean_tag = re.sub(r"[\r\n·]+", " ", tag.strip()) or "session"
+
+    card_lines = [f"## {ts_str} · {clean_tag} · {sid_short}", "", f"- **Summary:** {summary.strip()}"]
+    for dec in decisions:
+        if dec.strip():
+            card_lines.append(f"- **Decision:** {dec.strip()}")
+    if open_items:
+        card_lines.append("- **Open:** " + "; ".join(x.strip() for x in open_items if x.strip()))
+    if next_step.strip():
+        card_lines.append(f"- **Next:** {next_step.strip()}")
+    if refs:
+        card_lines.append("- **Refs:** " + ", ".join(f"`{r}`" for r in refs if r.strip()))
+    new_block = "\n".join(card_lines)
+
+    existing = ws.last_session_path.read_text(encoding="utf-8") if ws.last_session_path.exists() else "# Last Sessions\n"
+    preamble, cards = _split_session_cards(existing)
+
+    updated = False
+    new_cards: list[tuple[str, str]] = []
+    for sid, blk in cards:
+        if sid == sid_short:
+            new_cards.append((sid_short, new_block))
+            updated = True
+        else:
+            new_cards.append((sid, blk))
+    if not updated:
+        new_cards.insert(0, (sid_short, new_block))
+
+    parts = [preamble] if preamble else []
+    parts.extend(blk for _, blk in new_cards)
+    ws.last_session_path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+    return {
+        "session_id": sid_short,
+        "heading": f"## {ts_str} · {clean_tag} · {sid_short}",
+        "action": "updated" if updated else "inserted",
+        "total_cards": len(new_cards),
+    }
+
+
+def upsert_thread(
+    ws: ExoMindWorkspace,
+    title: str,
+    body: str,
+    *,
+    status: str = "open",
+    owner: str = "",
+    next_step: str = "",
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Update an existing thread in-place in Threads.md or insert a new thread under Open/Closed Threads."""
+    dt = _now(now_dt)
+    clean_title = title.strip()
+    if not clean_title:
+        raise ValueError("Thread title cannot be empty.")
+
+    existing = (
+        ws.threads_path.read_text(encoding="utf-8")
+        if ws.threads_path.exists()
+        else "# Open Threads\n\n## Open Threads\n\n## Closed Threads\n"
+    )
+    existing = re.sub(r"\n*_(?:Henüz açık konu yok\.|No open threads yet\.)_\s*", "\n", existing)
+
+    entry_lines = [f"### {clean_title}"]
+    meta_bits = [f"status={status}", f"updated={dt.strftime('%Y-%m-%d')}"]
+    if owner.strip():
+        meta_bits.append(f"owner={owner.strip()}")
+    entry_lines.append(f"- **Meta:** {', '.join(meta_bits)}")
+    if body.strip():
+        entry_lines.append(f"- **State:** {body.strip()}")
+    if next_step.strip():
+        entry_lines.append(f"- **Next:** {next_step.strip()}")
+    new_block = "\n".join(entry_lines)
+
+    # Replace existing ### <clean_title> section in-place if present
+    pattern = re.compile(
+        rf"(?ms)^###\s+{re.escape(clean_title)}\s*$.*?(?=^##\s+|^###\s+|\Z)"
+    )
+    if pattern.search(existing):
+        replaced = pattern.sub(new_block + "\n\n", existing, count=1)
+        ws.threads_path.write_text(replaced.rstrip() + "\n", encoding="utf-8")
+        return {"title": clean_title, "status": status, "action": "updated"}
+
+    section_header = "## Closed Threads" if status.lower() == "closed" else "## Open Threads"
+    if section_header in existing:
+        replaced = existing.replace(section_header, f"{section_header}\n\n{new_block}", 1)
+    else:
+        replaced = existing.rstrip() + f"\n\n{section_header}\n\n{new_block}"
+    ws.threads_path.write_text(replaced.rstrip() + "\n", encoding="utf-8")
+    return {"title": clean_title, "status": status, "action": "inserted"}
+
+
+def append_daily_log(
+    ws: ExoMindWorkspace,
+    summary: str,
+    *,
+    tag: str = "session",
+    session_id: str = "",
+    rules: Sequence[str] = (),
+    facts: Sequence[str] = (),
+    threads: Sequence[str] = (),
+    now_dt: datetime | None = None,
+) -> Path:
+    """Append a structured timestamped session entry to `daily/YYYY-MM-DD.md`."""
+    dt = _now(now_dt)
+    ws.daily_dir.mkdir(parents=True, exist_ok=True)
+    day_path = ws.daily_dir / f"{dt.strftime('%Y-%m-%d')}.md"
+    if not day_path.exists():
+        day_path.write_text(f"# Daily Log — {dt.strftime('%Y-%m-%d')}\n\n", encoding="utf-8")
+
+    sid_suffix = f" · `{session_id[:8]}`" if session_id else ""
+    lines = [f"## {dt.strftime('%H:%M')} UTC · {tag}{sid_suffix}", "", f"- {summary.strip()}"]
+    for r in rules:
+        if r.strip():
+            lines.append(f"- [rule] {r.strip()}")
+    for f in facts:
+        if f.strip():
+            lines.append(f"- [fact] {f.strip()}")
+    for t in threads:
+        if t.strip():
+            lines.append(f"- [thread] {t.strip()}")
+    lines.append("")
+
+    with day_path.open("a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return day_path
+
+
+def append_journal_entry(
+    ws: ExoMindWorkspace,
+    entry: str,
+    *,
+    now_dt: datetime | None = None,
+) -> Path:
+    """Append a dated milestone line to `Journal.md`."""
+    dt = _now(now_dt)
+    if not ws.journal_path.exists():
+        ws.journal_path.write_text("# Milestone Journal\n\n", encoding="utf-8")
+    with ws.journal_path.open("a", encoding="utf-8") as fh:
+        fh.write(f"- **{dt.strftime('%Y-%m-%d')}:** {entry.strip()}\n")
+    return ws.journal_path
+
+
+def record_knowledge_concept(
+    ws: ExoMindWorkspace,
+    concept_name: str,
+    summary: str,
+    *,
+    refs: Sequence[str] = (),
+    now_dt: datetime | None = None,
+) -> Path:
+    """Create or update a source-linked concept note under `knowledge/concepts/` and link it in `knowledge/index.md`."""
+    dt = _now(now_dt)
+    ws.knowledge_concepts_dir.mkdir(parents=True, exist_ok=True)
+    slug = slugify_project(concept_name)
+    concept_path = ws.knowledge_concepts_dir / f"{slug}.md"
+
+    lines = [f"# {concept_name.strip()}", "", f"_Updated: {dt.strftime('%Y-%m-%d')}_", "", summary.strip(), ""]
+    if refs:
+        lines.append("## Sources")
+        for r in refs:
+            if r.strip():
+                lines.append(f"- `{r.strip()}`")
+        lines.append("")
+    concept_path.write_text("\n".join(lines), encoding="utf-8")
+
+    idx_text = ws.knowledge_index_path.read_text(encoding="utf-8") if ws.knowledge_index_path.exists() else "# Knowledge Index\n\n"
+    link_token = f"concepts/{slug}.md"
+    one_liner = f"- [{concept_name.strip()}]({link_token}) — {summary.strip().splitlines()[0][:120]}"
+    if link_token in idx_text:
+        idx_text = re.sub(rf"(?m)^- .*?{re.escape(link_token)}.*$", one_liner, idx_text)
+    else:
+        idx_text = idx_text.rstrip() + "\n" + one_liner + "\n"
+    ws.knowledge_index_path.write_text(idx_text, encoding="utf-8")
+    return concept_path
+
+
+def record_receipt(
+    ws: ExoMindWorkspace,
+    summary: str,
+    *,
+    files: Sequence[str] = (),
+    decisions: Sequence[str] = (),
+    session_id: str | None = None,
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Write a source-linked work receipt into `receipts/` and return its metadata."""
+    dt = _now(now_dt)
+    ws.receipts_dir.mkdir(parents=True, exist_ok=True)
+    ts_iso = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    receipt_id = hashlib.sha256(
+        f"{ws.dialogue_id}|{ts_iso}|{summary}|{','.join(files)}".encode("utf-8")
+    ).hexdigest()[:12]
+    sid = (session_id or receipt_id)[:8]
+
+    payload = {
+        "receipt_id": receipt_id,
+        "session_id": sid,
+        "project": ws.dialogue_id,
+        "timestamp_utc": ts_iso,
+        "summary": summary.strip(),
+        "files": [f.strip() for f in files if f.strip()],
+        "decisions": [d.strip() for d in decisions if d.strip()],
+    }
+
+    md_path = ws.receipts_dir / f"{dt.strftime('%Y%m%d_%H%M%S')}_{receipt_id}.md"
+    md_lines = [
+        "---",
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        "---",
+        "",
+        f"# Receipt `{receipt_id}` ({ts_iso})",
+        "",
+        payload["summary"],
+        "",
+    ]
+    if payload["decisions"]:
+        md_lines.append("## Decisions")
+        md_lines.extend(f"- {d}" for d in payload["decisions"])
+        md_lines.append("")
+    if payload["files"]:
+        md_lines.append("## Source Files")
+        md_lines.extend(f"- `{f}`" for f in payload["files"])
+        md_lines.append("")
+    md_path.write_text("\n".join(md_lines), encoding="utf-8")
+    payload["receipt_path"] = str(md_path)
+    return payload
+
+
+def compact_workspace(
+    ws: ExoMindWorkspace,
+    *,
+    keep: int = 5,
+    dry_run: bool = False,
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Archive older Last-Session.md cards into `archive/` without deleting any text."""
+    if keep < 1:
+        raise ValueError(f"keep must be >= 1, got {keep}")
+    if not ws.last_session_path.exists():
+        return {"archived_count": 0, "kept_count": 0, "dry_run": dry_run, "archive_path": None}
+
+    existing = ws.last_session_path.read_text(encoding="utf-8")
+    preamble, cards = _split_session_cards(existing)
+    if len(cards) <= keep:
+        return {
+            "archived_count": 0,
+            "kept_count": len(cards),
+            "dry_run": dry_run,
+            "archive_path": None,
+        }
+
+    kept_cards = cards[:keep]
+    to_archive = cards[keep:]
+    dt = _now(now_dt)
+    archive_path = ws.archive_dir / f"Last-Session-{dt.strftime('%Y-%m')}.md"
+
+    if not dry_run:
+        ws.archive_dir.mkdir(parents=True, exist_ok=True)
+        if not archive_path.exists():
+            archive_path.write_text(f"# Archived Sessions ({dt.strftime('%Y-%m')})\n\n", encoding="utf-8")
+        with archive_path.open("a", encoding="utf-8") as fh:
+            for _, blk in to_archive:
+                fh.write(blk + "\n\n")
+
+        parts = [preamble] if preamble else []
+        parts.extend(blk for _, blk in kept_cards)
+        parts.append(f"_Archived {len(to_archive)} older session card(s) to `archive/{archive_path.name}`._")
+        ws.last_session_path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+
+    return {
+        "archived_count": len(to_archive),
+        "kept_count": len(kept_cards),
+        "dry_run": dry_run,
+        "archive_path": str(archive_path),
+    }

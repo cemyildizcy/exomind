@@ -112,6 +112,7 @@ def test_interactive_onboarding_english_and_no_subcommand(tmp_path: Path) -> Non
             "Memory Lab",
             "Publish paper; Release package",
             "Never use mock metrics",
+            "y",
         ]
     )
     out: list[str] = []

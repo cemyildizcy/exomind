@@ -1,9 +1,10 @@
 # ExoMind
 
-**CogMem-MCDM**: Cognitive-Inspired Multi-Criteria Decision Making (MCDM) Memory Architecture for Budgeted Long-Term LLM Conversations (TÜBİTAK 2209-A).
+**ExoMind**: Cognitive-Inspired Multi-Criteria Decision Making (MCDM) Memory Architecture for Budgeted Long-Term LLM Conversations (TÜBİTAK 2209-A).
 
 `ExoMind` replaces flat top-$k$ semantic retrieval with a strictly causal, token-budgeted memory gate that jointly scores candidate memory cards along three orthogonal axes—dense semantic relevance ($C_{\text{sem}}$), Ebbinghaus/ACT-R temporal retention ($C_{\text{temp}}$), and causal concept-graph Personalized PageRank ($C_{\text{graph}}$)—paired with a dedicated rule-pinning budget and a deterministic single-pass contradiction gate.
 
+- **Website & Docs:** [https://exomind.tr](https://exomind.tr) ([Documentation](https://exomind.tr/docs))
 - **Full Paper (PDF):** [paper/main.pdf](paper/main.pdf) ([LaTeX source](paper/main.tex) | [Turkish manuscript](paper/manuscript_tr.md))
 - **Benchmark & Hardware Audit:** [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md)
 - **Repository:** `https://github.com/cemyildizcy/exomind`
@@ -63,7 +64,7 @@ exomind demo
 exomind info
 ```
 
-*(The `cogmem` CLI alias is also installed.)*
+*(Backward-compatible `cogmem` CLI alias is also retained.)*
 
 ---
 
@@ -144,7 +145,7 @@ Arm 5 reduces external rule contradictions consistently across both frozen 7B–
 
 ```text
 src/exomind/         ExoMind CLI & interactive TR/EN onboarding wizard
-src/cogmem/          Core CogMem-MCDM package (storage, cognitive, gating, embeddings, datasets, eval, stats)
+src/cogmem/          Core cognitive memory engine (backward-compatible `cogmem` import alias)
 scripts/             Calibration, ablation, budget sensitivity, GPU LLM generation, stats, figures, repro
 tests/               Unit, leakage, contradiction, onboarding, and statistical test suites
 results/             Frozen validation params, B-plan benchmarks, and generated statistical tables

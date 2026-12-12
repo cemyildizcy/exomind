@@ -63,6 +63,7 @@ class ExoMindProfile:
     project_slug: str = ""
     goals: list[str] = field(default_factory=list)
     rules: list[str] = field(default_factory=list)
+    obsidian: bool = False
     created_at_utc: str = field(
         default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     )
@@ -72,10 +73,34 @@ class ExoMindProfile:
             self.project_slug = slugify_project(self.project_name)
 
 
+def _frontmatter(title: str, doc_type: str, profile: ExoMindProfile) -> str:
+    if not profile.obsidian:
+        return ""
+    return (
+        "---\n"
+        f"title: {title}\n"
+        f"project: {profile.project_slug}\n"
+        f"type: {doc_type}\n"
+        f"created: {profile.created_at_utc}\n"
+        f"tags: [exomind, {doc_type}]\n"
+        "---\n\n"
+    )
+
+
 def _render_core_md(profile: ExoMindProfile) -> str:
+    fm = _frontmatter(f"{profile.agent_name} Core", "core", profile)
+    links = (
+        "\n## Bağlantılar\n- [[Dashboard]] · [[Rules]] · [[Goals]] · [[Last-Session]] · [[Threads]] · [[Journal]]\n"
+        if (profile.obsidian and profile.language == "tr")
+        else (
+            "\n## Links\n- [[Dashboard]] · [[Rules]] · [[Goals]] · [[Last-Session]] · [[Threads]] · [[Journal]]\n"
+            if profile.obsidian
+            else ""
+        )
+    )
     if profile.language == "tr":
         return (
-            f"# {profile.agent_name} — Çekirdek Kimlik\n\n"
+            f"{fm}# {profile.agent_name} — Çekirdek Kimlik\n\n"
             f"- **Kullanıcı:** {profile.user_name}\n"
             f"- **Bağlam:** {profile.user_context or 'Belirtilmedi'}\n"
             f"- **Ajan Adı:** {profile.agent_name}\n"
@@ -83,10 +108,12 @@ def _render_core_md(profile: ExoMindProfile) -> str:
             f"- **Ton:** {profile.agent_tone}\n"
             f"- **Proje:** {profile.project_name} (`{profile.project_slug}`)\n"
             f"- **Dil:** Türkçe (`tr`)\n"
+            f"- **Obsidian Vault Modu:** {'Açık (isteğe bağlı)' if profile.obsidian else 'Kapalı'}\n"
             f"- **Oluşturulma (UTC):** {profile.created_at_utc}\n"
+            f"{links}"
         )
     return (
-        f"# {profile.agent_name} — Core Identity\n\n"
+        f"{fm}# {profile.agent_name} — Core Identity\n\n"
         f"- **User:** {profile.user_name}\n"
         f"- **Context:** {profile.user_context or 'Not specified'}\n"
         f"- **Agent Name:** {profile.agent_name}\n"
@@ -94,20 +121,24 @@ def _render_core_md(profile: ExoMindProfile) -> str:
         f"- **Tone:** {profile.agent_tone}\n"
         f"- **Project:** {profile.project_name} (`{profile.project_slug}`)\n"
         f"- **Language:** English (`en`)\n"
+        f"- **Obsidian Vault Mode:** {'Enabled (optional)' if profile.obsidian else 'Disabled'}\n"
         f"- **Created (UTC):** {profile.created_at_utc}\n"
+        f"{links}"
     )
 
 
 def _render_goals_md(profile: ExoMindProfile) -> str:
+    fm = _frontmatter(f"{profile.project_name} Goals", "goals", profile)
     heading = "# Proje Hedefleri\n\n" if profile.language == "tr" else "# Project Goals\n\n"
     if not profile.goals:
         empty = "_Henüz hedef eklenmedi._\n" if profile.language == "tr" else "_No goals added yet._\n"
-        return heading + empty
+        return fm + heading + empty
     lines = [f"- [ ] {g.strip()}" for g in profile.goals if g.strip()]
-    return heading + "\n".join(lines) + "\n"
+    return fm + heading + "\n".join(lines) + "\n"
 
 
 def _render_rules_md(profile: ExoMindProfile) -> str:
+    fm = _frontmatter(f"{profile.project_name} Rules", "rules", profile)
     if profile.language == "tr":
         heading = "# Değişmez Kurallar (M_rule, omega = 5.0)\n\n"
         empty = "_Henüz kural eklenmedi._\n"
@@ -115,13 +146,96 @@ def _render_rules_md(profile: ExoMindProfile) -> str:
         heading = "# Invariant Rules (M_rule, omega = 5.0)\n\n"
         empty = "_No rules added yet._\n"
     if not profile.rules:
-        return heading + empty
+        return fm + heading + empty
     lines = [f"- {r.strip()}" for r in profile.rules if r.strip()]
-    return heading + "\n".join(lines) + "\n"
+    return fm + heading + "\n".join(lines) + "\n"
+
+
+def _render_last_session_md(profile: ExoMindProfile) -> str:
+    fm = _frontmatter("Last Session", "continuity", profile)
+    if profile.language == "tr":
+        return f"{fm}# Son Oturumlar (Last-Session)\n\n_Henüz oturum devir kartı yok._\n"
+    return f"{fm}# Last Sessions\n\n_No session handoff cards recorded yet._\n"
+
+
+def _render_threads_md(profile: ExoMindProfile) -> str:
+    fm = _frontmatter("Open Threads", "threads", profile)
+    if profile.language == "tr":
+        return f"{fm}# Açık Konular (Threads)\n\n## Open Threads\n\n_Henüz açık konu yok._\n\n## Closed Threads\n"
+    return f"{fm}# Open Threads\n\n## Open Threads\n\n_No open threads yet._\n\n## Closed Threads\n"
+
+
+def _render_journal_md(profile: ExoMindProfile) -> str:
+    fm = _frontmatter("Journal", "journal", profile)
+    if profile.language == "tr":
+        return f"{fm}# Dönüm Noktası Günlüğü (Journal)\n\n- **{profile.created_at_utc[:10]}:** `{profile.project_name}` ExoMind çalışma alanı başlatıldı.\n"
+    return f"{fm}# Milestone Journal\n\n- **{profile.created_at_utc[:10]}:** Initialized `{profile.project_name}` ExoMind workspace.\n"
+
+
+def _render_knowledge_index_md(profile: ExoMindProfile) -> str:
+    fm = _frontmatter("Knowledge Index", "knowledge", profile)
+    if profile.language == "tr":
+        return f"{fm}# Bilgi Dizini (Knowledge Index)\n\nSentezlenen kavram notları (`knowledge/concepts/`):\n\n"
+    return f"{fm}# Knowledge Index\n\nSynthesized concept notes (`knowledge/concepts/`):\n\n"
+
+
+def _render_dashboard_md(profile: ExoMindProfile) -> str:
+    fm = _frontmatter(f"{profile.project_name} Dashboard", "dashboard", profile)
+    if profile.language == "tr":
+        return (
+            f"{fm}# {profile.project_name} — ExoMind Panosu\n\n"
+            f"> Obsidian isteğe bağlı görsel katmandır; ExoMind çekirdeği düz Markdown + SQLite/FTS5 + MCDM ile bağımsız çalışır.\n\n"
+            f"## Çekirdek & Süreklilik\n"
+            f"- [[Core]] — Kullanıcı ve ajan kimliği\n"
+            f"- [[Rules]] — Sabitlenen değişmez kurallar (`M_rule`, `omega = 5.0`)\n"
+            f"- [[Goals]] — Aktif proje hedefleri\n"
+            f"- [[Last-Session]] — Oturum devir kartları\n"
+            f"- [[Threads]] — Açık konular ve sonraki adımlar\n"
+            f"- [[Journal]] — Dönüm noktası günlüğü\n"
+            f"- [[knowledge/index|Knowledge Index]] — Sentezlenen kalıcı bilgi tabanı\n"
+        )
+    return (
+        f"{fm}# {profile.project_name} — ExoMind Dashboard\n\n"
+        f"> Obsidian is an optional visual layer; ExoMind's core runs independently on plain Markdown + SQLite/FTS5 + MCDM.\n\n"
+        f"## Core & Continuity\n"
+        f"- [[Core]] — User and agent identity anchor\n"
+        f"- [[Rules]] — Hard-pinned invariant rules (`M_rule`, `omega = 5.0`)\n"
+        f"- [[Goals]] — Active project goals\n"
+        f"- [[Last-Session]] — Per-session handoff cards\n"
+        f"- [[Threads]] — Open threads & next steps\n"
+        f"- [[Journal]] — Milestone log\n"
+        f"- [[knowledge/index|Knowledge Index]] — Synthesized permanent knowledge\n"
+    )
+
+
+def _scaffold_obsidian_vault(ws_dir: Path, profile: ExoMindProfile) -> None:
+    """Create optional `.obsidian/app.json`, `.obsidian/graph.json`, and `Dashboard.md`."""
+    obs_dir = ws_dir / ".obsidian"
+    obs_dir.mkdir(parents=True, exist_ok=True)
+    app_cfg = {
+        "alwaysUpdateLinks": True,
+        "newLinkFormat": "shortest",
+        "useMarkdownLinks": False,
+        "showUnsupportedFiles": False,
+    }
+    graph_cfg = {
+        "collapse-filter": False,
+        "showArrow": True,
+        "colorGroups": [
+            {"query": "file:Rules", "color": {"a": 1, "rgb": 14701138}},
+            {"query": "file:Core", "color": {"a": 1, "rgb": 13542474}},
+            {"query": "file:Threads", "color": {"a": 1, "rgb": 4886754}},
+            {"query": "path:daily", "color": {"a": 1, "rgb": 10066329}},
+            {"query": "path:knowledge", "color": {"a": 1, "rgb": 3394611}},
+        ],
+    }
+    (obs_dir / "app.json").write_text(json.dumps(app_cfg, indent=2), encoding="utf-8")
+    (obs_dir / "graph.json").write_text(json.dumps(graph_cfg, indent=2), encoding="utf-8")
+    (ws_dir / "Dashboard.md").write_text(_render_dashboard_md(profile), encoding="utf-8")
 
 
 class ExoMindWorkspace:
-    """Project-scoped `.exomind/<project_slug>/` workspace with SQLite/FTS5 + Markdown cards."""
+    """Project-scoped `.exomind/<project_slug>/` workspace with full companion layer + SQLite/FTS5 + Markdown cards."""
 
     def __init__(self, workspace_dir: Path, profile: ExoMindProfile) -> None:
         self.workspace_dir = Path(workspace_dir)
@@ -130,6 +244,16 @@ class ExoMindWorkspace:
         self.core_path = self.workspace_dir / "Core.md"
         self.rules_path = self.workspace_dir / "Rules.md"
         self.goals_path = self.workspace_dir / "Goals.md"
+        self.last_session_path = self.workspace_dir / "Last-Session.md"
+        self.threads_path = self.workspace_dir / "Threads.md"
+        self.journal_path = self.workspace_dir / "Journal.md"
+        self.daily_dir = self.workspace_dir / "daily"
+        self.knowledge_dir = self.workspace_dir / "knowledge"
+        self.knowledge_index_path = self.knowledge_dir / "index.md"
+        self.knowledge_concepts_dir = self.knowledge_dir / "concepts"
+        self.receipts_dir = self.workspace_dir / "receipts"
+        self.archive_dir = self.workspace_dir / "archive"
+        self.dashboard_path = self.workspace_dir / "Dashboard.md"
         self.sqlite_path = self.workspace_dir / "memory.sqlite"
         self.cards_dir = self.workspace_dir / "cards"
 
@@ -316,7 +440,7 @@ class ExoMindWorkspace:
             pipeline.close()
 
     def status(self) -> dict[str, Any]:
-        """Return workspace summary including memory counts by tier and active rules."""
+        """Return workspace summary including memory counts by tier, continuity files, and active rules."""
         cards = self.sqlite_store.get_causal_cards(
             dialogue_id=self.dialogue_id,
             query_ts_hours=1e12,
@@ -334,6 +458,7 @@ class ExoMindWorkspace:
             "user_name": self.profile.user_name,
             "agent_name": self.profile.agent_name,
             "agent_role": self.profile.agent_role,
+            "obsidian": bool(self.profile.obsidian),
             "workspace_dir": str(self.workspace_dir),
             "total_cards": len(cards),
             "tier_counts": tier_counts,
@@ -343,12 +468,12 @@ class ExoMindWorkspace:
 
 
 def init_exomind_workspace(base_dir: Path | str, profile: ExoMindProfile) -> ExoMindWorkspace:
-    """Create `.exomind/<project_slug>/`, write Core/Rules/Goals/profile.yaml, and seed M_rule cards."""
+    """Create `.exomind/<project_slug>/`, scaffold full companion/continuity layer, optional Obsidian config, and seed M_rule cards."""
     root = Path(base_dir)
     exomind_root = root / ".exomind"
     ws_dir = exomind_root / profile.project_slug
-    ws_dir.mkdir(parents=True, exist_ok=True)
-    (ws_dir / "cards").mkdir(parents=True, exist_ok=True)
+    for sub in ("cards", "daily", "knowledge/concepts", "receipts", "archive"):
+        (ws_dir / sub).mkdir(parents=True, exist_ok=True)
 
     (ws_dir / "profile.yaml").write_text(
         yaml.safe_dump(asdict(profile), allow_unicode=True, sort_keys=False),
@@ -357,6 +482,13 @@ def init_exomind_workspace(base_dir: Path | str, profile: ExoMindProfile) -> Exo
     (ws_dir / "Core.md").write_text(_render_core_md(profile), encoding="utf-8")
     (ws_dir / "Rules.md").write_text(_render_rules_md(profile), encoding="utf-8")
     (ws_dir / "Goals.md").write_text(_render_goals_md(profile), encoding="utf-8")
+    (ws_dir / "Last-Session.md").write_text(_render_last_session_md(profile), encoding="utf-8")
+    (ws_dir / "Threads.md").write_text(_render_threads_md(profile), encoding="utf-8")
+    (ws_dir / "Journal.md").write_text(_render_journal_md(profile), encoding="utf-8")
+    (ws_dir / "knowledge" / "index.md").write_text(_render_knowledge_index_md(profile), encoding="utf-8")
+
+    if profile.obsidian:
+        _scaffold_obsidian_vault(ws_dir, profile)
 
     (exomind_root / "active.json").write_text(
         json.dumps({"active_project": profile.project_slug}, ensure_ascii=False, indent=2),
@@ -410,29 +542,47 @@ def interactive_onboarding(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> ExoMindWorkspace:
-    """Run the 5-step interactive `exomind init` onboarding wizard (TR or EN)."""
+    """Run the 6-step interactive `exomind init` onboarding wizard (TR or EN), including optional Obsidian mode."""
     output_fn("=== ExoMind — Cognitive Memory Setup ===")
-    lang_raw = input_fn("[1/5] Language / Dil (en/tr) [en]: ").strip().lower()
+    lang_raw = input_fn("[1/6] Language / Dil (en/tr) [en]: ").strip().lower()
     lang: Literal["en", "tr"] = "tr" if lang_raw.startswith("tr") else "en"
 
     if lang == "tr":
-        user_name = input_fn("[2/5] Adınız [Kullanıcı]: ").strip() or "Kullanıcı"
+        user_name = input_fn("[2/6] Adınız [Kullanıcı]: ").strip() or "Kullanıcı"
         user_context = input_fn("      Kısa bağlamınız (örn. bölüm, iş, odak): ").strip()
-        agent_name = input_fn("[3/5] Ajan adı [ExoMind]: ").strip() or "ExoMind"
+        agent_name = input_fn("[3/6] Ajan adı [ExoMind]: ").strip() or "ExoMind"
         agent_role = input_fn("      Ajan rolü [Bilişsel Düşünme Ortağı]: ").strip() or "Bilişsel Düşünme Ortağı"
         agent_tone = input_fn("      Ton [doğrudan, yüksek sinyal, öz]: ").strip() or "doğrudan, yüksek sinyal, öz"
-        project_name = input_fn("[4/5] Proje adı [Ana Proje]: ").strip() or "Ana Proje"
+        project_name = input_fn("[4/6] Proje adı [Ana Proje]: ").strip() or "Ana Proje"
         goals_raw = input_fn("      Ana hedefler (';' ile ayırın): ").strip()
-        rules_raw = input_fn("[5/5] Başlangıç değişmez kuralları (omega=5.0, ';' ile ayırın): ").strip()
+        rules_raw = input_fn("[5/6] Başlangıç değişmez kuralları (omega=5.0, ';' ile ayırın): ").strip()
+        obs_raw = (
+            input_fn(
+                "[6/6] Obsidian Vault modu açılsın mı? (Zorunlu DEĞİLDİR, tamamen isteğe bağlıdır — "
+                "yalnızca şık Graph View ve görsel not gezintisi içindir) [e/H]: "
+            )
+            .strip()
+            .lower()
+        )
+        obsidian = obs_raw in ("e", "evet", "y", "yes", "1", "true")
     else:
-        user_name = input_fn("[2/5] Your name [User]: ").strip() or "User"
+        user_name = input_fn("[2/6] Your name [User]: ").strip() or "User"
         user_context = input_fn("      Short context (e.g. role, focus area): ").strip()
-        agent_name = input_fn("[3/5] Agent name [ExoMind]: ").strip() or "ExoMind"
+        agent_name = input_fn("[3/6] Agent name [ExoMind]: ").strip() or "ExoMind"
         agent_role = input_fn("      Agent role [Cognitive Thinking Partner]: ").strip() or "Cognitive Thinking Partner"
         agent_tone = input_fn("      Tone [direct, concise, high-signal]: ").strip() or "direct, concise, high-signal"
-        project_name = input_fn("[4/5] Project name [Main Project]: ").strip() or "Main Project"
+        project_name = input_fn("[4/6] Project name [Main Project]: ").strip() or "Main Project"
         goals_raw = input_fn("      Primary goals (separate with ';'): ").strip()
-        rules_raw = input_fn("[5/5] Initial invariant rules (omega=5.0, separate with ';'): ").strip()
+        rules_raw = input_fn("[5/6] Initial invariant rules (omega=5.0, separate with ';'): ").strip()
+        obs_raw = (
+            input_fn(
+                "[6/6] Enable Obsidian Vault mode? (NOT mandatory, completely optional — "
+                "purely for sleek Graph View and visual note browsing) [y/N]: "
+            )
+            .strip()
+            .lower()
+        )
+        obsidian = obs_raw in ("y", "yes", "1", "true")
 
     profile = ExoMindProfile(
         language=lang,
@@ -444,6 +594,7 @@ def interactive_onboarding(
         project_name=project_name,
         goals=_split_items(goals_raw),
         rules=_split_items(rules_raw),
+        obsidian=obsidian,
     )
     ws = init_exomind_workspace(base_dir, profile)
     if lang == "tr":
