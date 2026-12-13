@@ -382,17 +382,17 @@ def run_session_end(
         decisions=decisions,
         session_id=raw_sid,
     )
-    sid = receipt["session_id"]
 
     session_card = upsert_last_session_card(
         ws,
         summary=resolved_summary,
         tag=tag,
-        session_id=sid,
+        session_id=raw_sid,
         decisions=decisions,
         open_items=[t["title"] for t in updated_threads],
         refs=[*merged_files, f"receipts/{Path(receipt['receipt_path']).name}"],
     )
+    sid = session_card["session_id"]
     daily_path = append_daily_log(
         ws,
         summary=resolved_summary,
@@ -657,13 +657,54 @@ def detect_workspace_agents(base_dir: Path | str, *, include_path_clis: bool = T
     return found
 
 
+def _upsert_codex_mcp_toml(toml_path: Path, command: str, args: Sequence[str]) -> str:
+    """Idempotently write `[mcp_servers.exomind]` into `.codex/config.toml` without clobbering other settings."""
+    toml_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd_lit = json.dumps(command)
+    args_lit = "[" + ", ".join(json.dumps(a) for a in args) + "]"
+    block = (
+        "# exomind:mcp:start\n"
+        "[mcp_servers.exomind]\n"
+        f"command = {cmd_lit}\n"
+        f"args = {args_lit}\n"
+        "# exomind:mcp:end\n"
+    )
+    if toml_path.exists():
+        existing = toml_path.read_text(encoding="utf-8")
+        pattern = re.compile(r"# exomind:mcp:start.*?# exomind:mcp:end\n?", re.DOTALL)
+        if pattern.search(existing):
+            updated = pattern.sub(lambda _: block, existing)
+            toml_path.write_text(updated, encoding="utf-8")
+            return "updated"
+        sep = "\n" if existing.endswith("\n") or not existing else "\n\n"
+        toml_path.write_text(existing + sep + block, encoding="utf-8")
+        return "updated"
+    toml_path.write_text(block, encoding="utf-8")
+    return "configured"
+
+
+def _remove_codex_mcp_toml(toml_path: Path) -> str:
+    if not toml_path.exists():
+        return "not_found"
+    existing = toml_path.read_text(encoding="utf-8")
+    pattern = re.compile(r"\n?# exomind:mcp:start.*?# exomind:mcp:end\n?", re.DOTALL)
+    if not pattern.search(existing):
+        return "not_found"
+    cleaned = pattern.sub("", existing).strip()
+    if cleaned:
+        toml_path.write_text(cleaned + "\n", encoding="utf-8")
+        return "cleaned"
+    toml_path.unlink()
+    return "removed"
+
+
 def install_mcp_config(
     base_dir: Path | str,
     *,
     targets: Sequence[str] = ("claude",),
     project_slug: str | None = None,
 ) -> list[dict[str, str]]:
-    """Idempotently wire ``exomind mcp`` into `.mcp.json` and (if Cursor targeted) `.cursor/mcp.json`."""
+    """Idempotently wire ``exomind mcp`` into `.mcp.json`, `.cursor/mcp.json` (Cursor), and `.codex/config.toml` (Codex)."""
     root = Path(base_dir).resolve()
     _, py_exe, py_args = resolve_exomind_command(force_python_module=True)
     mcp_args = [*py_args, "mcp", "--dir", str(root)]
@@ -696,6 +737,12 @@ def install_mcp_config(
                 "status": "updated" if existed else "configured",
             }
         )
+
+    if "codex" in targets or "all" in targets:
+        codex_toml = root / ".codex" / "config.toml"
+        st = _upsert_codex_mcp_toml(codex_toml, py_exe, mcp_args)
+        installed.append({"agent": "codex-mcp", "file": str(codex_toml), "status": st})
+
     return installed
 
 
@@ -829,6 +876,9 @@ def uninstall_agent_hooks(
                             removed.append({"agent": "mcp", "file": str(cfg_path), "status": "removed"})
                 except Exception:
                     pass
+        codex_st = _remove_codex_mcp_toml(root / ".codex" / "config.toml")
+        if codex_st != "not_found":
+            removed.append({"agent": "codex-mcp", "file": str(root / ".codex" / "config.toml"), "status": codex_st})
 
     return {"base_dir": str(root), "agent": agent, "removed": removed}
 

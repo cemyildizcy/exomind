@@ -140,6 +140,13 @@ def _add_common_dir_arg(subparser: argparse.ArgumentParser) -> None:
     )
 
 
+def _stdin_is_tty() -> bool:
+    try:
+        return bool(sys.stdin is not None and sys.stdin.isatty())
+    except Exception:
+        return False
+
+
 def _cmd_init(
     args: argparse.Namespace,
     *,
@@ -155,43 +162,54 @@ def _cmd_init(
 
     base_dir = _resolve_dir(args)
     force = bool(getattr(args, "force", False))
-    try:
-        if args.non_interactive:
-            lang = args.lang
-            profile = ExoMindProfile(
-                language=lang,
-                user_name=args.user or ("Kullanıcı" if lang == "tr" else "User"),
-                user_context=args.context or "",
-                agent_name=args.agent or "ExoMind",
-                agent_role=args.role or ("Bilişsel Düşünme Ortağı" if lang == "tr" else "Cognitive Thinking Partner"),
-                agent_tone=args.tone or ("doğrudan, yüksek sinyal" if lang == "tr" else "direct, concise, high-signal"),
-                project_name=args.project or ("Ana Proje" if lang == "tr" else "Main Project"),
-                goals=_split_items(args.goal or ""),
-                rules=_split_items(args.rules or ""),
-                obsidian=bool(args.obsidian),
-            )
-            ws = init_exomind_workspace(base_dir, profile, force=force)
-            if args.json:
-                output_fn(json.dumps(ws.status(), ensure_ascii=False, indent=2))
-            else:
-                obs_str = "obsidian=on" if profile.obsidian else "obsidian=off"
-                output_fn(
-                    f"Initialized ExoMind workspace: {ws.workspace_dir} "
-                    f"({len(profile.rules)} invariant rules, {obs_str})"
-                )
-                if lang == "tr":
-                    output_fn(
-                        "Sonraki adımlar: `exomind hooks install --auto --mcp` ile ajanını bağla, "
-                        "`exomind status` veya `exomind doctor` ile kontrol et."
-                    )
-                else:
-                    output_fn(
-                        "Next steps: run `exomind hooks install --auto --mcp` to wire your coding agent, "
-                        "or `exomind status` / `exomind doctor` to verify."
-                    )
-            return 0
 
-        ws = interactive_onboarding(base_dir, force=force, input_fn=input_fn, output_fn=output_fn)
+    def _run_non_interactive(auto_fallback: bool = False) -> int:
+        lang = args.lang
+        default_proj = base_dir.resolve().name or ("Ana Proje" if lang == "tr" else "Main Project")
+        profile = ExoMindProfile(
+            language=lang,
+            user_name=args.user or ("Kullanıcı" if lang == "tr" else "User"),
+            user_context=args.context or "",
+            agent_name=args.agent or "ExoMind",
+            agent_role=args.role or ("Bilişsel Düşünme Ortağı" if lang == "tr" else "Cognitive Thinking Partner"),
+            agent_tone=args.tone or ("doğrudan, yüksek sinyal" if lang == "tr" else "direct, concise, high-signal"),
+            project_name=args.project or default_proj,
+            goals=_split_items(args.goal or ""),
+            rules=_split_items(args.rules or ""),
+            obsidian=bool(args.obsidian),
+        )
+        ws = init_exomind_workspace(base_dir, profile, force=force)
+        if args.json:
+            output_fn(json.dumps(ws.status(), ensure_ascii=False, indent=2))
+        else:
+            if auto_fallback:
+                output_fn("[info] Non-interactive terminal detected; initialized workspace with defaults.")
+            obs_str = "obsidian=on" if profile.obsidian else "obsidian=off"
+            output_fn(
+                f"Initialized ExoMind workspace: {ws.workspace_dir} "
+                f"({len(profile.rules)} invariant rules, {obs_str})"
+            )
+            if lang == "tr":
+                output_fn(
+                    "Sonraki adımlar: `exomind hooks install --auto --mcp` ile ajanını bağla, "
+                    "`exomind status` veya `exomind doctor` ile kontrol et."
+                )
+            else:
+                output_fn(
+                    "Next steps: run `exomind hooks install --auto --mcp` to wire your coding agent, "
+                    "or `exomind status` / `exomind doctor` to verify."
+                )
+        return 0
+
+    auto_non_interactive = (not args.non_interactive) and (input_fn is input) and (not _stdin_is_tty())
+    try:
+        if args.non_interactive or auto_non_interactive:
+            return _run_non_interactive(auto_fallback=auto_non_interactive)
+
+        try:
+            ws = interactive_onboarding(base_dir, force=force, input_fn=input_fn, output_fn=output_fn)
+        except EOFError:
+            return _run_non_interactive(auto_fallback=True)
         if args.json:
             output_fn(json.dumps(ws.status(), ensure_ascii=False, indent=2))
         return 0

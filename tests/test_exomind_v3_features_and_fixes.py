@@ -514,7 +514,7 @@ def test_p1_5_p1_6_p2_1_p2_3_p2_5_p2_6_cli_ergonomics_and_edge_cases(tmp_path: P
     assert exomind_cli_main(["info"], output_fn=out.append) == 0
     info = json.loads(out[-1])
     assert info["package"] == "exomind"
-    assert info["version"] == __version__ == "0.3.0"
+    assert info["version"] == __version__ == "0.3.1"
 
     # P3-6: Closing a thread moves it cleanly under `## Closed Threads`
     upsert_thread(ws, "Webhook Retry", "In progress", status="open")
@@ -558,7 +558,7 @@ def test_b1_native_stdio_mcp_server_roundtrip(tmp_path: Path) -> None:
     # 8 responses (notification produces none)
     assert len(responses) == 8
     by_id = {r["id"]: r for r in responses}
-    assert by_id[1]["result"]["serverInfo"] == {"name": "exomind", "version": "0.3.0"}
+    assert by_id[1]["result"]["serverInfo"] == {"name": "exomind", "version": __version__}
     assert by_id[2]["result"] == {}
 
     tool_names = {t["name"] for t in by_id[3]["result"]["tools"]}
@@ -727,7 +727,7 @@ def test_v3_plain_text_cli_and_subprocess_mcp_and_lazy_exports(tmp_path: Path) -
     assert proc.returncode == 0, proc.stderr
     lines = [json.loads(l) for l in proc.stdout.splitlines() if l.strip()]
     assert len(lines) == 2
-    assert lines[0]["result"]["serverInfo"]["version"] == "0.3.0"
+    assert lines[0]["result"]["serverInfo"]["version"] == __version__
     assert json.loads(lines[1]["result"]["content"][0]["text"])["project_slug"] == "plaincli"
 
 
@@ -804,3 +804,60 @@ def test_p0_open_stdin_pipe_never_deadlocks_and_multi_agent_uninstall(tmp_path: 
     assert not (tmp_path / ".cursor" / "rules" / "exomind.mdc").exists()
     assert not (tmp_path / ".opencode" / "plugins" / "exomind.js").exists()
     assert (tmp_path / ".hermes" / "exomind-hooks.yaml").exists()
+
+
+def test_v031_readable_session_names_non_tty_init_and_codex_mcp_toml(tmp_path: Path) -> None:
+    """Verify human-readable session/receipt names (no random hex), non-TTY `init` auto-fallback, and `.codex/config.toml` MCP."""
+    # 1. Bare `exomind init` in a non-TTY subprocess (stdin=DEVNULL) MUST auto-fallback without EOFError
+    proj_dir = tmp_path / "paycore-api"
+    proj_dir.mkdir()
+    proc_init = subprocess.run(
+        [sys.executable, "-m", "exomind", "init", "--dir", str(proj_dir)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10.0,
+        check=False,
+    )
+    assert proc_init.returncode == 0, f"non-TTY init failed: {proc_init.stdout} {proc_init.stderr}"
+    assert "Non-interactive terminal detected" in proc_init.stdout
+
+    ws = load_active_workspace(proj_dir)
+    assert ws is not None
+
+    # 2. Session end without explicit session_id writes readable slug & title (zero random hex)
+    res1 = run_session_end(
+        ws,
+        summary="PayCore ödeme kuralları kaydedildi. Stripe webhook tasarlandı.",
+    )
+    assert "paycore-odeme-kurallari" in res1["session_id"]
+    assert "paycore-odeme-kurallari" in res1["receipt"]["receipt_id"]
+    assert Path(res1["receipt"]["receipt_path"]).name.endswith(".md")
+    assert "paycore-odeme-kurallari" in Path(res1["receipt"]["receipt_path"]).name
+
+    # Second session with identical summary appends -2 instead of overwriting or using random hex
+    res2 = run_session_end(
+        ws,
+        summary="PayCore ödeme kuralları kaydedildi. Stripe webhook tasarlandı.",
+    )
+    assert res2["session_id"].endswith("-2")
+    assert res2["receipt"]["receipt_id"].endswith("-2")
+
+    last_md = ws.last_session_path.read_text(encoding="utf-8")
+    assert "PayCore ödeme kuralları kaydedildi" in last_md
+    assert res1["session_id"] in last_md
+    assert res2["session_id"] in last_md
+
+    # 3. Codex `--mcp` writes project-local `.codex/config.toml` and `hooks uninstall --mcp` cleans it
+    inst = install_agent_hooks(proj_dir, agent="codex", mcp=True)
+    codex_toml = proj_dir / ".codex" / "config.toml"
+    assert codex_toml.exists()
+    toml_txt = codex_toml.read_text(encoding="utf-8")
+    assert "[mcp_servers.exomind]" in toml_txt
+    assert "mcp" in toml_txt
+    assert any(item["agent"] == "codex-mcp" for item in inst["installed"])
+
+    un = uninstall_agent_hooks(proj_dir, agent="codex", remove_mcp=True)
+    assert not codex_toml.exists()
+    assert any(item["agent"] == "codex-mcp" for item in un["removed"])

@@ -12,25 +12,84 @@ from typing import Any, Sequence
 from exomind.onboarding import ExoMindWorkspace, slugify_project
 
 _SESSION_HEADING_RE = re.compile(
-    r"^##\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+·\s+(.+?)\s+·\s+([A-Za-z0-9_.-]{4,48})\s*$"
+    r"^##\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+·\s+(.+?)\s+·\s+([A-Za-z0-9_.-]{3,64})\s*$"
 )
 _ARCHIVED_FOOTER_RE = re.compile(
     r"\n*_Archived \d+ older session card\(s\) to `[^`]+`\._\s*$",
     re.MULTILINE,
 )
+_TR_ASCII_MAP = str.maketrans({
+    "ç": "c",
+    "Ç": "c",
+    "ğ": "g",
+    "Ğ": "g",
+    "ı": "i",
+    "İ": "i",
+    "ö": "o",
+    "Ö": "o",
+    "ş": "s",
+    "Ş": "s",
+    "ü": "u",
+    "Ü": "u",
+})
 
 
 def _now(now_dt: datetime | None = None) -> datetime:
     return now_dt if now_dt is not None else datetime.now(timezone.utc)
 
 
-def _normalize_session_id(raw: str | None, fallback_seed: str) -> str:
-    """Sanitize explicit session IDs (preserving up to 32 chars to prevent collisions) or generate an 8-char hash."""
+def _readable_topic_slug(text: str, *, fallback: str = "session", max_len: int = 36) -> str:
+    """Convert a session/receipt summary into a clean, human-readable ASCII kebab-case slug."""
+    trans = text.translate(_TR_ASCII_MAP).lower()
+    words = re.findall(r"[a-z0-9]+", trans)
+    if not words:
+        return fallback
+    parts: list[str] = []
+    total = 0
+    for w in words:
+        add_len = len(w) + (1 if parts else 0)
+        if parts and total + add_len > max_len:
+            break
+        parts.append(w)
+        total += add_len
+        if len(parts) >= 5:
+            break
+    slug = "-".join(parts).strip("-")
+    return slug[:max_len].strip("-") or fallback
+
+
+def _readable_topic_label(summary: str, *, tag: str = "session", max_words: int = 5, max_len: int = 44) -> str:
+    """Return explicit custom tag or derive a crisp human-readable title from summary."""
+    clean_tag = re.sub(r"[\r\n·]+", " ", (tag or "").strip())
+    if clean_tag and clean_tag.lower() != "session":
+        return clean_tag[:max_len]
+    first_clause = re.split(r"[.\r\n!?]+", (summary or "").strip(), maxsplit=1)[0].strip()
+    words = re.findall(r"[^\s·]+", first_clause)
+    if not words:
+        return "session"
+    picked: list[str] = []
+    total = 0
+    for w in words[:max_words]:
+        w_clean = w.strip(",;:")
+        if not w_clean:
+            continue
+        add_len = len(w_clean) + (1 if picked else 0)
+        if picked and total + add_len > max_len:
+            break
+        picked.append(w_clean)
+        total += add_len
+    return " ".join(picked) or "session"
+
+
+def _normalize_session_id(raw: str | None, fallback_seed: str, *, summary: str = "") -> str:
+    """Sanitize explicit session IDs or derive a human-readable topic slug (no random hex)."""
     if raw and raw.strip():
         cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "-", raw.strip()).strip("-")
-        if len(cleaned) >= 4:
-            return cleaned[:32]
-    return hashlib.sha256(fallback_seed.encode("utf-8")).hexdigest()[:8]
+        if len(cleaned) >= 3:
+            return cleaned[:48]
+    if summary and summary.strip():
+        return _readable_topic_slug(summary, fallback="session", max_len=36)
+    return _readable_topic_slug(fallback_seed, fallback="session", max_len=36)
 
 
 def _split_session_cards(text: str) -> tuple[str, list[tuple[str, str]]]:
@@ -110,11 +169,22 @@ def upsert_last_session_card(
     """Insert or update in-place ONLY this session's card in Last-Session.md without clobbering prior fields or other sessions."""
     dt = _now(now_dt)
     ts_str = dt.strftime("%Y-%m-%d %H:%M")
-    sid_norm = _normalize_session_id(session_id, f"{ws.dialogue_id}|{ts_str}|{summary}")
-    clean_tag = re.sub(r"[\r\n·]+", " ", tag.strip()) or "session"
+    explicit_sid = bool(session_id and session_id.strip())
+    sid_norm = _normalize_session_id(session_id, f"{ws.dialogue_id}|{ts_str}|{summary}", summary=summary)
+    clean_tag = _readable_topic_label(summary, tag=tag)
 
     existing = ws.last_session_path.read_text(encoding="utf-8") if ws.last_session_path.exists() else "# Last Sessions\n"
     preamble, cards = _split_session_cards(existing)
+
+    # When no explicit session_id was supplied, avoid overwriting an earlier card that happens to share the same topic slug
+    if not explicit_sid:
+        existing_sids = {sid for sid, _ in cards}
+        if sid_norm in existing_sids:
+            base_slug = sid_norm[:32]
+            suffix = 2
+            while f"{base_slug}-{suffix}" in existing_sids:
+                suffix += 1
+            sid_norm = f"{base_slug}-{suffix}"
 
     # Preserve existing Decision / Open / Next / Refs when updating an existing session card
     prior_decisions: list[str] = []
@@ -246,7 +316,8 @@ def append_daily_log(
         day_path.write_text(f"# Daily Log — {dt.strftime('%Y-%m-%d')}\n\n", encoding="utf-8")
 
     sid_suffix = f" · `{session_id}`" if session_id else ""
-    lines = [f"## {dt.strftime('%H:%M')} UTC · {tag}{sid_suffix}", "", f"- {summary.strip()}"]
+    label = _readable_topic_label(summary, tag=tag)
+    lines = [f"## {dt.strftime('%H:%M')} UTC · {label}{sid_suffix}", "", f"- {summary.strip()}"]
     for r in rules:
         if r.strip():
             lines.append(f"- [rule] {r.strip()}")
@@ -325,10 +396,15 @@ def record_receipt(
     dt = _now(now_dt)
     ws.receipts_dir.mkdir(parents=True, exist_ok=True)
     ts_iso = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    receipt_id = hashlib.sha256(
-        f"{ws.dialogue_id}|{ts_iso}|{summary}|{','.join(files)}".encode("utf-8")
-    ).hexdigest()[:12]
-    sid = _normalize_session_id(session_id, receipt_id)
+    topic_slug = _readable_topic_slug(summary, fallback="session", max_len=36)
+    base_name = f"{dt.strftime('%Y-%m-%d_%H%M')}_{topic_slug}"
+    candidate = base_name
+    suffix = 2
+    while (ws.receipts_dir / f"{candidate}.md").exists():
+        candidate = f"{base_name}-{suffix}"
+        suffix += 1
+    receipt_id = candidate
+    sid = _normalize_session_id(session_id, receipt_id, summary=summary)
 
     payload = {
         "receipt_id": receipt_id,
@@ -340,13 +416,13 @@ def record_receipt(
         "decisions": [d.strip() for d in decisions if d.strip()],
     }
 
-    md_path = ws.receipts_dir / f"{dt.strftime('%Y%m%d_%H%M%S')}_{receipt_id}.md"
+    md_path = ws.receipts_dir / f"{receipt_id}.md"
     md_lines = [
         "---",
         json.dumps(payload, ensure_ascii=False, indent=2),
         "---",
         "",
-        f"# Receipt `{receipt_id}` ({ts_iso})",
+        f"# Receipt: {receipt_id} ({ts_iso})",
         "",
         payload["summary"],
         "",

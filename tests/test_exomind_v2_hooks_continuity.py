@@ -33,8 +33,8 @@ def _init_project(tmp_path: Path, *, obsidian: bool = False, lang: str = "en") -
     return tmp_path / ".exomind" / "exomind-core"
 
 
-def test_version_bumped_to_0_3_0() -> None:
-    assert __version__ == "0.3.0"
+def test_version_bumped_to_0_3_x() -> None:
+    assert __version__ == "0.3.1"
 
 
 def test_obsidian_vs_no_obsidian_init_modes(tmp_path: Path) -> None:
