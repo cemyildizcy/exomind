@@ -2,17 +2,31 @@
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import sqlite3
+import subprocess
+import time
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from cogmem.contracts import MemoryTier
 from cogmem.storage.sqlite_fts import SQLiteFTSStore
-from exomind.continuity import _split_session_cards
-from exomind.hooks import detect_installed_hooks
+from cogmem.tokenization import TiktokenCounter
+from exomind import __version__
+from exomind.continuity import _split_session_cards, measure_continuity_hygiene
+from exomind.hooks import (
+    _strip_md_for_prompt,
+    detect_installed_hooks,
+    inspect_configured_hook_and_mcp_commands,
+    install_agent_hooks,
+    install_mcp_config,
+)
 from exomind.onboarding import (
     ExoMindWorkspace,
     _card_raw_rule_text,
@@ -26,6 +40,20 @@ from exomind.onboarding import (
     _render_threads_md,
     _scaffold_obsidian_vault,
 )
+from exomind.updater import (
+    CURRENT_SCHEMA_VERSION,
+    _parse_utc_iso,
+    _pid_is_alive,
+    create_backup_snapshot,
+    detect_installed_mcp_targets,
+    init_version_state,
+    migration_lock_path,
+    read_version_state,
+    version_file_path,
+)
+
+RULES_OPENING_BUDGET_CAP = 250
+_CONFLICT_MARKER_RE = re.compile(r"^(<{7}|={7}|>{7})(?:\s|$)")
 
 
 def _parse_rules_md_lines(rules_path: Path) -> list[str]:
@@ -33,7 +61,7 @@ def _parse_rules_md_lines(rules_path: Path) -> list[str]:
     if not rules_path.exists():
         return []
     rules: list[str] = []
-    for line in rules_path.read_text(encoding="utf-8").splitlines():
+    for line in rules_path.read_text(encoding="utf-8", errors="replace").splitlines():
         s = line.strip()
         if s.startswith("## ") and ("superseded" in s.lower() or "geçersiz" in s.lower()):
             break
@@ -57,7 +85,259 @@ def _check_sqlite_integrity(sqlite_path: Path) -> tuple[bool, str]:
         return False, f"error: {exc}"
 
 
-def sync_workspace(ws: ExoMindWorkspace) -> dict[str, Any]:
+def _scan_locks_and_corruption(ws: ExoMindWorkspace, root_dir: Path) -> dict[str, Any]:
+    """Check migration lock, JSON/YAML config validity, UTF-8 decoding, and Git conflict markers."""
+    lpath = migration_lock_path(root_dir)
+    lock_info: dict[str, Any] = {"present": False, "pid": None, "stale": False, "started_at_utc": None}
+    if lpath.exists():
+        lock_info["present"] = True
+        try:
+            ldata = json.loads(lpath.read_text(encoding="utf-8"))
+            pid = int(ldata.get("pid", 0)) or None
+            started_str = ldata.get("started_at_utc")
+            lock_info["pid"] = pid
+            lock_info["started_at_utc"] = started_str
+            started_dt = _parse_utc_iso(started_str)
+            age_stale = started_dt is not None and (datetime.now(timezone.utc) - started_dt) > timedelta(hours=1)
+            pid_alive = _pid_is_alive(pid) if pid else False
+            lock_info["stale"] = (not pid_alive) or age_stale
+        except Exception:
+            lock_info["stale"] = True
+
+    corrupt_files: list[dict[str, Any]] = []
+    conflict_markers: list[dict[str, Any]] = []
+
+    # 1. JSON files
+    json_targets = [
+        root_dir / ".exomind" / "active.json",
+        version_file_path(root_dir),
+        root_dir / ".claude" / "settings.json",
+        root_dir / ".mcp.json",
+        root_dir / ".cursor" / "mcp.json",
+    ]
+    for jpath in json_targets:
+        if not jpath.exists():
+            continue
+        rel = str(jpath.relative_to(root_dir)) if jpath.is_relative_to(root_dir) else str(jpath)
+        try:
+            loaded = json.loads(jpath.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                corrupt_files.append({"file": rel, "line": 1, "error": "Expected JSON object"})
+        except UnicodeDecodeError as exc:
+            corrupt_files.append({"file": rel, "line": None, "error": f"Invalid UTF-8: {exc}"})
+        except json.JSONDecodeError as exc:
+            corrupt_files.append({"file": rel, "line": exc.lineno, "error": f"Invalid JSON: {exc.msg}"})
+
+    # 2. profile.yaml
+    if ws.profile_path.exists():
+        rel = (
+            str(ws.profile_path.relative_to(root_dir))
+            if ws.profile_path.is_relative_to(root_dir)
+            else str(ws.profile_path)
+        )
+        try:
+            loaded_yaml = yaml.safe_load(ws.profile_path.read_text(encoding="utf-8"))
+            if not isinstance(loaded_yaml, dict):
+                corrupt_files.append({"file": rel, "line": 1, "error": "Expected YAML mapping"})
+        except UnicodeDecodeError as exc:
+            corrupt_files.append({"file": rel, "line": None, "error": f"Invalid UTF-8: {exc}"})
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            line_no = (mark.line + 1) if mark is not None else None
+            corrupt_files.append({"file": rel, "line": line_no, "error": f"Invalid YAML: {exc}"})
+
+    # 3. Companion Markdown files: UTF-8 & Git conflict markers
+    md_targets = [
+        ws.core_path,
+        ws.rules_path,
+        ws.goals_path,
+        ws.last_session_path,
+        ws.threads_path,
+        ws.journal_path,
+    ]
+    for mpath in md_targets:
+        if not mpath.exists():
+            continue
+        rel = str(mpath.relative_to(root_dir)) if mpath.is_relative_to(root_dir) else str(mpath)
+        try:
+            text = mpath.read_bytes().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            corrupt_files.append({"file": rel, "line": None, "error": f"Invalid UTF-8: {exc}"})
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            m = _CONFLICT_MARKER_RE.match(line)
+            if m:
+                conflict_markers.append({"file": rel, "line": lineno, "marker": m.group(1)})
+                break
+
+    ok = (not lock_info["present"]) and (not corrupt_files) and (not conflict_markers)
+    return {
+        "ok": ok,
+        "migration_lock": lock_info,
+        "corrupt_files": corrupt_files,
+        "conflict_markers": conflict_markers,
+    }
+
+
+def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[str, Any]]:
+    """Live dry-run executability probes for configured MCP servers (`initialize`+`ping`) and hooks (`--version`)."""
+    entries = inspect_configured_hook_and_mcp_commands(root_dir)
+    results: list[dict[str, Any]] = []
+
+    init_plus_ping = (
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "exomind-doctor", "version": __version__},
+                },
+            }
+        )
+        + "\n"
+        + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}})
+        + "\n"
+    )
+
+    for entry in entries:
+        kind = entry["kind"]
+        target = entry["target"]
+        exe = str(entry["executable"])
+        args = list(entry.get("args", []))
+        t0 = time.perf_counter()
+
+        # Check executable existence first
+        if "/" in exe or "\\" in exe or (len(exe) >= 2 and exe[1] == ":"):
+            if not Path(exe).exists():
+                results.append(
+                    {
+                        "target": target,
+                        "executable": exe,
+                        "ok": False,
+                        "latency_ms": int((time.perf_counter() - t0) * 1000),
+                        "error": f"Executable not found: {exe}",
+                    }
+                )
+                continue
+        elif shutil.which(exe) is None:
+            results.append(
+                {
+                    "target": target,
+                    "executable": exe,
+                    "ok": False,
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                    "error": f"Executable not found on PATH: {exe}",
+                }
+            )
+            continue
+
+        try:
+            if kind == "mcp":
+                proc = subprocess.run(
+                    [exe, *args],
+                    input=init_plus_ping,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                    check=False,
+                )
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                if proc.returncode != 0:
+                    results.append(
+                        {
+                            "target": target,
+                            "executable": exe,
+                            "ok": False,
+                            "latency_ms": latency_ms,
+                            "error": f"MCP process exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[:200]}",
+                        }
+                    )
+                    continue
+                responses: dict[int, dict[str, Any]] = {}
+                for line in proc.stdout.splitlines():
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        msg = json.loads(s)
+                        if isinstance(msg, dict) and isinstance(msg.get("id"), int):
+                            responses[msg["id"]] = msg
+                    except Exception:
+                        continue
+                r1 = responses.get(1, {}).get("result", {})
+                r2 = responses.get(2, {}).get("result")
+                srv_name = r1.get("serverInfo", {}).get("name") if isinstance(r1, dict) else None
+                if srv_name == "exomind" and isinstance(r2, dict):
+                    results.append(
+                        {
+                            "target": target,
+                            "executable": exe,
+                            "ok": True,
+                            "latency_ms": latency_ms,
+                            "error": None,
+                        }
+                    )
+                else:
+                    results.append(
+                        {
+                            "target": target,
+                            "executable": exe,
+                            "ok": False,
+                            "latency_ms": latency_ms,
+                            "error": f"Invalid MCP initialize/ping handshake response (serverInfo={srv_name!r})",
+                        }
+                    )
+            else:
+                proc = subprocess.run(
+                    [exe, *args],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                    check=False,
+                )
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                if proc.returncode == 0 and "exomind" in (proc.stdout or "").lower():
+                    results.append(
+                        {
+                            "target": target,
+                            "executable": exe,
+                            "ok": True,
+                            "latency_ms": latency_ms,
+                            "error": None,
+                        }
+                    )
+                else:
+                    results.append(
+                        {
+                            "target": target,
+                            "executable": exe,
+                            "ok": False,
+                            "latency_ms": latency_ms,
+                            "error": f"Hook CLI probe failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()[:200]}",
+                        }
+                    )
+        except Exception as exc:
+            results.append(
+                {
+                    "target": target,
+                    "executable": exe,
+                    "ok": False,
+                    "latency_ms": int((time.perf_counter() - t0) * 1000),
+                    "error": str(exc),
+                }
+            )
+
+    return results
+
+
+def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> dict[str, Any]:
     """Two-way Markdown <-> SQLite repair & synchronization (`exomind sync` / `exomind doctor --fix`).
 
     1. If ``memory.sqlite`` is missing or corrupt, backs up any corrupt file and rebuilds
@@ -122,43 +402,44 @@ def sync_workspace(ws: ExoMindWorkspace) -> dict[str, Any]:
     # Two-way Rules.md <-> SQLite reconciliation
     rules_added_to_db = 0
     rules_deactivated_in_db = 0
-    if rules_was_missing:
-        ws.sync_rules_files()
-        actions.append("Restored missing Rules.md from active SQLite rules")
-    else:
-        md_rules = _parse_rules_md_lines(ws.rules_path)
-        md_set = set(md_rules)
-        all_db_rules = ws.sqlite_store.get_causal_cards(
-            ws.dialogue_id, 1e12, 10**9, tiers=[MemoryTier.RULE]
-        )
-        active_db_rules = [c for c in all_db_rules if _is_card_active(c)]
-        active_db_texts = {_card_raw_rule_text(c) for c in active_db_rules}
-
-        # 1. Manual bullets added to Rules.md -> ingest into SQLite
-        for text in md_rules:
-            if text not in active_db_texts:
-                ws.remember(text, speaker="user", force_rule=True, auto_supersede=False)
-                rules_added_to_db += 1
-
-        # 2. Bullets manually removed from Rules.md -> deactivate in SQLite cleanly
-        for card in active_db_rules:
-            raw_txt = _card_raw_rule_text(card)
-            if raw_txt not in md_set:
-                if card.rule_prop is not None:
-                    card.rule_prop.active = False
-                    card.rule_prop.superseded_by = "removed_in_rules_md"
-                else:
-                    card.metadata["archived"] = True
-                    card.metadata["archived_reason"] = "removed_in_rules_md"
-                ws.sqlite_store.upsert_card(card)
-                ws.markdown_store.save_card(card)
-                rules_deactivated_in_db += 1
-
-        if rules_added_to_db or rules_deactivated_in_db:
-            actions.append(
-                f"Synced Rules.md -> SQLite (added={rules_added_to_db}, deactivated={rules_deactivated_in_db})"
+    if not skip_rules_sync:
+        if rules_was_missing:
+            ws.sync_rules_files()
+            actions.append("Restored missing Rules.md from active SQLite rules")
+        else:
+            md_rules = _parse_rules_md_lines(ws.rules_path)
+            md_set = set(md_rules)
+            all_db_rules = ws.sqlite_store.get_causal_cards(
+                ws.dialogue_id, 1e12, 10**9, tiers=[MemoryTier.RULE]
             )
-        ws.sync_rules_files()
+            active_db_rules = [c for c in all_db_rules if _is_card_active(c)]
+            active_db_texts = {_card_raw_rule_text(c) for c in active_db_rules}
+
+            # 1. Manual bullets added to Rules.md -> ingest into SQLite
+            for text in md_rules:
+                if text not in active_db_texts:
+                    ws.remember(text, speaker="user", force_rule=True, auto_supersede=False)
+                    rules_added_to_db += 1
+
+            # 2. Bullets manually removed from Rules.md -> deactivate in SQLite cleanly
+            for card in active_db_rules:
+                raw_txt = _card_raw_rule_text(card)
+                if raw_txt not in md_set:
+                    if card.rule_prop is not None:
+                        card.rule_prop.active = False
+                        card.rule_prop.superseded_by = "removed_in_rules_md"
+                    else:
+                        card.metadata["archived"] = True
+                        card.metadata["archived_reason"] = "removed_in_rules_md"
+                    ws.sqlite_store.upsert_card(card)
+                    ws.markdown_store.save_card(card)
+                    rules_deactivated_in_db += 1
+
+            if rules_added_to_db or rules_deactivated_in_db:
+                actions.append(
+                    f"Synced Rules.md -> SQLite (added={rules_added_to_db}, deactivated={rules_deactivated_in_db})"
+                )
+            ws.sync_rules_files()
 
     fts_rebuilt = ws.sqlite_store.rebuild_fts(ws.dialogue_id)
     return {
@@ -177,11 +458,91 @@ def run_doctor(
     *,
     fix: bool = False,
 ) -> dict[str, Any]:
-    """Audit workspace files, SQLite integrity (safely before WAL), Rules parity, hooks, Obsidian, and hygiene."""
+    """Audit workspace files, SQLite integrity, Rules parity, schema version, live probes, locks/conflicts, and hygiene."""
     root_dir = Path(base_dir) if base_dir is not None else ws.project_root
     fix_report: dict[str, Any] | None = None
+
     if fix:
-        fix_report = sync_workspace(ws)
+        pre_locks = _scan_locks_and_corruption(ws, root_dir)
+        rules_rel = (
+            str(ws.rules_path.relative_to(root_dir))
+            if ws.rules_path.is_relative_to(root_dir)
+            else str(ws.rules_path)
+        )
+        rules_has_conflict = any(c["file"] == rules_rel for c in pre_locks["conflict_markers"]) or any(
+            c["file"] == rules_rel for c in pre_locks["corrupt_files"]
+        )
+
+        fix_report = sync_workspace(ws, skip_rules_sync=rules_has_conflict)
+        if rules_has_conflict:
+            fix_report["actions"].append(
+                f"Skipped Rules.md auto-sync because {rules_rel} contains conflict markers or encoding errors."
+            )
+
+        # Remove stale .migration.lock ONLY if dead PID or age > 1h
+        linfo = pre_locks["migration_lock"]
+        if linfo["present"] and linfo["stale"]:
+            lpath = migration_lock_path(root_dir)
+            if lpath.exists():
+                lpath.unlink()
+                fix_report["actions"].append("Removed stale .exomind/.migration.lock")
+
+        # Initialize missing version.json on healthy workspace
+        if not version_file_path(root_dir).exists():
+            hooks_now = detect_installed_hooks(root_dir)
+            init_version_state(
+                root_dir,
+                installed_agents=[k for k, v in hooks_now.items() if v],
+                mcp_targets=detect_installed_mcp_targets(root_dir),
+            )
+            fix_report["actions"].append("Initialized missing .exomind/version.json")
+
+        # Re-wire stale hook/MCP executables if any probe failed and no corrupt JSON configs exist
+        corrupt_paths = {c["file"] for c in pre_locks["corrupt_files"]}
+        pre_probes = _probe_executability(root_dir)
+        failed_probes = [p for p in pre_probes if not p["ok"]]
+        if failed_probes:
+            try:
+                vstate = read_version_state(root_dir)
+                from_pkg = str(vstate.get("package_version", __version__))
+                from_schema = int(vstate.get("schema_version", CURRENT_SCHEMA_VERSION))
+            except Exception:
+                from_pkg = __version__
+                from_schema = CURRENT_SCHEMA_VERSION
+
+            snap = create_backup_snapshot(
+                root_dir,
+                from_package_version=from_pkg,
+                from_schema_version=from_schema,
+                to_package_version=__version__,
+                to_schema_version=CURRENT_SCHEMA_VERSION,
+            )
+            fix_report["actions"].append(f"Created pre-fix backup snapshot {snap['backup_id']}")
+
+            installed_hooks = detect_installed_hooks(root_dir)
+            rewired_agents: list[str] = []
+            for ag, present in installed_hooks.items():
+                if not present:
+                    continue
+                if ag == "claude" and ".claude/settings.json" in corrupt_paths:
+                    continue
+                install_agent_hooks(root_dir, agent=ag, mcp=False)  # type: ignore[arg-type]
+                rewired_agents.append(ag)
+            if rewired_agents:
+                fix_report["actions"].append(f"Re-wired hooks for: {', '.join(rewired_agents)}")
+
+            mcp_targets = detect_installed_mcp_targets(root_dir)
+            if mcp_targets:
+                mcp_flags: list[str] = []
+                if ".mcp.json" in mcp_targets and ".mcp.json" not in corrupt_paths:
+                    mcp_flags.append("claude")
+                if ".cursor/mcp.json" in mcp_targets and ".cursor/mcp.json" not in corrupt_paths:
+                    mcp_flags.append("cursor")
+                if ".codex/config.toml" in mcp_targets:
+                    mcp_flags.append("codex")
+                if mcp_flags:
+                    install_mcp_config(root_dir, targets=mcp_flags)
+                    fix_report["actions"].append(f"Re-wired MCP configs: {', '.join(mcp_targets)}")
 
     errors: list[str] = []
     warnings: list[str] = []
@@ -263,17 +624,83 @@ def run_doctor(
             errors.append(f"Obsidian mode enabled but missing: {', '.join(obs_missing)}")
             recommendations.append("Run `exomind doctor --fix` to regenerate Obsidian vault files.")
 
-    # 6. Memory hygiene (Last-Session.md size & card count)
-    ls_chars = len(ws.last_session_path.read_text(encoding="utf-8")) if ws.last_session_path.exists() else 0
-    _, ls_cards = (
-        _split_session_cards(ws.last_session_path.read_text(encoding="utf-8"))
-        if ws.last_session_path.exists()
-        else ("", [])
-    )
-    compact_recommended = len(ls_cards) > 5 or ls_chars > 3000
+    # 6. Package vs Workspace Schema Version
+    try:
+        vstate = read_version_state(root_dir)
+        ws_pkg_ver = str(vstate.get("package_version", "0.3.x"))
+        ws_schema_ver = int(vstate.get("schema_version", 1))
+        mig_in_progress = bool(vstate.get("migration_in_progress", False))
+    except Exception:
+        ws_pkg_ver = "corrupt"
+        ws_schema_ver = 0
+        mig_in_progress = False
+
+    version_check: dict[str, Any] = {
+        "package_version": __version__,
+        "workspace_package_version": ws_pkg_ver,
+        "current_schema_version": CURRENT_SCHEMA_VERSION,
+        "workspace_schema_version": ws_schema_ver,
+        "up_to_date": ws_schema_ver >= CURRENT_SCHEMA_VERSION and not mig_in_progress,
+        "migration_in_progress": mig_in_progress,
+    }
+    if mig_in_progress:
+        errors.append("Interrupted workspace migration detected (migration_in_progress=true).")
+        recommendations.append("Run `exomind rollback` to recover interrupted migration.")
+    elif ws_schema_ver < CURRENT_SCHEMA_VERSION:
+        warnings.append(
+            f"Workspace schema v{ws_schema_ver} ({ws_pkg_ver}) is behind current schema v{CURRENT_SCHEMA_VERSION} ({__version__})."
+        )
+        recommendations.append("Run `exomind update` to migrate workspace schema safely.")
+
+    # 7. Real Dry-Run Hook & MCP Executability Probes
+    executability_probes = _probe_executability(root_dir)
+    for probe in executability_probes:
+        if not probe["ok"]:
+            errors.append(f"Executability probe failed for {probe['target']}: {probe['error']}")
+            recommendations.append("Run `exomind doctor --fix` or `exomind hooks install --auto --mcp` to re-wire paths.")
+
+    # 8. Lock & Corrupt File / Git Conflict Marker Scan
+    locks_and_corruption = _scan_locks_and_corruption(ws, root_dir)
+    mlock = locks_and_corruption["migration_lock"]
+    if mlock["present"]:
+        if mlock["stale"]:
+            errors.append(f"Stale .exomind/.migration.lock detected (pid={mlock['pid']}).")
+            recommendations.append("Run `exomind doctor --fix` to remove stale .migration.lock.")
+        else:
+            errors.append(f"Active .exomind/.migration.lock held by PID {mlock['pid']}.")
+            recommendations.append("Wait for the active migration to complete.")
+    for cf in locks_and_corruption["corrupt_files"]:
+        loc = f":{cf['line']}" if cf.get("line") else ""
+        errors.append(f"Corrupt file {cf['file']}{loc}: {cf['error']}")
+        recommendations.append(f"Manually repair syntax/encoding in {cf['file']} (doctor --fix will not overwrite it).")
+    for cm in locks_and_corruption["conflict_markers"]:
+        errors.append(f"Unresolved Git conflict marker ({cm['marker']}) in {cm['file']}:{cm['line']}")
+        recommendations.append(f"Resolve Git merge conflict markers in {cm['file']} manually.")
+
+    # 9. Companion Hygiene & Rules Opening-Budget Check
+    hygiene_stats = measure_continuity_hygiene(ws)
+    ls_cards_cnt = hygiene_stats["last_session_cards"]
+    ls_chars = hygiene_stats["last_session_chars"]
+    compact_recommended = hygiene_stats["compact_recommended"]
     if compact_recommended:
-        warnings.append(f"Last-Session.md has {len(ls_cards)} cards ({ls_chars} chars); compaction recommended.")
+        warnings.append(f"Last-Session.md has {ls_cards_cnt} cards ({ls_chars} chars); compaction recommended.")
         recommendations.append("Run `exomind compact --keep 5` to safely archive older session cards.")
+
+    tok = TiktokenCounter("cl100k_base")
+    rules_tokens = 0
+    if ws.rules_path.exists():
+        active_rules_body = _strip_md_for_prompt(
+            ws.rules_path.read_text(encoding="utf-8", errors="replace"),
+            strip_superseded=True,
+        )
+        rules_tokens = tok.count_tokens(active_rules_body)
+    rules_clipped = rules_tokens > RULES_OPENING_BUDGET_CAP
+    if rules_clipped:
+        warnings.append(
+            f"Rules.md is {rules_tokens} tokens (exceeds {RULES_OPENING_BUDGET_CAP}-token session-start M_rule cap); "
+            "lower rules may be truncated. Shorten rules or archive obsolete ones with `exomind forget`."
+        )
+        recommendations.append("Shorten Rules.md or archive obsolete rules with `exomind forget` to stay under 250 tokens.")
 
     if errors:
         status = "fail"
@@ -297,9 +724,17 @@ def run_doctor(
             "rules_db_count": len(db_rule_texts),
             "hooks": hooks_status,
             "obsidian": obsidian_check,
+            "version": version_check,
+            "executability": executability_probes,
+            "locks_and_corruption": locks_and_corruption,
             "hygiene": {
-                "last_session_cards": len(ls_cards),
+                "last_session_cards": ls_cards_cnt,
                 "last_session_chars": ls_chars,
+                "threads_chars": hygiene_stats["threads_chars"],
+                "open_threads_count": hygiene_stats["open_threads_count"],
+                "rules_tokens": rules_tokens,
+                "rules_budget_cap": RULES_OPENING_BUDGET_CAP,
+                "rules_clipped": rules_clipped,
                 "compact_recommended": compact_recommended,
             },
         },

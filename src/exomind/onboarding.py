@@ -883,6 +883,10 @@ def init_exomind_workspace(
         encoding="utf-8",
     )
 
+    from exomind.updater import init_version_state
+
+    init_version_state(root)
+
     ws = ExoMindWorkspace(ws_dir, profile)
 
     initial_rules = [r.strip() for r in profile.rules if r.strip()]

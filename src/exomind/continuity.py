@@ -2,14 +2,39 @@
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 from exomind.onboarding import ExoMindWorkspace, slugify_project
+
+HYGIENE_LAST_SESSION_MAX_CARDS = 5
+HYGIENE_LAST_SESSION_MAX_CHARS = 3000
+HYGIENE_THREADS_MAX_CHARS = 8000
+HYGIENE_OPEN_THREADS_MAX = 10
+
+
+@dataclass
+class ThreadItem:
+    """Structured representation of a thread entry in ``Threads.md``."""
+
+    title: str
+    section: Literal["open", "closed"]
+    status: str
+    updated: str | None
+    owner: str
+    state: str
+    next_step: str
+    resolution: str
+    age_days: int | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 _SESSION_HEADING_RE = re.compile(
     r"^##\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+·\s+(.+?)\s+·\s+([A-Za-z0-9_.-]{3,64})\s*$"
@@ -295,6 +320,262 @@ def upsert_thread(
     replaced = re.sub(r"\n{3,}", "\n\n", replaced).rstrip() + "\n"
     ws.threads_path.write_text(replaced, encoding="utf-8")
     return {"title": clean_title, "status": status, "action": "inserted"}
+
+
+def parse_threads(text: str, *, now_dt: datetime | None = None) -> list[ThreadItem]:
+    """Parse ``## Open Threads`` and ``## Closed Threads`` blocks from ``Threads.md``."""
+    dt = _now(now_dt)
+    today = dt.date()
+    items: list[ThreadItem] = []
+
+    current_section: Literal["open", "closed"] | None = None
+    current_title: str | None = None
+    current_lines: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current_title, current_lines
+        if current_title is None or current_section is None:
+            current_title = None
+            current_lines = []
+            return
+
+        status = "open" if current_section == "open" else "closed"
+        updated: str | None = None
+        owner = ""
+        state = ""
+        next_step = ""
+        resolution = ""
+
+        for raw_line in current_lines:
+            s = raw_line.strip()
+            if s.startswith("- **Meta:**"):
+                meta_str = s[len("- **Meta:**") :].strip()
+                for part in meta_str.split(","):
+                    part = part.strip()
+                    if "=" not in part:
+                        continue
+                    k, v = part.split("=", 1)
+                    k = k.strip().lower()
+                    v = v.strip()
+                    if k == "status" and v:
+                        status = v
+                    elif k == "updated" and v:
+                        updated = v
+                    elif k == "owner" and v:
+                        owner = v
+            elif s.startswith("- **State:**"):
+                state = s[len("- **State:**") :].strip()
+            elif s.startswith("- **Next:**"):
+                next_step = s[len("- **Next:**") :].strip()
+            elif s.startswith("- **Resolution:**"):
+                resolution = s[len("- **Resolution:**") :].strip()
+
+        age_days: int | None = None
+        if updated:
+            try:
+                parsed_date = date.fromisoformat(updated[:10])
+                age_days = max(0, (today - parsed_date).days)
+            except ValueError:
+                age_days = None
+
+        items.append(
+            ThreadItem(
+                title=current_title,
+                section=current_section,
+                status=status,
+                updated=updated,
+                owner=owner,
+                state=state,
+                next_step=next_step,
+                resolution=resolution,
+                age_days=age_days,
+            )
+        )
+        current_title = None
+        current_lines = []
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            _flush()
+            lower_h = stripped.lower()
+            if "open threads" in lower_h:
+                current_section = "open"
+            elif "closed threads" in lower_h:
+                current_section = "closed"
+            else:
+                current_section = None
+        elif stripped.startswith("### ") and current_section is not None:
+            _flush()
+            current_title = stripped[4:].strip()
+            current_lines = []
+        elif current_title is not None:
+            current_lines.append(line)
+
+    _flush()
+    return items
+
+
+def close_thread(
+    ws: ExoMindWorkspace,
+    title: str,
+    *,
+    note: str = "",
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Close an open thread in ``Threads.md`` (case-insensitive) and move it to ``## Closed Threads``."""
+    clean_query = title.strip()
+    if not clean_query:
+        raise ValueError("Thread title cannot be empty.")
+
+    dt = _now(now_dt)
+    today_str = dt.strftime("%Y-%m-%d")
+    clean_note = note.strip()
+
+    if not ws.threads_path.exists():
+        raise ValueError(f"Threads.md not found; no open thread matching '{clean_query}'.")
+
+    existing = ws.threads_path.read_text(encoding="utf-8")
+    all_threads = parse_threads(existing, now_dt=dt)
+    open_threads = [t for t in all_threads if t.section == "open"]
+    closed_threads = [t for t in all_threads if t.section == "closed"]
+
+    matched_open = next((t for t in open_threads if t.title.lower() == clean_query.lower()), None)
+    if matched_open is None:
+        matched_closed = next((t for t in closed_threads if t.title.lower() == clean_query.lower()), None)
+        if matched_closed is not None:
+            if clean_note and clean_note != matched_closed.resolution:
+                # Update resolution note in-place on the already closed thread
+                entry_lines = [f"### {matched_closed.title}"]
+                meta_bits = ["status=closed", f"updated={today_str}"]
+                if matched_closed.owner:
+                    meta_bits.append(f"owner={matched_closed.owner}")
+                entry_lines.append(f"- **Meta:** {', '.join(meta_bits)}")
+                if matched_closed.state:
+                    entry_lines.append(f"- **State:** {matched_closed.state}")
+                entry_lines.append(f"- **Resolution:** {clean_note}")
+                new_block = "\n".join(entry_lines)
+                pattern = re.compile(
+                    rf"(?ms)^###\s+{re.escape(matched_closed.title)}\s*$.*?(?=^##\s+|^###\s+|\Z)"
+                )
+                updated_text = pattern.sub(new_block + "\n\n", existing, count=1)
+                updated_text = re.sub(r"\n{3,}", "\n\n", updated_text).rstrip() + "\n"
+                ws.threads_path.write_text(updated_text, encoding="utf-8")
+                return {
+                    "title": matched_closed.title,
+                    "status": "closed",
+                    "action": "already_closed",
+                    "updated": today_str,
+                    "owner": matched_closed.owner,
+                    "state": matched_closed.state,
+                    "resolution": clean_note,
+                    "resolution_updated": True,
+                }
+            return {
+                "title": matched_closed.title,
+                "status": "closed",
+                "action": "already_closed",
+                "updated": matched_closed.updated or today_str,
+                "owner": matched_closed.owner,
+                "state": matched_closed.state,
+                "resolution": matched_closed.resolution,
+                "resolution_updated": False,
+            }
+
+        open_titles = [t.title for t in open_threads]
+        suggestions = difflib.get_close_matches(clean_query, open_titles, n=3, cutoff=0.3)
+        if suggestions:
+            hint = f" Closest open threads: {', '.join(repr(s) for s in suggestions)}."
+        elif open_titles:
+            hint = f" Open threads: {', '.join(repr(s) for s in open_titles[:5])}."
+        else:
+            hint = " There are currently no open threads."
+        raise ValueError(f"Open thread not found: '{clean_query}'.{hint}")
+
+    entry_lines = [f"### {matched_open.title}"]
+    meta_bits = ["status=closed", f"updated={today_str}"]
+    if matched_open.owner:
+        meta_bits.append(f"owner={matched_open.owner}")
+    entry_lines.append(f"- **Meta:** {', '.join(meta_bits)}")
+    if matched_open.state:
+        entry_lines.append(f"- **State:** {matched_open.state}")
+    if clean_note:
+        entry_lines.append(f"- **Resolution:** {clean_note}")
+    new_block = "\n".join(entry_lines)
+
+    pattern = re.compile(
+        rf"(?ms)^###\s+{re.escape(matched_open.title)}\s*$.*?(?=^##\s+|^###\s+|\Z)"
+    )
+    stripped = pattern.sub("", existing, count=1)
+    stripped = re.sub(r"\n{3,}", "\n\n", stripped).rstrip()
+    section_header = "## Closed Threads"
+    if section_header in stripped:
+        replaced = stripped.replace(section_header, f"{section_header}\n\n{new_block}", 1)
+    else:
+        replaced = stripped + f"\n\n{section_header}\n\n{new_block}"
+    replaced = re.sub(r"\n{3,}", "\n\n", replaced).rstrip() + "\n"
+    ws.threads_path.write_text(replaced, encoding="utf-8")
+
+    return {
+        "title": matched_open.title,
+        "status": "closed",
+        "action": "closed",
+        "updated": today_str,
+        "owner": matched_open.owner,
+        "state": matched_open.state,
+        "resolution": clean_note,
+        "resolution_updated": bool(clean_note),
+    }
+
+
+def measure_continuity_hygiene(ws: ExoMindWorkspace) -> dict[str, Any]:
+    """Measure Last-Session.md and Threads.md size/count against hygiene thresholds (read-only)."""
+    ls_text = ws.last_session_path.read_text(encoding="utf-8", errors="replace") if ws.last_session_path.exists() else ""
+    ls_chars = len(ls_text)
+    _, ls_cards = _split_session_cards(ls_text) if ls_text else ("", [])
+    ls_card_count = len(ls_cards)
+
+    threads_text = ws.threads_path.read_text(encoding="utf-8", errors="replace") if ws.threads_path.exists() else ""
+    threads_chars = len(threads_text)
+    parsed_threads = parse_threads(threads_text) if threads_text else []
+    open_threads_count = sum(1 for t in parsed_threads if t.section == "open")
+
+    ls_over = ls_card_count > HYGIENE_LAST_SESSION_MAX_CARDS or ls_chars > HYGIENE_LAST_SESSION_MAX_CHARS
+    threads_over = threads_chars > HYGIENE_THREADS_MAX_CHARS or open_threads_count > HYGIENE_OPEN_THREADS_MAX
+
+    over_limit: list[str] = []
+    if ls_over:
+        over_limit.append("Last-Session.md")
+    if threads_over:
+        over_limit.append("Threads.md")
+
+    notice: str | None = None
+    if ls_over and threads_over:
+        notice = (
+            f"Memory hygiene: Last-Session.md has {ls_card_count} cards ({ls_chars:,} chars); "
+            f"Threads.md is {threads_chars:,} chars ({open_threads_count} open) — "
+            "run `exomind compact` or `exomind thread close`."
+        )
+    elif ls_over:
+        notice = (
+            f"Memory hygiene: Last-Session.md has {ls_card_count} cards ({ls_chars:,} chars) — "
+            "run `exomind compact` (non-destructive archive, nothing deleted)."
+        )
+    elif threads_over:
+        notice = (
+            f"Memory hygiene: Threads.md is {threads_chars:,} chars ({open_threads_count} open) — "
+            "run `exomind thread close` to archive completed threads."
+        )
+
+    return {
+        "last_session_cards": ls_card_count,
+        "last_session_chars": ls_chars,
+        "threads_chars": threads_chars,
+        "open_threads_count": open_threads_count,
+        "over_limit": over_limit,
+        "compact_recommended": ls_over,
+        "notice": notice,
+    }
 
 
 def append_daily_log(

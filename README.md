@@ -94,14 +94,19 @@ exomind hooks uninstall --agent claude --mcp
 exomind mcp
 ```
 
-Exposed MCP tools: `exomind_recall`, `exomind_remember`, `exomind_status`, `exomind_list`, `exomind_supersede`, `exomind_forget`, and `exomind_doctor`.
+Exposed MCP tools (10): `exomind_recall`, `exomind_remember`, `exomind_status`, `exomind_list`, `exomind_supersede`, `exomind_forget`, `exomind_doctor`, `exomind_threads`, `exomind_thread_close`, and `exomind_audit`.
 
-### Continuity, Two-Way Sync, Health Diagnostics & Compaction
+### Continuity, Threads, Truth Audit, Deep Doctor & Safe Upgrades
 
 ```bash
-# Lifecycle hooks (session-start & session-end parse piped Claude/Codex stdin JSON + transcript_path)
+# Lifecycle hooks (session-start emits passive Memory hygiene & cached Update notices with zero network I/O)
 exomind hook session-start --budget 1000
-exomind hook session-end --summary "Implemented billing webhook handler" --file src/billing.py
+exomind hook session-end --summary "Implemented billing webhook handler" --decision "Use 72h TTL" --thread "Billing: Webhook retries" --file src/billing.py
+
+# Inspect and close tracked work threads in Threads.md
+exomind threads
+exomind threads --all
+exomind thread close "Billing" --note "Webhook retries shipped and verified"
 
 # Record a standalone source-linked receipt
 exomind receipt --summary "Verified SQLite migration" --files src/db.py
@@ -109,9 +114,19 @@ exomind receipt --summary "Verified SQLite migration" --files src/db.py
 # Two-way Markdown <-> SQLite synchronization (honors manual edits in Rules.md)
 exomind sync
 
-# Audit workspace files, SQLite integrity, Rules.md parity, hooks, Obsidian config, and hygiene
+# Strictly read-only truth audit (SQLite ?mode=ro, missing file refs, stale threads, hook paths, git drift)
+exomind audit
+exomind audit --stale-days 14 --no-git --json
+
+# Deep health diagnostics (schema version, live stdio MCP initialize+ping & hook probes, conflict markers, Rules.md 250-token cap)
 exomind doctor
 exomind doctor --fix
+
+# Self-update, SHA-256 verified pre-migration snapshots, and safe rollback (never touches user memory files)
+exomind update --check
+exomind update --yes
+exomind rollback --list
+exomind rollback --to <backup_id>
 
 # Non-destructively archive older Last-Session.md cards into archive/
 exomind compact --keep 5 --dry-run

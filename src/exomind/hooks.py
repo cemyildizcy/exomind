@@ -14,11 +14,13 @@ from exomind.continuity import (
     _normalize_session_id,
     _split_session_cards,
     append_daily_log,
+    measure_continuity_hygiene,
     record_receipt,
     upsert_last_session_card,
     upsert_thread,
 )
 from exomind.onboarding import ExoMindWorkspace, load_active_workspace
+from exomind.updater import get_cached_update_status
 
 AgentTarget = Literal["claude", "codex", "cursor", "opencode", "hermes", "antigravity", "all", "auto"]
 ALL_AGENTS: tuple[str, ...] = ("claude", "codex", "cursor", "opencode", "hermes", "antigravity")
@@ -290,16 +292,43 @@ def run_session_start(
         if mem_lines:
             _try_add("Top MCDM-Recalled Memory", "\n".join(mem_lines), rem_budget)
 
-    context_block = (
-        f"<!-- ExoMind Session-Start | project={ws.dialogue_id} | budget={used_tokens}/{budget} -->\n"
-        + "\n\n".join(sections)
-    )
+    # Passive advisory signals (header-only; never steal from M_rule or Core Identity budgets)
+    hygiene_info = measure_continuity_hygiene(ws)
+    update_info = get_cached_update_status(ws.project_root)
+
+    hygiene_notice: str | None = hygiene_info["notice"] if budget > 0 else None
+    update_notice: str | None = update_info.get("notice") if budget > 0 else None
+
+    header_lines = [
+        f"<!-- ExoMind Session-Start | project={ws.dialogue_id} | budget={used_tokens}/{budget} -->"
+    ]
+    if hygiene_notice:
+        header_lines.append(hygiene_notice)
+    if update_notice:
+        header_lines.append(update_notice)
+
+    header_block = "\n".join(header_lines)
+    if sections:
+        sep = "\n\n" if (hygiene_notice or update_notice) else "\n"
+        context_block = header_block + sep + "\n\n".join(sections)
+    else:
+        context_block = header_block + "\n"
+
     return {
         "project": ws.dialogue_id,
         "session_id": str(payload.get("session_id", "")).strip() or None,
         "budget_total": budget,
         "tokens_used": used_tokens,
         "recalled_count": len(recalled_items),
+        "hygiene_notice": hygiene_notice,
+        "hygiene": {
+            "last_session_cards": hygiene_info["last_session_cards"],
+            "last_session_chars": hygiene_info["last_session_chars"],
+            "threads_chars": hygiene_info["threads_chars"],
+            "open_threads_count": hygiene_info["open_threads_count"],
+            "over_limit": hygiene_info["over_limit"],
+        },
+        "update_notice": update_notice,
         "context_block": context_block,
     }
 
@@ -427,20 +456,38 @@ def _workspace_language(base_dir: Path, project_slug: str | None) -> str:
 
 
 def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
-    start_cmd = f"{cli_cmd} hook session-start{proj_flag}"
-    end_cmd = f'{cli_cmd} hook session-end{proj_flag} --summary "..."'
     if lang == "tr":
         return (
             "## ExoMind Yerel Bellek Protokolü\n"
-            f"- Oturum başında `{start_cmd}` komutunu çalıştırıp sabit `M_rule` kurallarını, `Core.md`, `Last-Session.md` ve MCDM bellek kartlarını yükle.\n"
-            f"- Anlamlı bir iş bittiğinde `{end_cmd}` komutunu çalıştırarak günlük log, devir kartı ve kaynaklı fiş üret.\n"
-            f"- Kural eklemek veya güncellemek için `{cli_cmd} remember --rule \"...\"` veya `{cli_cmd} supersede <id> \"...\"` kullan."
+            f"1. **Oturum Başlangıcı:** Bağlam otomatik enjekte edilmediyse `{cli_cmd} hook session-start{proj_flag}` çalıştır. "
+            f"Sabit `M_rule` kurallarına uy. `Memory hygiene:` uyarısı görürsen yeni hafıza yazımlarından önce `{cli_cmd} compact` çalıştır.\n"
+            f"2. **Kuralları Anında Kaydet:** Kullanıcı kalıcı bir kural söylediğinde veya seni düzelttiğinde hemen kaydet: "
+            f"`{cli_cmd} remember --rule \"<kural>\"` (eskiyi değiştirmek için `{cli_cmd} supersede <id> \"<yeni kural>\"`). "
+            "Tek seferlik istekleri kalıcı kural yapma.\n"
+            "3. **Anlamlı İşi Kapat:** Önemli bir iş bitince son yanıttan önce somut bir devir kaydı yaz "
+            "(asla genel \"dosyalar güncellendi\" yazma):\n"
+            f"   `{cli_cmd} hook session-end{proj_flag} --summary \"<ne değişti ve neden>\" --decision \"<temel karar>\" "
+            "--thread \"<Konu>: <güncel durum>\" --file <yol>`\n"
+            f"4. **Konu Yönetimi:** Biten konuları `{cli_cmd} thread close \"<Konu>\" --note \"<sonuç>\"` ile kapat; "
+            f"açık konuları `{cli_cmd} threads` ile gör.\n"
+            f"5. **Doğrulama:** `memory.sqlite` dosyasını elle düzenleme. Sağlık için `{cli_cmd} doctor`, "
+            f"salt-okunur doğruluk denetimi için `{cli_cmd} audit` kullan."
         )
     return (
         "## ExoMind Local Memory Protocol\n"
-        f"- At session start, run `{start_cmd}` to load pinned `M_rule` invariants, `Core.md`, `Last-Session.md`, and MCDM-recalled facts.\n"
-        f"- After completing meaningful work, run `{end_cmd}` to update `daily/`, `Last-Session.md`, `Threads.md`, and emit a receipt.\n"
-        f"- To add or update project rules, use `{cli_cmd} remember --rule \"...\"` or `{cli_cmd} supersede <id> \"...\"`."
+        f"1. **Session Start:** If memory context was not auto-injected, run `{cli_cmd} hook session-start{proj_flag}`. "
+        f"Obey all pinned `M_rule` invariants. If a `Memory hygiene:` line appears, run `{cli_cmd} compact` before heavy memory writes.\n"
+        f"2. **Capture Rules Immediately:** When the user states a permanent constraint or corrects you, save it right away: "
+        f"`{cli_cmd} remember --rule \"<rule>\"` (or `{cli_cmd} supersede <id> \"<new rule>\"` to replace an old one). "
+        "Never turn one-off requests into permanent rules.\n"
+        "3. **Close Meaningful Work:** Before your final reply on non-trivial work, record a concrete handoff "
+        "(never generic \"updated files\"):\n"
+        f"   `{cli_cmd} hook session-end{proj_flag} --summary \"<what changed & why>\" --decision \"<key decision>\" "
+        "--thread \"<Topic>: <current state>\" --file <path>`\n"
+        f"4. **Manage Threads:** Close completed topics with `{cli_cmd} thread close \"<Topic>\" --note \"<outcome>\"`. "
+        f"Inspect open work with `{cli_cmd} threads`.\n"
+        f"5. **Verify Health:** Never edit `memory.sqlite` directly. Use `{cli_cmd} doctor` for health or "
+        f"`{cli_cmd} audit` for read-only truth checks."
     )
 
 
@@ -600,11 +647,13 @@ def _install_hermes_hooks(
     del lang
     yaml_path = base_dir / ".hermes" / "exomind-hooks.yaml"
     yaml_path.parent.mkdir(parents=True, exist_ok=True)
+    start_lit = json.dumps(f"{cli_cmd} hook session-start{proj_flag}")
+    end_lit = json.dumps(f"{cli_cmd} hook session-end{proj_flag}")
     content = (
         "name: exomind-memory\n"
         "hooks:\n"
-        f'  session_start: "{cli_cmd} hook session-start{proj_flag}"\n'
-        f'  session_end: "{cli_cmd} hook session-end{proj_flag}"\n'
+        f"  session_start: {start_lit}\n"
+        f"  session_end: {end_lit}\n"
     )
     yaml_path.write_text(content, encoding="utf-8")
     return [{"agent": "hermes", "file": str(yaml_path), "status": "configured"}]
@@ -904,3 +953,172 @@ def detect_installed_hooks(base_dir: Path | str) -> dict[str, bool]:
         "hermes": hermes_ok,
         "antigravity": antigravity_ok,
     }
+
+
+def _extract_executable_from_cmd(command_str: str) -> str:
+    """Extract the leading executable path or binary name from a shell command string (Windows-safe)."""
+    s = command_str.strip()
+    if not s:
+        return ""
+    if s.startswith('"'):
+        end = s.find('"', 1)
+        if end > 1:
+            return s[1:end]
+    if s.startswith("'"):
+        end = s.find("'", 1)
+        if end > 1:
+            return s[1:end]
+    return s.split(None, 1)[0]
+
+
+def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[str, Any]]:
+    """Extract configured executables and args from installed MCP and hook config files (read-only)."""
+    root = Path(base_dir)
+    entries: list[dict[str, Any]] = []
+
+    # 1. MCP JSON configs (.mcp.json, .cursor/mcp.json)
+    for rel in (".mcp.json", ".cursor/mcp.json"):
+        p = root / rel
+        if not p.exists():
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if isinstance(servers, dict) and isinstance(servers.get("exomind"), dict):
+            srv = servers["exomind"]
+            cmd = str(srv.get("command") or "").strip()
+            args = [str(a) for a in srv.get("args", [])] if isinstance(srv.get("args"), list) else []
+            if cmd:
+                entries.append(
+                    {
+                        "kind": "mcp",
+                        "target": f"mcp:{rel}",
+                        "file": rel,
+                        "executable": cmd,
+                        "args": args,
+                    }
+                )
+
+    # 2. Codex TOML MCP config (.codex/config.toml)
+    codex_toml = root / ".codex" / "config.toml"
+    if codex_toml.exists():
+        txt = codex_toml.read_text(encoding="utf-8", errors="replace")
+        if "[mcp_servers.exomind]" in txt:
+            sec = txt.split("[mcp_servers.exomind]", 1)[1]
+            # Stop at next TOML table header
+            next_tbl = re.search(r"(?m)^\[", sec)
+            if next_tbl:
+                sec = sec[: next_tbl.start()]
+            cmd_m = re.search(r'(?m)^\s*command\s*=\s*(".*?"|\'.*?\')', sec)
+            args_m = re.search(r"(?m)^\s*args\s*=\s*(\[.*?\])", sec, re.DOTALL)
+            if cmd_m:
+                try:
+                    cmd_val = json.loads(cmd_m.group(1))
+                except Exception:
+                    cmd_val = cmd_m.group(1).strip("\"'")
+                args_val: list[str] = []
+                if args_m:
+                    try:
+                        parsed_args = json.loads(args_m.group(1))
+                        if isinstance(parsed_args, list):
+                            args_val = [str(a) for a in parsed_args]
+                    except Exception:
+                        args_val = []
+                entries.append(
+                    {
+                        "kind": "mcp",
+                        "target": "mcp:.codex/config.toml",
+                        "file": ".codex/config.toml",
+                        "executable": str(cmd_val),
+                        "args": args_val,
+                    }
+                )
+
+    # 3. Claude Code settings.json hooks
+    claude_settings = root / ".claude" / "settings.json"
+    if claude_settings.exists():
+        try:
+            data = json.loads(claude_settings.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("hooks"), dict):
+            seen_cmds: set[str] = set()
+            for ev_entries in data["hooks"].values():
+                if not isinstance(ev_entries, list):
+                    continue
+                for entry in ev_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    for h in entry.get("hooks", []):
+                        if not isinstance(h, dict):
+                            continue
+                        cmd = str(h.get("command") or "").strip()
+                        if "exomind hook" in cmd and cmd not in seen_cmds:
+                            seen_cmds.add(cmd)
+                            exe = _extract_executable_from_cmd(cmd)
+                            is_module = " -m exomind" in cmd
+                            entries.append(
+                                {
+                                    "kind": "hook",
+                                    "target": "hook:.claude/settings.json",
+                                    "file": ".claude/settings.json",
+                                    "executable": exe,
+                                    "args": ["-m", "exomind", "--version"] if is_module else ["--version"],
+                                    "command": cmd,
+                                }
+                            )
+                            break
+                    if seen_cmds:
+                        break
+                if seen_cmds:
+                    break
+
+    # 4. OpenCode plugin (.opencode/plugins/exomind.js)
+    opencode_js = root / ".opencode" / "plugins" / "exomind.js"
+    if opencode_js.exists():
+        txt = opencode_js.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r'const\s+PYTHON_BIN\s*=\s*(".*?")', txt)
+        if m:
+            try:
+                py_bin = str(json.loads(m.group(1)))
+            except Exception:
+                py_bin = m.group(1).strip('"')
+            entries.append(
+                {
+                    "kind": "hook",
+                    "target": "hook:.opencode/plugins/exomind.js",
+                    "file": ".opencode/plugins/exomind.js",
+                    "executable": py_bin,
+                    "args": ["-m", "exomind", "--version"],
+                    "command": f"{py_bin} -m exomind",
+                }
+            )
+
+    # 5. Hermes hooks (.hermes/exomind-hooks.yaml)
+    hermes_yaml = root / ".hermes" / "exomind-hooks.yaml"
+    if hermes_yaml.exists():
+        try:
+            import yaml
+
+            ydata = yaml.safe_load(hermes_yaml.read_text(encoding="utf-8"))
+        except Exception:
+            ydata = None
+        if isinstance(ydata, dict) and isinstance(ydata.get("hooks"), dict):
+            cmd = str(ydata["hooks"].get("session_start") or ydata["hooks"].get("session_end") or "").strip()
+            if cmd:
+                exe = _extract_executable_from_cmd(cmd)
+                is_module = " -m exomind" in cmd
+                entries.append(
+                    {
+                        "kind": "hook",
+                        "target": "hook:.hermes/exomind-hooks.yaml",
+                        "file": ".hermes/exomind-hooks.yaml",
+                        "executable": exe,
+                        "args": ["-m", "exomind", "--version"] if is_module else ["--version"],
+                        "command": cmd,
+                    }
+                )
+
+    return entries

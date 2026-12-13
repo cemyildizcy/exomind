@@ -150,6 +150,68 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "openWorldHint": False,
         },
     },
+    {
+        "name": "exomind_threads",
+        "description": "List open, closed, or all tracked work threads from Threads.md with age and next steps.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "filter": {
+                    "type": "string",
+                    "enum": ["open", "closed", "all"],
+                    "default": "open",
+                    "description": "Which threads to list (default: open).",
+                },
+            },
+        },
+        "annotations": {
+            "title": "List Threads",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "exomind_thread_close",
+        "description": "Close an open thread in Threads.md (case-insensitive) and move it to Closed Threads with an optional resolution note.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Title of the open thread to close."},
+                "note": {"type": "string", "default": "", "description": "Optional resolution note."},
+            },
+            "required": ["title"],
+        },
+        "annotations": {
+            "title": "Close Thread",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "exomind_audit",
+        "description": (
+            "Run a strictly read-only truth audit verifying file references, stale threads, "
+            "Rules.md <-> SQLite (?mode=ro) parity, schema drift, stale hook paths, and optional git status."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "stale_days": {"type": "integer", "default": 14, "minimum": 0},
+                "no_git": {"type": "boolean", "default": False},
+            },
+        },
+        "annotations": {
+            "title": "Read-Only Truth Audit",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
 ]
 
 
@@ -260,6 +322,40 @@ class ExoMindMCPServer:
             fix = bool(arguments.get("fix", False))
             ws = self._load_workspace(connect_db=False)
             return run_doctor(ws, ws.project_root, fix=fix)
+
+        if name == "exomind_threads":
+            from exomind.continuity import parse_threads
+
+            flt = str(arguments.get("filter", "open")).strip().lower()
+            ws = self._load_workspace(connect_db=False)
+            text = ws.threads_path.read_text(encoding="utf-8", errors="replace") if ws.threads_path.exists() else ""
+            items = parse_threads(text)
+            if flt == "open":
+                items = [t for t in items if t.section == "open"]
+            elif flt == "closed":
+                items = [t for t in items if t.section == "closed"]
+            return {
+                "project": ws.dialogue_id,
+                "filter": flt,
+                "count": len(items),
+                "threads": [t.to_dict() for t in items],
+            }
+
+        if name == "exomind_thread_close":
+            from exomind.continuity import close_thread
+
+            title = str(arguments.get("title", "")).strip()
+            note = str(arguments.get("note", ""))
+            ws = self._load_workspace(connect_db=False)
+            return close_thread(ws, title, note=note)
+
+        if name == "exomind_audit":
+            from exomind.audit import run_audit
+
+            stale_days = int(arguments.get("stale_days", 14))
+            no_git = bool(arguments.get("no_git", False))
+            ws = self._load_workspace(connect_db=False)
+            return run_audit(ws, stale_days=stale_days, no_git=no_git)
 
         raise KeyError(f"Unknown tool: {name}")
 

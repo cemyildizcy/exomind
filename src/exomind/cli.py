@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v0.3.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v0.4.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -637,13 +637,19 @@ def _cmd_doctor(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         c = rep["checks"]
         active_hooks = [k for k, v in c["hooks"].items() if v]
         hooks_str = ", ".join(active_hooks) if active_hooks else "none"
+        ver_info = c.get("version", {})
+        probes = c.get("executability", [])
+        probes_ok = sum(1 for p in probes if p.get("ok"))
+        probes_str = f"{probes_ok}/{len(probes)} OK" if probes else "none"
+        hyg = c["hygiene"]
         output_fn(
             f"ExoMind Doctor [{rep['project']}]: {rep['status'].upper()}\n"
             f"  Files: {'OK' if c['files_ok'] else 'MISSING'} | SQLite: {c['sqlite_integrity']} ({c['total_cards']} cards)\n"
-            f"  Rules Parity: {'OK' if c['rules_parity_ok'] else 'DRIFT'} (md={c['rules_md_count']}, db={c['rules_db_count']})\n"
-            f"  Hooks: {hooks_str}\n"
+            f"  Rules Parity: {'OK' if c['rules_parity_ok'] else 'DRIFT'} (md={c['rules_md_count']}, db={c['rules_db_count']}, tokens={hyg.get('rules_tokens', 0)}/{hyg.get('rules_budget_cap', 250)})\n"
+            f"  Schema/Version: v{ver_info.get('workspace_schema_version', '?')}/v{ver_info.get('current_schema_version', '?')} (pkg={ver_info.get('package_version', __version__)})\n"
+            f"  Hooks: {hooks_str} | Live Probes: {probes_str}\n"
             f"  Obsidian: {'enabled' if c['obsidian']['enabled'] else 'disabled'} ({'OK' if c['obsidian']['ok'] else 'MISSING'})\n"
-            f"  Hygiene: Last-Session cards={c['hygiene']['last_session_cards']} ({c['hygiene']['last_session_chars']} chars)"
+            f"  Hygiene: Last-Session cards={hyg['last_session_cards']} ({hyg['last_session_chars']} chars) | Open Threads={hyg.get('open_threads_count', 0)}"
         )
         for err in rep.get("errors", []):
             output_fn(f"  [FAIL] {err}")
@@ -673,6 +679,213 @@ def _cmd_compact(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
         output_fn(
             f"{prefix}Compacted Last-Session.md: archived={res['archived_count']}, kept={res['kept_count']}"
             + (f" -> {res['archive_path']}" if res["archive_path"] else "")
+        )
+    return 0
+
+
+def _cmd_audit(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.audit import run_audit
+    from exomind.onboarding import load_active_workspace
+
+    if args.stale_days < 0:
+        output_fn(f"Error: --stale-days must be >= 0, got {args.stale_days}.")
+        return 2
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project, connect_db=False)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 2
+    rep = run_audit(ws, stale_days=args.stale_days, no_git=bool(args.no_git))
+    if args.json:
+        output_fn(json.dumps(rep, ensure_ascii=False, indent=2))
+    else:
+        sm = rep["summary"]
+        sc = rep["scanned"]
+        if rep["status"] == "clean" and sm["total_findings"] == 0:
+            git_str = "ok" if sc["git_available"] else "skipped"
+            output_fn(
+                f"ExoMind Audit [{rep['project']}]: CLEAN (0 findings; "
+                f"checked {sc['last_session_cards']} session cards, {sc['receipts']} receipts, "
+                f"{sc['open_threads']} open threads, git={git_str})"
+            )
+        else:
+            output_fn(
+                f"ExoMind Audit [{rep['project']}]: {sm['total_findings']} finding(s) "
+                f"({sm['errors']} error, {sm['warnings']} warning, {sm['info']} info)"
+            )
+            sev_tag = {"error": "ERROR", "warning": "WARN", "info": "INFO"}
+            for f in rep["findings"]:
+                rec = f" -> {f['recommendation']}" if f.get("recommendation") else ""
+                output_fn(f"  [{sev_tag.get(f['severity'], 'INFO')}] {f['code']} ({f['source']}): {f['message']}{rec}")
+    return 1 if (rep["summary"]["errors"] > 0 or rep["summary"]["warnings"] > 0) else 0
+
+
+def _cmd_threads(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.continuity import parse_threads
+    from exomind.onboarding import load_active_workspace
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project, connect_db=False)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    text = ws.threads_path.read_text(encoding="utf-8", errors="replace") if ws.threads_path.exists() else ""
+    items = parse_threads(text)
+    if args.all:
+        flt = "all"
+    elif args.closed:
+        flt = "closed"
+        items = [t for t in items if t.section == "closed"]
+    else:
+        flt = "open"
+        items = [t for t in items if t.section == "open"]
+
+    payload = {
+        "project": ws.dialogue_id,
+        "filter": flt,
+        "count": len(items),
+        "threads": [t.to_dict() for t in items],
+    }
+    if args.json:
+        output_fn(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        if not items:
+            output_fn(f"No {flt} threads found.")
+            return 0
+        output_fn(f"ExoMind Threads [{ws.dialogue_id}] ({flt}, {len(items)}):")
+        for t in items:
+            age_str = f"{t.age_days}d ago" if t.age_days is not None else "undated"
+            owner_str = f" | owner={t.owner}" if t.owner else ""
+            output_fn(f"  - [{t.section}] {t.title} (updated={t.updated or 'none'}, {age_str}{owner_str})")
+            if t.state:
+                output_fn(f"      State: {t.state}")
+            if t.next_step:
+                output_fn(f"      Next: {t.next_step}")
+            if t.resolution:
+                output_fn(f"      Resolution: {t.resolution}")
+    return 0
+
+
+def _cmd_thread(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.continuity import close_thread
+    from exomind.onboarding import load_active_workspace
+
+    if args.thread_action != "close":
+        return 2
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project, connect_db=False)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    res = close_thread(ws, args.title, note=args.note or "")
+    if args.json:
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        if res["action"] == "already_closed":
+            suffix = " (updated resolution note)" if res.get("resolution_updated") else ""
+            output_fn(f"[thread] '{res['title']}' is already closed{suffix}.")
+        else:
+            note_part = f" | resolution: {res['resolution']}" if res.get("resolution") else ""
+            output_fn(f"[thread closed] '{res['title']}' -> ## Closed Threads (updated={res['updated']}{note_part})")
+    return 0
+
+
+def _cmd_update(
+    args: argparse.Namespace,
+    *,
+    input_fn: Callable[[str], str] = input,
+    output_fn: Callable[[str], None] = print,
+) -> int:
+    from exomind.onboarding import find_exomind_root
+    from exomind.updater import run_update
+
+    base_dir = _resolve_dir(args)
+    resolved_root = find_exomind_root(base_dir) or base_dir
+    try:
+        res = run_update(
+            resolved_root,
+            project_slug=args.project,
+            check_only=bool(args.check),
+            yes=bool(args.yes),
+            no_migrate=bool(args.no_migrate),
+            dismiss=args.dismiss,
+            migrate_only=bool(getattr(args, "migrate_only", False)),
+            input_fn=input_fn,
+        )
+    except Exception as exc:
+        if args.json:
+            output_fn(json.dumps({"status": "failed", "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            output_fn(f"Error: {exc}")
+        return 1
+
+    if args.json:
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        st = res.get("status", "unknown")
+        if st == "dismissed" and args.dismiss:
+            output_fn(f"[update] Dismissed update notice for version {res['dismissed_version']}.")
+        elif st == "migrated":
+            mig = res.get("migration") or {}
+            output_fn(
+                f"[update] Migrated workspace schema v{mig.get('from_schema_version')} -> "
+                f"v{mig.get('to_schema_version')} (backup={mig.get('backup_id')})"
+            )
+        else:
+            latest = res.get("latest_version") or "unknown"
+            output_fn(
+                f"ExoMind Update: status={st} | current={res.get('current_version')} | latest={latest} | "
+                f"schema=v{res.get('workspace_schema_version')}/v{res.get('current_schema_version')}"
+            )
+            for note in res.get("notes", []):
+                output_fn(f"  - {note}")
+            if res.get("migration"):
+                mig = res["migration"]
+                output_fn(f"  - Migrated schema (backup={mig.get('backup_id')})")
+            if res.get("error"):
+                output_fn(f"  [error] {res['error']}")
+
+    if args.check or args.dismiss:
+        return 0
+    return 1 if res.get("status") == "failed" else 0
+
+
+def _cmd_rollback(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.onboarding import find_exomind_root
+    from exomind.updater import list_backups, run_rollback
+
+    base_dir = _resolve_dir(args)
+    resolved_root = find_exomind_root(base_dir) or base_dir
+
+    if args.list:
+        snaps = list_backups(resolved_root)
+        if args.json:
+            output_fn(json.dumps({"backups": snaps, "count": len(snaps)}, ensure_ascii=False, indent=2))
+        else:
+            if not snaps:
+                output_fn("No backup snapshots found in `.exomind/backups/`.")
+            else:
+                output_fn(f"ExoMind Backups ({len(snaps)}):")
+                for b in snaps:
+                    output_fn(
+                        f"  - {b['backup_id']} | {b['created_at_utc']} | "
+                        f"v{b['from_package_version']} (s{b['from_schema_version']}) -> "
+                        f"v{b['to_package_version']} (s{b['to_schema_version']}) | {b['file_count']} file(s)"
+                    )
+        return 0
+
+    try:
+        res = run_rollback(resolved_root, backup_id=args.to)
+    except Exception as exc:
+        if args.json:
+            output_fn(json.dumps({"status": "failed", "error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            output_fn(f"Error: {exc}")
+        return 1
+
+    if args.json:
+        output_fn(json.dumps({"status": "restored", **res}, ensure_ascii=False, indent=2))
+    else:
+        output_fn(
+            f"[rollback] Restored {res['restored_count']} managed file(s) from snapshot {res['backup_id']} "
+            "(user memory files untouched)."
         )
     return 0
 
@@ -882,6 +1095,52 @@ def build_parser() -> argparse.ArgumentParser:
     cmp_p.add_argument("--dry-run", action="store_true")
     cmp_p.add_argument("--json", action="store_true")
 
+    # audit
+    aud_p = sub.add_parser("audit", help="Read-only truth audit verifying memory claims against repo reality.")
+    _add_common_dir_arg(aud_p)
+    aud_p.add_argument("--project", default=None)
+    aud_p.add_argument("--stale-days", type=int, default=14, help="Flag open threads older than N days (default: 14).")
+    aud_p.add_argument("--no-git", action="store_true", help="Skip git status cross-checks.")
+    aud_p.add_argument("--json", action="store_true")
+
+    # threads
+    ths_p = sub.add_parser("threads", help="List tracked work threads from Threads.md.")
+    _add_common_dir_arg(ths_p)
+    ths_p.add_argument("--project", default=None)
+    ths_grp = ths_p.add_mutually_exclusive_group()
+    ths_grp.add_argument("--all", action="store_true", help="Show both open and closed threads.")
+    ths_grp.add_argument("--closed", action="store_true", help="Show closed threads only.")
+    ths_p.add_argument("--json", action="store_true")
+
+    # thread (close)
+    th_p = sub.add_parser("thread", help="Manage individual threads in Threads.md.")
+    th_sub = th_p.add_subparsers(dest="thread_action", required=True)
+    th_close = th_sub.add_parser("close", help="Close an open thread and move it to Closed Threads.")
+    th_close.add_argument("title", help="Open thread title (matched case-insensitively).")
+    th_close.add_argument("--note", default="", help="Optional resolution note.")
+    _add_common_dir_arg(th_close)
+    th_close.add_argument("--project", default=None)
+    th_close.add_argument("--json", action="store_true")
+
+    # update
+    upd_p = sub.add_parser("update", help="Check for ExoMind updates, upgrade package, and safely migrate workspace schema.")
+    _add_common_dir_arg(upd_p)
+    upd_p.add_argument("--project", default=None)
+    upd_p.add_argument("--check", action="store_true", help="Check PyPI and workspace schema drift without modifying files.")
+    upd_p.add_argument("--yes", action="store_true", help="Apply package upgrade and migration without interactive prompt.")
+    upd_p.add_argument("--no-migrate", action="store_true", help="Skip workspace schema migration and hook re-wiring.")
+    upd_p.add_argument("--dismiss", default=None, metavar="VERSION", help="Dismiss passive session-start update notice for VERSION.")
+    upd_p.add_argument("--migrate-only", action="store_true", help=argparse.SUPPRESS)
+    upd_p.add_argument("--json", action="store_true")
+
+    # rollback
+    rb_p = sub.add_parser("rollback", help="List or restore pre-migration managed config snapshots (never touches user memory).")
+    _add_common_dir_arg(rb_p)
+    rb_p.add_argument("--project", default=None)
+    rb_p.add_argument("--list", action="store_true", help="List available backup snapshots newest-first.")
+    rb_p.add_argument("--to", default=None, metavar="BACKUP_ID", help="Restore a specific snapshot ID (default: latest).")
+    rb_p.add_argument("--json", action="store_true")
+
     # demo & info
     demo_p = sub.add_parser("demo", help="Run a deterministic offline 5-arm gating demo.")
     demo_p.add_argument("--arm", choices=["arm1", "arm2", "arm3", "arm4", "arm5"], default="arm5")
@@ -945,6 +1204,16 @@ def main(
             return _cmd_doctor(args, output_fn=output_fn)
         if args.command == "compact":
             return _cmd_compact(args, output_fn=output_fn)
+        if args.command == "audit":
+            return _cmd_audit(args, output_fn=output_fn)
+        if args.command == "threads":
+            return _cmd_threads(args, output_fn=output_fn)
+        if args.command == "thread":
+            return _cmd_thread(args, output_fn=output_fn)
+        if args.command == "update":
+            return _cmd_update(args, input_fn=input_fn, output_fn=output_fn)
+        if args.command == "rollback":
+            return _cmd_rollback(args, output_fn=output_fn)
         if args.command == "demo":
             from cogmem.cli import _cmd_demo
 

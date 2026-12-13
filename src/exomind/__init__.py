@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ExoMindProfile": ("exomind.onboarding", "ExoMindProfile"),
@@ -16,6 +16,10 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "slugify_project": ("exomind.onboarding", "slugify_project"),
     "upsert_last_session_card": ("exomind.continuity", "upsert_last_session_card"),
     "upsert_thread": ("exomind.continuity", "upsert_thread"),
+    "ThreadItem": ("exomind.continuity", "ThreadItem"),
+    "parse_threads": ("exomind.continuity", "parse_threads"),
+    "close_thread": ("exomind.continuity", "close_thread"),
+    "measure_continuity_hygiene": ("exomind.continuity", "measure_continuity_hygiene"),
     "append_daily_log": ("exomind.continuity", "append_daily_log"),
     "append_journal_entry": ("exomind.continuity", "append_journal_entry"),
     "record_knowledge_concept": ("exomind.continuity", "record_knowledge_concept"),
@@ -30,6 +34,14 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "resolve_exomind_command": ("exomind.hooks", "resolve_exomind_command"),
     "run_doctor": ("exomind.doctor", "run_doctor"),
     "sync_workspace": ("exomind.doctor", "sync_workspace"),
+    "run_audit": ("exomind.audit", "run_audit"),
+    "CURRENT_SCHEMA_VERSION": ("exomind.updater", "CURRENT_SCHEMA_VERSION"),
+    "check_pypi_update": ("exomind.updater", "check_pypi_update"),
+    "get_cached_update_status": ("exomind.updater", "get_cached_update_status"),
+    "migrate_workspace": ("exomind.updater", "migrate_workspace"),
+    "run_update": ("exomind.updater", "run_update"),
+    "list_backups": ("exomind.updater", "list_backups"),
+    "run_rollback": ("exomind.updater", "run_rollback"),
     "ExoMindMCPServer": ("exomind.mcp_server", "ExoMindMCPServer"),
     "CogMemPipeline": ("cogmem.pipeline", "CogMemPipeline"),
     "create_offline_pipeline": ("cogmem.pipeline", "create_offline_pipeline"),
