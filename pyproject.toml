@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "exomind"
 version = "0.4.0"
-description = "ExoMind — Local-first memory for coding agents."
+description = "ExoMind — A local second brain for your AI agents (plain Markdown + SQLite + native MCP)."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -31,6 +31,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
@@ -40,9 +41,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://exomind.tr"
+Homepage = "https://www.exomind.tr"
 Repository = "https://github.com/cemyildizcy/exomind"
 Issues = "https://github.com/cemyildizcy/exomind/issues"
+Instagram = "https://www.instagram.com/exomind.tr/"
 
 [project.optional-dependencies]
 dense = [
