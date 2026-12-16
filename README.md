@@ -16,6 +16,21 @@ ExoMind stores, scores, links, and decays project context locally in plain Markd
 - **Benchmark & Hardware Audit:** [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md)
 - **Repository:** [https://github.com/cemyildizcy/exomind](https://github.com/cemyildizcy/exomind)
 
+![ExoMind Terminal Demo](assets/exomind-demo.gif)
+
+---
+
+## Why ExoMind?
+
+| Capability | Flat `CLAUDE.md` / `.cursorrules` | Cloud Vector Memory | **ExoMind** |
+| --- | --- | --- | --- |
+| **Runtime & Storage** | Local text file, manual edits | Cloud API keys, external DB, SaaS lock-in | **Local-first (`<50 MB`, plain Markdown + SQLite, zero cloud)** |
+| **Rule Persistence** | Crowded out as context grows | Top-k similarity can drop or contradict rules | **Deterministic rule pinning (`B_rule <= 250`, `CR = 0.000`, auto-supersession)** |
+| **Retrieval & Decay** | None (entire file dumped every turn) | Unbounded semantic lookup | **`19.8 ms` hybrid FTS5 + causal PPR + Ebbinghaus decay** |
+| **Agent Integration** | Manual copy-paste per tool | SDK wiring or separate proxy | **One-command hooks + 10-tool `stdio` MCP (`exomind hooks install --auto --mcp`)** |
+
+<!-- mcp-name: io.github.cemyildizcy/exomind -->
+
 ---
 
 ## Installation
@@ -258,3 +273,7 @@ where w1_eff + w2_eff + w3_eff = 1
 
 - **Source Code:** MIT License ([LICENSE](LICENSE)).
 - **Datasets & External Benchmarks:** Governed by their respective upstream licenses (including CC BY-NC 4.0 for LoCoMo and MIT/research terms for MSC); see [DATA_LICENSE.md](DATA_LICENSE.md).
+
+---
+
+If ExoMind saves you from repeating project rules to your coding agents, consider starring the repo so other developers can find it.

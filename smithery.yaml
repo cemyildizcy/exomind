@@ -1,0 +1,12 @@
+# Smithery configuration (local stdio metadata; Smithery hosted proxy retired Oct 31, 2026)
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    required: []
+    properties: {}
+  commandFunction: |-
+    (config) => ({
+      command: 'uvx',
+      args: ['exomind', 'mcp']
+    })
