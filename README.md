@@ -2,10 +2,10 @@
 
 **A local second brain for your AI agents.**
 
-[![PyPI version](https://img.shields.io/pypi/v/exomind?label=PyPI&color=0ea5e9)](https://pypi.org/project/exomind/0.4.0/)
+[![PyPI version](https://img.shields.io/pypi/v/exomind?label=PyPI&color=0ea5e9)](https://pypi.org/project/exomind/0.5.0/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-137%20passing-10b981)](#installation)
+[![Tests](https://img.shields.io/badge/Tests-144%20passing-10b981)](#installation)
 
 ExoMind stores, scores, links, and decays project context locally in plain Markdown and SQLite. Invariant rules stay pinned across sessions inside a strict token budget, wired directly into your AI agents via a native 10-tool `stdio` MCP server and automatic lifecycle hooks.
 
@@ -88,7 +88,9 @@ exomind remember "Always use PostgreSQL in production." --rule
 exomind remember "Stripe webhook idempotency keys use a 72-hour TTL."
 
 # Recall ranked cards with hybrid FTS5 + semantic + wall-clock decay + causal PPR attribution
+# (optional fail-open Jev prompt-injection screening & reranking via --jev / EXOMIND_JEV_ENABLED=1)
 exomind recall "Which database should we use in production?" --budget 1000
+exomind recall "Which database should we use in production?" --jev
 
 # Inspect, list, supersede, or soft-archive memory cards and rules
 exomind list --tier rule --inactive
@@ -119,8 +121,12 @@ Exposed MCP tools (10): `exomind_recall`, `exomind_remember`, `exomind_status`, 
 ### Continuity, Threads, Truth Audit, Deep Doctor & Safe Upgrades
 
 ```bash
-# Lifecycle hooks (session-start emits passive Memory hygiene & cached Update notices with zero network I/O)
+# 6 lifecycle hooks: session-start, user-prompt, post-tool, pre-compact, stop, session-end
 exomind hook session-start --budget 1000
+exomind hook user-prompt --budget 240
+exomind hook post-tool --file src/billing.py
+exomind hook pre-compact --budget 600
+exomind hook stop
 exomind hook session-end --summary "Implemented billing webhook handler" --decision "Use 72h TTL" --thread "Billing: Webhook retries" --file src/billing.py
 
 # Inspect and close tracked work threads in Threads.md
@@ -131,7 +137,7 @@ exomind thread close "Billing" --note "Webhook retries shipped and verified"
 # Record a standalone source-linked receipt
 exomind receipt --summary "Verified SQLite migration" --files src/db.py
 
-# Two-way Markdown <-> SQLite synchronization (honors manual edits in Rules.md)
+# Git-sync-safe incremental Markdown cards <-> SQLite sync & Rules.md reconciliation
 exomind sync
 
 # Strictly read-only truth audit (SQLite ?mode=ro, missing file refs, stale threads, hook paths, git drift)

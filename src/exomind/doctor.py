@@ -15,7 +15,8 @@ from typing import Any
 
 import yaml
 
-from cogmem.contracts import MemoryTier
+from cogmem.contracts import MemoryCard, MemoryTier
+from cogmem.storage.markdown_cards import card_to_dict
 from cogmem.storage.sqlite_fts import SQLiteFTSStore
 from cogmem.tokenization import TiktokenCounter
 from exomind import __version__
@@ -27,9 +28,11 @@ from exomind.hooks import (
     install_agent_hooks,
     install_mcp_config,
 )
+from exomind.jev import probe_jev_status
 from exomind.onboarding import (
     ExoMindWorkspace,
     _card_raw_rule_text,
+    _ensure_exomind_gitignore,
     _is_card_active,
     _render_core_md,
     _render_goals_md,
@@ -337,20 +340,33 @@ def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[s
     return results
 
 
+def _card_content_signature(card: MemoryCard) -> dict[str, Any]:
+    """Return canonical card dict excluding local-only recall telemetry fields."""
+    data = card_to_dict(card)
+    data.pop("last_access_ts_hours", None)
+    data.pop("retrieval_count", None)
+    return data
+
+
 def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> dict[str, Any]:
     """Two-way Markdown <-> SQLite repair & synchronization (`exomind sync` / `exomind doctor --fix`).
 
     1. If ``memory.sqlite`` is missing or corrupt, backs up any corrupt file and rebuilds
        SQLite from ``cards/<project>/*.md``.
-    2. Restores missing companion Markdown files and optional Obsidian config without
+    2. If ``memory.sqlite`` is healthy, incrementally upserts new or modified ``cards/<project>/*.md``
+       cards into SQLite while preserving local recall telemetry (`last_access_ts_hours`, `retrieval_count`).
+    3. Restores missing companion Markdown files and optional Obsidian config without
        overwriting user-edited files.
-    3. Reconciles ``Rules.md`` <-> SQLite active ``RULE`` cards (honoring Markdown as Source
+    4. Reconciles ``Rules.md`` <-> SQLite active ``RULE`` cards (honoring Markdown as Source
        of Truth when ``Rules.md`` exists, or restoring ``Rules.md`` from SQLite if missing).
-    4. Rebuilds SQLite FTS5 index rows.
+    5. Rebuilds SQLite FTS5 index rows.
     """
     actions: list[str] = []
+    _ensure_exomind_gitignore(ws.workspace_dir.parent)
     sqlite_ok, sqlite_msg = _check_sqlite_integrity(ws.sqlite_path)
     rebuilt_from_cards = 0
+    cards_added_from_md = 0
+    cards_updated_from_md = 0
 
     if not sqlite_ok:
         if ws.sqlite_path.exists():
@@ -368,6 +384,33 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
             ws.sqlite_store.upsert_card(card)
             rebuilt_from_cards += 1
         actions.append(f"Rebuilt SQLite store from {rebuilt_from_cards} Markdown card(s)")
+    else:
+        md_cards = ws.markdown_store.load_dialogue_cards(ws.dialogue_id)
+        if md_cards:
+            existing_cards = {
+                c.card_id: c
+                for c in ws.sqlite_store.get_causal_cards(ws.dialogue_id, 1e12, 10**9)
+            }
+            for md_card in md_cards:
+                db_card = existing_cards.get(md_card.card_id)
+                if db_card is None:
+                    ws.sqlite_store.upsert_card(md_card)
+                    cards_added_from_md += 1
+                elif _card_content_signature(md_card) != _card_content_signature(db_card):
+                    md_card.last_access_ts_hours = max(
+                        float(md_card.last_access_ts_hours),
+                        float(db_card.last_access_ts_hours),
+                    )
+                    md_card.retrieval_count = max(
+                        int(md_card.retrieval_count),
+                        int(db_card.retrieval_count),
+                    )
+                    ws.sqlite_store.upsert_card(md_card)
+                    cards_updated_from_md += 1
+            if cards_added_from_md or cards_updated_from_md:
+                actions.append(
+                    f"Synced Markdown cards -> SQLite (added={cards_added_from_md}, updated={cards_updated_from_md})"
+                )
 
     # Ensure required subdirectories exist
     for sub in ("cards", "daily", "knowledge/concepts", "receipts", "archive"):
@@ -445,6 +488,8 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
     return {
         "project": ws.dialogue_id,
         "rebuilt_from_cards": rebuilt_from_cards,
+        "cards_added_from_md": cards_added_from_md,
+        "cards_updated_from_md": cards_updated_from_md,
         "rules_added_to_db": rules_added_to_db,
         "rules_deactivated_in_db": rules_deactivated_in_db,
         "fts_rows_rebuilt": fts_rebuilt,
@@ -702,6 +747,17 @@ def run_doctor(
         )
         recommendations.append("Shorten Rules.md or archive obsolete rules with `exomind forget` to stay under 250 tokens.")
 
+    # 10. Optional Jev CLI Integration Check (non-fatal warning on fallback)
+    jev_check = probe_jev_status(ws.profile)
+    if jev_check["state"] == "enabled (fallback)":
+        warnings.append(
+            f"Jev integration enabled but in fallback mode ({jev_check.get('reason') or 'unavailable'}); "
+            "recall will fail-open to local MCDM."
+        )
+        recommendations.append(
+            "Run `jev doctor` to verify Jev CLI/key, or disable Jev via `EXOMIND_JEV_ENABLED=0` / profile.yaml."
+        )
+
     if errors:
         status = "fail"
     elif warnings:
@@ -724,6 +780,7 @@ def run_doctor(
             "rules_db_count": len(db_rule_texts),
             "hooks": hooks_status,
             "obsidian": obsidian_check,
+            "jev": jev_check,
             "version": version_check,
             "executability": executability_probes,
             "locks_and_corruption": locks_and_corruption,

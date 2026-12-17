@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v0.4.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v0.5.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -230,9 +230,10 @@ def _cmd_status(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         output_fn(json.dumps(st, ensure_ascii=False, indent=2))
     else:
         tc = st["tier_counts"]
+        jev_state = (st.get("jev") or {}).get("state", "disabled")
         output_fn(
             f"ExoMind [{st['project_name']}] ({st['project_slug']}) | lang={st['language']} | "
-            f"user={st['user_name']} | agent={st['agent_name']} | obsidian={st['obsidian']}\n"
+            f"user={st['user_name']} | agent={st['agent_name']} | obsidian={st['obsidian']} | jev={jev_state}\n"
             f"Cards: {st['total_cards']} (rule={tc['rule']}, semantic={tc['semantic']}, episodic={tc['episodic']}) | "
             f"Goals: {st['goals_count']}\n"
             f"Workspace: {st['workspace_dir']}"
@@ -292,7 +293,12 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
-    dec = ws.recall(args.query, arm_id=args.arm, budget_total=args.budget)
+    dec = ws.recall(
+        args.query,
+        arm_id=args.arm,
+        budget_total=args.budget,
+        use_jev=getattr(args, "jev", None),
+    )
     b_map = {b.card_id: b for b in dec.ranked_breakdowns}
     selected_out = []
     for c in dec.selected_cards:
@@ -318,6 +324,8 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         "pinned_rules": [{"card_id": r.card_id, "omega": r.omega, "text": r.text} for r in dec.pinned_rules],
         "selected_cards": selected_out,
     }
+    if dec.jev_report is not None:
+        payload["jev"] = dec.jev_report
     if args.json:
         output_fn(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
@@ -326,6 +334,18 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
             f"budget={dec.budget_rule_used + dec.budget_dyn_used}/{dec.budget_total} "
             f"(rule={dec.budget_rule_used}, dyn={dec.budget_dyn_used}) ==="
         )
+        if dec.jev_report is not None:
+            jr = dec.jev_report
+            output_fn(
+                f"[JEV]: status={jr.get('status')} | screening={jr.get('screening')}"
+                + (f" | reason={jr.get('reason')}" if jr.get("reason") else "")
+            )
+            quarantined = jr.get("quarantined_cards") or []
+            if quarantined:
+                q_ids = ", ".join(str(q.get("card_id")) for q in quarantined)
+                output_fn(
+                    f"[SECURITY WARNING] Quarantined {len(quarantined)} prompt-injection card(s): {q_ids}"
+                )
         if dec.pinned_rules:
             output_fn("[PINNED RULES (M_rule)]:")
             for r in dec.pinned_rules:
@@ -451,7 +471,15 @@ def _cmd_hook(
     *,
     stdin_text: str | None = None,
 ) -> int:
-    from exomind.hooks import parse_hook_stdin, run_session_end, run_session_start
+    from exomind.hooks import (
+        parse_hook_stdin,
+        run_post_tool,
+        run_pre_compact,
+        run_session_end,
+        run_session_start,
+        run_stop,
+        run_user_prompt,
+    )
     from exomind.onboarding import load_active_workspace
 
     raw_stdin = _read_piped_stdin(stdin_text)
@@ -478,6 +506,52 @@ def _cmd_hook(
             output_fn(json.dumps(res, ensure_ascii=False, indent=2))
         else:
             output_fn(res["context_block"])
+        return 0
+
+    if args.hook_action == "user-prompt":
+        if args.budget < 0:
+            output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
+            return 2
+        res = run_user_prompt(
+            ws,
+            prompt=args.prompt or "",
+            budget=args.budget,
+            stdin_payload=stdin_payload,
+        )
+        if args.json:
+            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+        elif res["context_block"]:
+            output_fn(res["context_block"])
+        return 0
+
+    if args.hook_action == "pre-compact":
+        if args.budget < 0:
+            output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
+            return 2
+        res = run_pre_compact(
+            ws,
+            budget=args.budget,
+            stdin_payload=stdin_payload,
+        )
+        if args.json:
+            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            output_fn(res["context_block"])
+        return 0
+
+    if args.hook_action == "stop":
+        res = run_stop(ws, stdin_payload=stdin_payload)
+        if args.json:
+            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+        elif res.get("notice"):
+            output_fn(res["notice"])
+        return 0
+
+    if args.hook_action == "post-tool":
+        all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
+        res = run_post_tool(ws, files=all_files, stdin_payload=stdin_payload)
+        if args.json:
+            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
     if args.hook_action == "session-end":
@@ -614,7 +688,8 @@ def _cmd_sync(args: argparse.Namespace, output_fn: Callable[[str], None] = print
         output_fn(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         output_fn(
-            f"[sync] project={res['project']} | rules_added={res['rules_added_to_db']} | "
+            f"[sync] project={res['project']} | cards_added={res.get('cards_added_from_md', 0)} | "
+            f"cards_updated={res.get('cards_updated_from_md', 0)} | rules_added={res['rules_added_to_db']} | "
             f"rules_deactivated={res['rules_deactivated_in_db']} | fts_rebuilt={res['fts_rows_rebuilt']}"
         )
         for act in res["actions"]:
@@ -642,13 +717,14 @@ def _cmd_doctor(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         probes_ok = sum(1 for p in probes if p.get("ok"))
         probes_str = f"{probes_ok}/{len(probes)} OK" if probes else "none"
         hyg = c["hygiene"]
+        jev_info = c.get("jev", {"state": "disabled"})
         output_fn(
             f"ExoMind Doctor [{rep['project']}]: {rep['status'].upper()}\n"
             f"  Files: {'OK' if c['files_ok'] else 'MISSING'} | SQLite: {c['sqlite_integrity']} ({c['total_cards']} cards)\n"
             f"  Rules Parity: {'OK' if c['rules_parity_ok'] else 'DRIFT'} (md={c['rules_md_count']}, db={c['rules_db_count']}, tokens={hyg.get('rules_tokens', 0)}/{hyg.get('rules_budget_cap', 250)})\n"
             f"  Schema/Version: v{ver_info.get('workspace_schema_version', '?')}/v{ver_info.get('current_schema_version', '?')} (pkg={ver_info.get('package_version', __version__)})\n"
             f"  Hooks: {hooks_str} | Live Probes: {probes_str}\n"
-            f"  Obsidian: {'enabled' if c['obsidian']['enabled'] else 'disabled'} ({'OK' if c['obsidian']['ok'] else 'MISSING'})\n"
+            f"  Obsidian: {'enabled' if c['obsidian']['enabled'] else 'disabled'} ({'OK' if c['obsidian']['ok'] else 'MISSING'}) | Jev: {jev_info.get('state', 'disabled')}\n"
             f"  Hygiene: Last-Session cards={hyg['last_session_cards']} ({hyg['last_session_chars']} chars) | Open Threads={hyg.get('open_threads_count', 0)}"
         )
         for err in rep.get("errors", []):
@@ -974,6 +1050,9 @@ def build_parser() -> argparse.ArgumentParser:
     rec_p.add_argument("--project", default=None)
     rec_p.add_argument("--arm", choices=["arm1", "arm2", "arm3", "arm4", "arm5"], default="arm5")
     rec_p.add_argument("--budget", type=int, default=1000)
+    jev_grp = rec_p.add_mutually_exclusive_group()
+    jev_grp.add_argument("--jev", dest="jev", action="store_true", default=None, help="Enable optional fail-open Jev screening and reranking.")
+    jev_grp.add_argument("--no-jev", dest="jev", action="store_false", help="Disable Jev screening for this recall call.")
     rec_p.add_argument("--json", action="store_true")
 
     # list
@@ -1013,8 +1092,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_dir_arg(mcp_p)
     mcp_p.add_argument("--project", default=None)
 
-    # hook (session-start / session-end)
-    hook_p = sub.add_parser("hook", help="Run automatic agent lifecycle hooks (session-start / session-end).")
+    # hook (session-start / user-prompt / post-tool / pre-compact / stop / session-end)
+    hook_p = sub.add_parser(
+        "hook",
+        help="Run automatic agent lifecycle hooks (session-start / user-prompt / post-tool / pre-compact / stop / session-end).",
+    )
     hook_sub = hook_p.add_subparsers(dest="hook_action", required=True)
 
     hs = hook_sub.add_parser("session-start", help="Emit token-budgeted context injection block for an AI agent.")
@@ -1023,6 +1105,31 @@ def build_parser() -> argparse.ArgumentParser:
     hs.add_argument("--budget", type=int, default=1000)
     hs.add_argument("--query", default="")
     hs.add_argument("--json", action="store_true")
+
+    hup = hook_sub.add_parser("user-prompt", help="UserPromptSubmit hook: silent unless a rule or past-context query is detected.")
+    _add_common_dir_arg(hup)
+    hup.add_argument("--project", default=None)
+    hup.add_argument("--prompt", default="")
+    hup.add_argument("--budget", type=int, default=240)
+    hup.add_argument("--json", action="store_true")
+
+    hpt = hook_sub.add_parser("post-tool", help="PostToolUse hook: record edited/written file paths into session-touched.json.")
+    _add_common_dir_arg(hpt)
+    hpt.add_argument("--project", default=None)
+    hpt.add_argument("--file", action="append", default=[])
+    hpt.add_argument("--files", nargs="*", default=[])
+    hpt.add_argument("--json", action="store_true")
+
+    hpc = hook_sub.add_parser("pre-compact", help="PreCompact hook: emit compact preservation checkpoint before context compaction.")
+    _add_common_dir_arg(hpc)
+    hpc.add_argument("--project", default=None)
+    hpc.add_argument("--budget", type=int, default=600)
+    hpc.add_argument("--json", action="store_true")
+
+    hst = hook_sub.add_parser("stop", help="Stop hook: noise-free hygiene check (never writes Last-Session cards).")
+    _add_common_dir_arg(hst)
+    hst.add_argument("--project", default=None)
+    hst.add_argument("--json", action="store_true")
 
     he = hook_sub.add_parser(
         "session-end",

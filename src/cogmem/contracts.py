@@ -91,6 +91,7 @@ class GateDecision:
     ranked_breakdowns: list[MCDMScoreBreakdown]
     latency_ms: float
     ppr_pruned_bplan: bool = False
+    jev_report: dict[str, Any] | None = None
 
 
 @dataclass

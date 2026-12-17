@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ExoMindProfile": ("exomind.onboarding", "ExoMindProfile"),
@@ -27,6 +27,13 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "compact_workspace": ("exomind.continuity", "compact_workspace"),
     "run_session_start": ("exomind.hooks", "run_session_start"),
     "run_session_end": ("exomind.hooks", "run_session_end"),
+    "run_user_prompt": ("exomind.hooks", "run_user_prompt"),
+    "run_pre_compact": ("exomind.hooks", "run_pre_compact"),
+    "run_stop": ("exomind.hooks", "run_stop"),
+    "run_post_tool": ("exomind.hooks", "run_post_tool"),
+    "filter_cards_with_jev": ("exomind.jev", "filter_cards_with_jev"),
+    "probe_jev_status": ("exomind.jev", "probe_jev_status"),
+    "resolve_jev_config": ("exomind.jev", "resolve_jev_config"),
     "install_agent_hooks": ("exomind.hooks", "install_agent_hooks"),
     "uninstall_agent_hooks": ("exomind.hooks", "uninstall_agent_hooks"),
     "detect_installed_hooks": ("exomind.hooks", "detect_installed_hooks"),

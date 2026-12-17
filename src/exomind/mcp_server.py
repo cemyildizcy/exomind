@@ -28,6 +28,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "enum": ["arm1", "arm2", "arm3", "arm4", "arm5"],
                     "default": "arm5",
                 },
+                "jev": {
+                    "type": "boolean",
+                    "description": "Optional override to enable or disable fail-open Jev screening and reranking.",
+                },
             },
             "required": ["query"],
         },
@@ -244,10 +248,11 @@ class ExoMindMCPServer:
             query = str(arguments.get("query", "")).strip()
             budget = int(arguments.get("budget", 1000))
             arm = str(arguments.get("arm", "arm5"))
+            use_jev = arguments.get("jev") if isinstance(arguments.get("jev"), bool) else None
             ws = self._load_workspace()
-            dec = ws.recall(query, arm_id=arm, budget_total=budget)  # type: ignore[arg-type]
+            dec = ws.recall(query, arm_id=arm, budget_total=budget, use_jev=use_jev)  # type: ignore[arg-type]
             b_map = {b.card_id: b for b in dec.ranked_breakdowns}
-            return {
+            result: dict[str, Any] = {
                 "arm_id": dec.arm_id,
                 "budget_total": dec.budget_total,
                 "budget_rule_used": dec.budget_rule_used,
@@ -266,6 +271,9 @@ class ExoMindMCPServer:
                     for c in dec.selected_cards
                 ],
             }
+            if dec.jev_report is not None:
+                result["jev"] = dec.jev_report
+            return result
 
         if name == "exomind_remember":
             text = str(arguments.get("text", ""))

@@ -82,6 +82,7 @@ class ExoMindProfile:
     goals: list[str] = field(default_factory=list)
     rules: list[str] = field(default_factory=list)
     obsidian: bool = False
+    jev: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "timeout_s": 5.0})
     created_at_utc: str = field(
         default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     )
@@ -89,6 +90,26 @@ class ExoMindProfile:
     def __post_init__(self) -> None:
         if not self.project_slug:
             self.project_slug = slugify_project(self.project_name)
+        if not isinstance(self.jev, dict):
+            self.jev = {"enabled": False, "timeout_s": 5.0}
+        else:
+            self.jev.setdefault("enabled", False)
+            self.jev.setdefault("timeout_s", 5.0)
+
+
+def _ensure_exomind_gitignore(exomind_root: Path) -> None:
+    """Idempotently ensure `.exomind/.gitignore` ignores transient `session-touched.json` files."""
+    gi_path = exomind_root / ".gitignore"
+    entry = "session-touched.json"
+    if gi_path.exists():
+        lines = gi_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if any(ln.strip() == entry for ln in lines):
+            return
+        prefix = "\n" if lines and lines[-1].strip() else ""
+        gi_path.write_text("\n".join(lines) + f"{prefix}{entry}\n", encoding="utf-8")
+    else:
+        exomind_root.mkdir(parents=True, exist_ok=True)
+        gi_path.write_text(f"{entry}\n", encoding="utf-8")
 
 
 def _frontmatter(title: str, doc_type: str, profile: ExoMindProfile) -> str:
@@ -694,6 +715,7 @@ class ExoMindWorkspace:
         budget_total: int = 1000,
         max_rule_tokens: int = 250,
         now_dt: datetime | None = None,
+        use_jev: bool | None = None,
     ) -> GateDecision:
         """Run hybrid FTS5 + semantic + wall-clock Ebbinghaus + causal PPR MCDM gating over active memories."""
         cleaned_query = query_text.strip()
@@ -783,9 +805,24 @@ class ExoMindWorkspace:
                 reinforce_selected=True,
                 lexical_scores=lexical_scores or None,
             )
+
+            from exomind.jev import filter_cards_with_jev, resolve_jev_config
+
+            jev_enabled, jev_timeout = resolve_jev_config(self.profile, cli_override=use_jev)
+            if jev_enabled:
+                filtered_cards, jev_report = filter_cards_with_jev(
+                    cleaned_query,
+                    decision.selected_cards,
+                    top_k=len(decision.selected_cards),
+                    timeout_s=jev_timeout,
+                )
+                decision.selected_cards = filtered_cards
+                decision.budget_dyn_used = sum(c.token_count for c in filtered_cards)
+                decision.jev_report = jev_report
+
+            # Git-sync-safe telemetry: reinforce ONLY final selected_cards in local SQLite (never dirty cards/*.md)
             for sc in decision.selected_cards:
                 self.sqlite_store.upsert_card(sc)
-                self.markdown_store.save_card(sc)
             return decision
         finally:
             pipeline.close()
@@ -803,6 +840,8 @@ class ExoMindWorkspace:
             "semantic": sum(1 for c in cards if c.tier == MemoryTier.SEMANTIC),
             "episodic": sum(1 for c in cards if c.tier == MemoryTier.EPISODIC),
         }
+        from exomind.jev import probe_jev_status
+
         return {
             "project_name": self.profile.project_name,
             "project_slug": self.profile.project_slug,
@@ -817,6 +856,7 @@ class ExoMindWorkspace:
             "tier_counts": tier_counts,
             "goals_count": len(self.profile.goals),
             "active_rules": [_card_raw_rule_text(c) for c in cards if c.tier == MemoryTier.RULE],
+            "jev": probe_jev_status(self.profile),
         }
 
 
@@ -882,6 +922,7 @@ def init_exomind_workspace(
         json.dumps({"active_project": profile.project_slug}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    _ensure_exomind_gitignore(exomind_root)
 
     from exomind.updater import init_version_state
 

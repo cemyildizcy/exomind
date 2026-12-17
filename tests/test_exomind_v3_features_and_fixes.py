@@ -514,7 +514,7 @@ def test_p1_5_p1_6_p2_1_p2_3_p2_5_p2_6_cli_ergonomics_and_edge_cases(tmp_path: P
     assert exomind_cli_main(["info"], output_fn=out.append) == 0
     info = json.loads(out[-1])
     assert info["package"] == "exomind"
-    assert info["version"] == __version__ == "0.4.0"
+    assert info["version"] == __version__ == "0.5.0"
 
     # P3-6: Closing a thread moves it cleanly under `## Closed Threads`
     upsert_thread(ws, "Webhook Retry", "In progress", status="open")

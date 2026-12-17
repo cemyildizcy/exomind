@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exomind"
-version = "0.4.0"
+version = "0.5.0"
 description = "ExoMind — A local second brain for your AI agents (plain Markdown + SQLite + native MCP)."
 readme = "README.md"
 license = { file = "LICENSE" }

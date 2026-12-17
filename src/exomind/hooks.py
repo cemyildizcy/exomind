@@ -1,4 +1,4 @@
-"""Automatic agent lifecycle hooks (`session-start`, `session-end`), stdin/transcript parsing, and hook installer."""
+"""Automatic agent lifecycle hooks (`session-start`, `user-prompt`, `post-tool`, `pre-compact`, `stop`, `session-end`), stdin/transcript parsing, and hook installer."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
@@ -32,6 +33,117 @@ _LINKS_TAIL_RE = re.compile(r"\n+##\s+(?:Bağlantılar|Links)\b.*\Z", re.DOTALL)
 _SUPERSEDED_SECTION_RE = re.compile(
     r"\n+##\s+(?:Superseded Rules|Geçersiz Kılınan Kurallar)\b.*\Z", re.DOTALL
 )
+
+_RULE_PROMPT_RE = re.compile(
+    r"(?:bundan\s+sonra|bunu\s+böyle\s+yapma|\basla\b|\bher\s+zaman\b|"
+    r"\bfrom\s+now\s+on\b|\bnever\b|\balways\b|\bstop\s+doing\b)",
+    re.IGNORECASE,
+)
+_RECALL_PROMPT_RE = re.compile(
+    r"(?:daha\s+önce|\bgeçen\b|ne\s+karar|nerede\s+kalmıştık|"
+    r"\bpreviously\b|\blast\s+time\b|what\s+did\s+we\s+decide)",
+    re.IGNORECASE,
+)
+_POST_TOOL_FILE_KEYS: tuple[str, ...] = (
+    "file_path",
+    "path",
+    "TargetFile",
+    "filename",
+    "target_file",
+    "notebook_path",
+)
+_MAX_SESSION_TOUCHED_FILES = 50
+
+
+def session_touched_path(ws: ExoMindWorkspace) -> Path:
+    """Return path to transient per-workspace edited-file tracker (`.exomind/<project>/session-touched.json`)."""
+    return ws.workspace_dir / "session-touched.json"
+
+
+def _normalize_touched_file(ws: ExoMindWorkspace, raw_path: str) -> str | None:
+    cleaned = raw_path.strip()
+    if not cleaned:
+        return None
+    p = Path(cleaned)
+    root = ws.project_root.resolve()
+    try:
+        if p.is_absolute():
+            resolved = p.resolve()
+            if resolved.is_relative_to(root):
+                rel = resolved.relative_to(root).as_posix()
+            else:
+                rel = resolved.as_posix()
+        else:
+            rel = p.as_posix()
+    except Exception:
+        rel = cleaned.replace("\\", "/")
+
+    while rel.startswith("./"):
+        rel = rel[2:]
+    if not rel:
+        return None
+    parts = [part for part in rel.split("/") if part]
+    if ".exomind" in parts:
+        return None
+    return rel
+
+
+def read_session_touched(ws: ExoMindWorkspace) -> dict[str, Any]:
+    """Read transient touched-files state safely (never raises on missing/corrupt JSON)."""
+    path = session_touched_path(ws)
+    default = {"session_id": None, "updated_at_utc": None, "files": []}
+    if not path.exists():
+        return default
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+    if not isinstance(data, dict):
+        return default
+    raw_files = data.get("files")
+    files = [str(f) for f in raw_files if isinstance(f, str) and f.strip()] if isinstance(raw_files, list) else []
+    return {
+        "session_id": str(data.get("session_id")).strip() if data.get("session_id") else None,
+        "updated_at_utc": str(data.get("updated_at_utc")).strip() if data.get("updated_at_utc") else None,
+        "files": files[:_MAX_SESSION_TOUCHED_FILES],
+    }
+
+
+def record_session_touched(
+    ws: ExoMindWorkspace,
+    files: Sequence[str],
+    *,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """Append repo-relative POSIX file paths (excluding `.exomind/`, deduped, max 50) to `session-touched.json`."""
+    state = read_session_touched(ws)
+    merged: list[str] = list(state["files"])
+    for raw in files:
+        if not isinstance(raw, str):
+            continue
+        norm = _normalize_touched_file(ws, raw)
+        if norm and norm not in merged:
+            merged.append(norm)
+    merged = merged[-_MAX_SESSION_TOUCHED_FILES:]
+    new_state = {
+        "session_id": (session_id.strip() if isinstance(session_id, str) and session_id.strip() else state["session_id"]),
+        "updated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "files": merged,
+    }
+    if merged:
+        path = session_touched_path(ws)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(new_state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return new_state
+
+
+def clear_session_touched(ws: ExoMindWorkspace) -> bool:
+    """Remove transient `session-touched.json` after session-end handoff completes."""
+    path = session_touched_path(ws)
+    if path.exists():
+        path.unlink()
+        return True
+    return False
 
 
 def resolve_exomind_command(*, force_python_module: bool = False) -> tuple[str, str, list[str]]:
@@ -379,7 +491,16 @@ def run_session_end(
         else:
             raise ValueError("session-end requires a non-empty --summary or a hook stdin JSON payload.")
 
-    merged_files = list(dict.fromkeys([*(f.strip() for f in files if f.strip()), *transcript_info.get("files", [])]))
+    touched_files = read_session_touched(ws).get("files", [])
+    merged_files = list(
+        dict.fromkeys(
+            [
+                *(f.strip() for f in files if f.strip()),
+                *transcript_info.get("files", []),
+                *touched_files,
+            ]
+        )
+    )
 
     stored_rules: list[str] = []
     for r in rules:
@@ -431,6 +552,7 @@ def run_session_end(
         facts=facts,
         threads=[t["title"] for t in updated_threads],
     )
+    clear_session_touched(ws)
 
     return {
         "project": ws.dialogue_id,
@@ -442,6 +564,224 @@ def run_session_end(
         "rules_stored": stored_rules,
         "facts_stored": stored_facts,
         "receipt": receipt,
+    }
+
+
+def run_user_prompt(
+    ws: ExoMindWorkspace,
+    *,
+    prompt: str = "",
+    budget: int = 240,
+    stdin_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Lightweight UserPromptSubmit hook: silent unless a rule/correction or past-context question is detected."""
+    if budget < 0:
+        raise ValueError(f"budget must be >= 0, got {budget}")
+
+    payload = stdin_payload or {}
+    effective_prompt = (
+        prompt.strip()
+        or str(payload.get("prompt") or payload.get("user_prompt") or payload.get("query") or "").strip()
+    )
+    if not effective_prompt:
+        return {
+            "project": ws.dialogue_id,
+            "triggered": False,
+            "rule_reminder": False,
+            "recalled_count": 0,
+            "tokens_used": 0,
+            "context_block": "",
+        }
+
+    rule_matched = bool(_RULE_PROMPT_RE.search(effective_prompt))
+    recall_matched = bool(_RECALL_PROMPT_RE.search(effective_prompt))
+    if not rule_matched and not recall_matched:
+        return {
+            "project": ws.dialogue_id,
+            "triggered": False,
+            "rule_reminder": False,
+            "recalled_count": 0,
+            "tokens_used": 0,
+            "context_block": "",
+        }
+
+    tok = TiktokenCounter("cl100k_base")
+    parts: list[str] = []
+    used_tokens = 0
+    recalled_items: list[dict[str, Any]] = []
+
+    if rule_matched:
+        if ws.profile.language == "tr":
+            reminder = (
+                '[ExoMind] Kalıcı kural/düzeltme algılandı: '
+                'hemen `exomind remember --rule "<kural>"` ile kaydet.'
+            )
+        else:
+            reminder = (
+                '[ExoMind] Permanent rule/correction detected: '
+                'save immediately with `exomind remember --rule "<rule>"`.'
+            )
+        parts.append(reminder)
+        used_tokens += tok.count_tokens(reminder)
+
+    if recall_matched:
+        rem_budget = max(0, budget - used_tokens)
+        if rem_budget >= 24:
+            dec = ws.recall(effective_prompt, arm_id="arm5", budget_total=rem_budget, max_rule_tokens=0)
+            lines: list[str] = []
+            for c in dec.selected_cards:
+                lines.append(f"- [{c.tier.value}] {c.text}")
+                recalled_items.append({"card_id": c.card_id, "tier": c.tier.value, "text": c.text})
+            if lines:
+                snippet = _truncate_at_boundary(tok, "\n".join(lines), rem_budget)
+                if snippet:
+                    block = f"### Recalled Context\n{snippet}"
+                    parts.append(block)
+                    used_tokens += tok.count_tokens(block)
+
+    context_block = "\n\n".join(parts)
+    return {
+        "project": ws.dialogue_id,
+        "triggered": bool(parts),
+        "rule_reminder": rule_matched,
+        "recalled_count": len(recalled_items),
+        "tokens_used": used_tokens,
+        "context_block": context_block,
+    }
+
+
+def run_pre_compact(
+    ws: ExoMindWorkspace,
+    *,
+    budget: int = 600,
+    stdin_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """PreCompact hook: emit compact checkpoint preserving active rules, open threads, latest handoff, and touched files."""
+    if budget < 0:
+        raise ValueError(f"budget must be >= 0, got {budget}")
+
+    payload = stdin_payload or {}
+    tok = TiktokenCounter("cl100k_base")
+    sections: list[str] = []
+    used_tokens = 0
+
+    def _try_add(title: str, body: str, max_section_tokens: int) -> None:
+        nonlocal used_tokens
+        cleaned = body.strip()
+        if not cleaned:
+            return
+        remaining = budget - used_tokens
+        if remaining <= 12:
+            return
+        cap = min(remaining, max_section_tokens)
+        header = f"### {title}\n"
+        header_toks = tok.count_tokens(header)
+        body_budget = max(0, cap - header_toks)
+        if body_budget <= 0:
+            return
+        snippet = _truncate_at_boundary(tok, cleaned, body_budget)
+        if not snippet:
+            return
+        block = header + snippet
+        sections.append(block)
+        used_tokens += tok.count_tokens(block)
+
+    # 1. Active M_rule (<= 250 tok)
+    if ws.rules_path.exists():
+        rules_body = _strip_md_for_prompt(
+            ws.rules_path.read_text(encoding="utf-8"), strip_superseded=True
+        )
+        _try_add("Invariant Rules (M_rule)", rules_body, 250)
+
+    # 2. Active Open Threads (<= 160 tok)
+    if ws.threads_path.exists():
+        threads_txt = _strip_md_for_prompt(ws.threads_path.read_text(encoding="utf-8"))
+        open_part = threads_txt.split("## Closed Threads", 1)[0].strip()
+        if "### " in open_part:
+            _try_add("Open Threads", open_part, 160)
+
+    # 3. Latest Last-Session card (<= 140 tok)
+    if ws.last_session_path.exists():
+        _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8"))
+        if cards:
+            _try_add("Latest Session Handoff", cards[0][1], 140)
+
+    # 4. Session touched files (<= 60 tok)
+    touched = read_session_touched(ws)
+    touched_files = list(touched.get("files", []))
+    if touched_files:
+        _try_add("Session Touched Files", "\n".join(f"- {f}" for f in touched_files), 60)
+
+    header = f"<!-- ExoMind Pre-Compact | project={ws.dialogue_id} | budget={used_tokens}/{budget} -->"
+    context_block = header + ("\n" + "\n\n".join(sections) if sections else "\n")
+
+    return {
+        "project": ws.dialogue_id,
+        "session_id": str(payload.get("session_id", "")).strip() or touched.get("session_id"),
+        "budget_total": budget,
+        "tokens_used": used_tokens,
+        "touched_files": touched_files,
+        "context_block": context_block,
+    }
+
+
+def run_stop(
+    ws: ExoMindWorkspace,
+    *,
+    stdin_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Noise-free Stop hook: never writes Last-Session/receipts; only warns if continuity hygiene is over limit."""
+    payload = stdin_payload or {}
+    if payload.get("stop_hook_active") is True:
+        return {
+            "project": ws.dialogue_id,
+            "skipped": True,
+            "reason": "stop_hook_active",
+            "over_limit": False,
+            "notice": "",
+        }
+    hygiene = measure_continuity_hygiene(ws)
+    over_limit = bool(hygiene.get("over_limit", False))
+    notice = str(hygiene.get("notice") or "") if over_limit else ""
+    return {
+        "project": ws.dialogue_id,
+        "skipped": False,
+        "over_limit": over_limit,
+        "notice": notice,
+    }
+
+
+def run_post_tool(
+    ws: ExoMindWorkspace,
+    *,
+    files: Sequence[str] = (),
+    stdin_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Silent PostToolUse hook: records edited/written file paths into `session-touched.json`."""
+    payload = stdin_payload or {}
+    candidates: list[str] = [f for f in files if isinstance(f, str) and f.strip()]
+
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, dict):
+        for key in _POST_TOOL_FILE_KEYS:
+            val = tool_input.get(key)
+            if isinstance(val, str) and val.strip():
+                candidates.append(val.strip())
+
+    for key in _POST_TOOL_FILE_KEYS:
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            candidates.append(val.strip())
+
+    sid = str(payload.get("session_id")).strip() if payload.get("session_id") else None
+    before = len(read_session_touched(ws)["files"])
+    state = record_session_touched(ws, candidates, session_id=sid) if candidates else read_session_touched(ws)
+    added = max(0, len(state["files"]) - before)
+    return {
+        "project": ws.dialogue_id,
+        "session_id": state.get("session_id"),
+        "added_count": added,
+        "files": state["files"],
     }
 
 
@@ -464,8 +804,8 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
             f"2. **Kuralları Anında Kaydet:** Kullanıcı kalıcı bir kural söylediğinde veya seni düzelttiğinde hemen kaydet: "
             f"`{cli_cmd} remember --rule \"<kural>\"` (eskiyi değiştirmek için `{cli_cmd} supersede <id> \"<yeni kural>\"`). "
             "Tek seferlik istekleri kalıcı kural yapma.\n"
-            "3. **Anlamlı İşi Kapat:** Önemli bir iş bitince son yanıttan önce somut bir devir kaydı yaz "
-            "(asla genel \"dosyalar güncellendi\" yazma):\n"
+            "3. **Yaşam Döngüsü Hook'ları (6 Hook):** Desteklenen ajanlarda `session-start`, `user-prompt`, `post-tool`, `pre-compact`, `stop` ve `session-end` otomatik çalışır; "
+            "önemli bir iş bitince son yanıttan önce somut bir devir kaydı yaz (asla genel \"dosyalar güncellendi\" yazma):\n"
             f"   `{cli_cmd} hook session-end{proj_flag} --summary \"<ne değişti ve neden>\" --decision \"<temel karar>\" "
             "--thread \"<Konu>: <güncel durum>\" --file <yol>`\n"
             f"4. **Konu Yönetimi:** Biten konuları `{cli_cmd} thread close \"<Konu>\" --note \"<sonuç>\"` ile kapat; "
@@ -480,8 +820,8 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
         f"2. **Capture Rules Immediately:** When the user states a permanent constraint or corrects you, save it right away: "
         f"`{cli_cmd} remember --rule \"<rule>\"` (or `{cli_cmd} supersede <id> \"<new rule>\"` to replace an old one). "
         "Never turn one-off requests into permanent rules.\n"
-        "3. **Close Meaningful Work:** Before your final reply on non-trivial work, record a concrete handoff "
-        "(never generic \"updated files\"):\n"
+        "3. **Lifecycle Hooks (6 Hooks) & Closeout:** Supported agents wire `session-start`, `user-prompt`, `post-tool`, `pre-compact`, `stop`, and `session-end` automatically; "
+        "before your final reply on non-trivial work, record a concrete handoff (never generic \"updated files\"):\n"
         f"   `{cli_cmd} hook session-end{proj_flag} --summary \"<what changed & why>\" --decision \"<key decision>\" "
         "--thread \"<Topic>: <current state>\" --file <path>`\n"
         f"4. **Manage Threads:** Close completed topics with `{cli_cmd} thread close \"<Topic>\" --note \"<outcome>\"`. "
@@ -505,31 +845,28 @@ def _install_claude_hooks(
         data = {}
 
     hooks = data.setdefault("hooks", {})
-    start_cmd = f"{cli_cmd} hook session-start{proj_flag}"
-    end_cmd = f"{cli_cmd} hook session-end{proj_flag}"
 
-    def _upsert_hook_event(event_name: str, cmd: str) -> None:
+    def _upsert_hook_event(event_name: str, cmd: str, matcher: str = "") -> None:
         entries = hooks.setdefault(event_name, [])
         # Replace any existing ExoMind hook entry cleanly instead of duplicating
         for entry in entries:
             for h in entry.get("hooks", []):
                 if "exomind hook" in str(h.get("command", "")):
                     h["command"] = cmd
+                    entry["matcher"] = matcher
                     return
-        entries.append({"matcher": "", "hooks": [{"type": "command", "command": cmd}]})
+        entries.append({"matcher": matcher, "hooks": [{"type": "command", "command": cmd}]})
 
-    # Clean up legacy noisy Stop checkpoint hook if present
-    if "Stop" in hooks and isinstance(hooks["Stop"], list):
-        hooks["Stop"] = [
-            e
-            for e in hooks["Stop"]
-            if not any("exomind hook" in str(h.get("command", "")) for h in e.get("hooks", []))
-        ]
-        if not hooks["Stop"]:
-            del hooks["Stop"]
-
-    _upsert_hook_event("SessionStart", start_cmd)
-    _upsert_hook_event("SessionEnd", end_cmd)
+    _upsert_hook_event("SessionStart", f"{cli_cmd} hook session-start{proj_flag}")
+    _upsert_hook_event("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag}")
+    _upsert_hook_event(
+        "PostToolUse",
+        f"{cli_cmd} hook post-tool{proj_flag}",
+        matcher="Edit|Write|MultiEdit|NotebookEdit",
+    )
+    _upsert_hook_event("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag}")
+    _upsert_hook_event("Stop", f"{cli_cmd} hook stop{proj_flag}")
+    _upsert_hook_event("SessionEnd", f"{cli_cmd} hook session-end{proj_flag}")
     settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     claude_md = base_dir / "CLAUDE.md"
@@ -648,11 +985,19 @@ def _install_hermes_hooks(
     yaml_path = base_dir / ".hermes" / "exomind-hooks.yaml"
     yaml_path.parent.mkdir(parents=True, exist_ok=True)
     start_lit = json.dumps(f"{cli_cmd} hook session-start{proj_flag}")
+    prompt_lit = json.dumps(f"{cli_cmd} hook user-prompt{proj_flag}")
+    post_tool_lit = json.dumps(f"{cli_cmd} hook post-tool{proj_flag}")
+    pre_compact_lit = json.dumps(f"{cli_cmd} hook pre-compact{proj_flag}")
+    stop_lit = json.dumps(f"{cli_cmd} hook stop{proj_flag}")
     end_lit = json.dumps(f"{cli_cmd} hook session-end{proj_flag}")
     content = (
         "name: exomind-memory\n"
         "hooks:\n"
         f"  session_start: {start_lit}\n"
+        f"  user_prompt: {prompt_lit}\n"
+        f"  post_tool: {post_tool_lit}\n"
+        f"  pre_compact: {pre_compact_lit}\n"
+        f"  stop: {stop_lit}\n"
         f"  session_end: {end_lit}\n"
     )
     yaml_path.write_text(content, encoding="utf-8")

@@ -34,7 +34,7 @@ def _init_project(tmp_path: Path, *, obsidian: bool = False, lang: str = "en") -
 
 
 def test_version_bumped_to_0_3_x() -> None:
-    assert __version__ == "0.4.0"
+    assert __version__ == "0.5.0"
 
 
 def test_obsidian_vs_no_obsidian_init_modes(tmp_path: Path) -> None:
@@ -124,9 +124,8 @@ def test_hooks_session_start_end_receipt_install_and_doctor(tmp_path: Path) -> N
     assert exomind_cli_main(["hooks", "install", "--agent", "all", "--dir", str(tmp_path)], output_fn=lambda _: None) == 0
     assert "# Custom User Header" in agents_md.read_text(encoding="utf-8")
     settings = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert len(settings["hooks"]["SessionStart"]) == 1
-    assert len(settings["hooks"]["SessionEnd"]) == 1
-    assert "Stop" not in settings["hooks"]
+    for ev in ("SessionStart", "UserPromptSubmit", "PostToolUse", "PreCompact", "Stop", "SessionEnd"):
+        assert len(settings["hooks"][ev]) == 1
 
     # 2. Run session-end hook with rule, fact, thread, decision, file
     out.clear()
