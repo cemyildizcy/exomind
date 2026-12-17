@@ -3,7 +3,7 @@
   "name": "io.github.cemyildizcy/exomind",
   "title": "ExoMind",
   "description": "Local-first second brain for AI agents (Markdown + SQLite + 10-tool stdio MCP server)",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "repository": {
     "url": "https://github.com/cemyildizcy/exomind",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "exomind",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
