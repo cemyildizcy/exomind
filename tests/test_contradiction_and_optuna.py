@@ -184,7 +184,8 @@ class TestContradictionVerifierAndIsolation:
         assert res_low.nli_scores["r_sugar"] == pytest.approx(0.41)
 
     def test_lazy_nli_scorer_with_mocked_transformers(self) -> None:
-        import torch
+        torch = pytest.importorskip("torch")
+        pytest.importorskip("transformers")
 
         scorer = LazyNLIScorer(device="cpu")
         mock_tok = MagicMock()
@@ -422,7 +423,7 @@ class TestLLMBackends:
         assert backend._model is None
 
         # Inject mock tokenizer & model to verify generation path without GPU download
-        import torch
+        torch = pytest.importorskip("torch")
 
         mock_tok = MagicMock()
         mock_tok.chat_template = None
