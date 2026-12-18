@@ -43,6 +43,9 @@ _ARCHIVED_FOOTER_RE = re.compile(
     r"\n*_Archived \d+ older session card\(s\) to `[^`]+`\._\s*$",
     re.MULTILINE,
 )
+_ARCHIVED_THREADS_FOOTER_RE = re.compile(
+    r"^_Archived closed threads to `[^`]+`\._$"
+)
 _TR_ASCII_MAP = str.maketrans({
     "ç": "c",
     "Ç": "c",
@@ -149,6 +152,86 @@ def _split_session_cards(text: str) -> tuple[str, list[tuple[str, str]]]:
         preamble,
     ).rstrip()
     return preamble, [(sid, "\n".join(clines).rstrip()) for sid, clines in cards]
+
+
+def _render_last_session_text(
+    preamble: str,
+    kept_cards: Sequence[tuple[str, str]],
+    archived_count: int,
+    archive_filename: str,
+) -> str:
+    """Render Last-Session.md content from preamble, kept cards, and optional archival footer."""
+    parts = [preamble] if preamble else []
+    parts.extend(blk for _, blk in kept_cards)
+    if archived_count > 0:
+        parts.append(f"_Archived {archived_count} older session card(s) to `archive/{archive_filename}`._")
+    return "\n\n".join(parts) + "\n"
+
+
+def _is_thread_archive_pointer(stripped_line: str) -> bool:
+    """Return True for archival pointer bullets under Closed Threads that must stay in Threads.md."""
+    if not stripped_line.startswith(("- ", "* ")):
+        return False
+    return any(token in stripped_line for token in ("archive/", "Arşiv/", "Eski arşiv:"))
+
+
+def _parse_closed_threads_for_archive(
+    closed_body: str,
+) -> tuple[list[str], list[str]]:
+    """Extract archivable closed thread items (### blocks or plain bullets) and preserved pointer lines."""
+    closed_items: list[str] = []
+    preserved_pointers: list[str] = []
+    current_block: list[str] = []
+    saw_blank_in_block = False
+
+    def _flush_block() -> None:
+        nonlocal current_block, saw_blank_in_block
+        if current_block:
+            blk = "\n".join(current_block).rstrip()
+            if blk:
+                closed_items.append(blk)
+            current_block = []
+            saw_blank_in_block = False
+
+    for line in closed_body.splitlines():
+        stripped = line.strip()
+        if _ARCHIVED_THREADS_FOOTER_RE.match(stripped):
+            _flush_block()
+            continue
+        if stripped.startswith("### "):
+            _flush_block()
+            current_block = [line.rstrip()]
+            saw_blank_in_block = False
+            continue
+        if current_block:
+            if not stripped:
+                saw_blank_in_block = True
+                current_block.append("")
+                continue
+            if _is_thread_archive_pointer(stripped):
+                _flush_block()
+                preserved_pointers.append(line.rstrip())
+                continue
+            if (
+                saw_blank_in_block
+                and stripped.startswith(("- ", "* "))
+                and not stripped.startswith(("- **", "* **"))
+                and not line.startswith((" ", "\t"))
+            ):
+                _flush_block()
+                closed_items.append(line.rstrip())
+                continue
+            saw_blank_in_block = False
+            current_block.append(line.rstrip())
+        else:
+            if stripped.startswith(("- ", "* ")):
+                if _is_thread_archive_pointer(stripped):
+                    preserved_pointers.append(line.rstrip())
+                else:
+                    closed_items.append(line.rstrip())
+
+    _flush_block()
+    return closed_items, preserved_pointers
 
 
 def _parse_existing_card_fields(block: str) -> tuple[list[str], list[str], str, list[str]]:
@@ -536,11 +619,14 @@ def measure_continuity_hygiene(ws: ExoMindWorkspace) -> dict[str, Any]:
     ls_card_count = len(ls_cards)
 
     threads_text = ws.threads_path.read_text(encoding="utf-8", errors="replace") if ws.threads_path.exists() else ""
-    threads_chars = len(threads_text)
+    open_part = threads_text.split("## Closed Threads", 1)[0] if threads_text else ""
+    threads_chars = len(open_part)
     parsed_threads = parse_threads(threads_text) if threads_text else []
     open_threads_count = sum(1 for t in parsed_threads if t.section == "open")
 
-    ls_over = ls_card_count > HYGIENE_LAST_SESSION_MAX_CARDS or ls_chars > HYGIENE_LAST_SESSION_MAX_CHARS
+    ls_over = ls_card_count > HYGIENE_LAST_SESSION_MAX_CARDS or (
+        ls_card_count > 1 and ls_chars > HYGIENE_LAST_SESSION_MAX_CHARS
+    )
     threads_over = threads_chars > HYGIENE_THREADS_MAX_CHARS or open_threads_count > HYGIENE_OPEN_THREADS_MAX
 
     over_limit: list[str] = []
@@ -724,47 +810,105 @@ def record_receipt(
 def compact_workspace(
     ws: ExoMindWorkspace,
     *,
-    keep: int = 5,
+    keep: int = HYGIENE_LAST_SESSION_MAX_CARDS,
+    max_chars: int | None = HYGIENE_LAST_SESSION_MAX_CHARS,
+    archive_closed_threads: bool = True,
     dry_run: bool = False,
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Archive older Last-Session.md cards into `archive/` without deleting any text."""
+    """Non-destructively archive older Last-Session.md cards and closed Threads.md items into `archive/`."""
     if keep < 1:
         raise ValueError(f"keep must be >= 1, got {keep}")
-    if not ws.last_session_path.exists():
-        return {"archived_count": 0, "kept_count": 0, "dry_run": dry_run, "archive_path": None}
 
-    existing = ws.last_session_path.read_text(encoding="utf-8")
-    preamble, cards = _split_session_cards(existing)
-    if len(cards) <= keep:
-        return {
-            "archived_count": 0,
-            "kept_count": len(cards),
-            "dry_run": dry_run,
-            "archive_path": None,
-        }
-
-    kept_cards = cards[:keep]
-    to_archive = cards[keep:]
     dt = _now(now_dt)
-    archive_path = ws.archive_dir / f"Last-Session-{dt.strftime('%Y-%m')}.md"
+    month_tag = dt.strftime("%Y-%m")
+    ls_archive_name = f"Last-Session-{month_tag}.md"
+    ls_archive_path = ws.archive_dir / ls_archive_name
 
-    if not dry_run:
-        ws.archive_dir.mkdir(parents=True, exist_ok=True)
-        if not archive_path.exists():
-            archive_path.write_text(f"# Archived Sessions ({dt.strftime('%Y-%m')})\n\n", encoding="utf-8")
-        with archive_path.open("a", encoding="utf-8") as fh:
-            for _, blk in to_archive:
-                fh.write(blk + "\n\n")
+    archived_count = 0
+    kept_count = 0
+    ls_archive_out: str | None = None
 
-        parts = [preamble] if preamble else []
-        parts.extend(blk for _, blk in kept_cards)
-        parts.append(f"_Archived {len(to_archive)} older session card(s) to `archive/{archive_path.name}`._")
-        ws.last_session_path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+    if ws.last_session_path.exists():
+        existing = ws.last_session_path.read_text(encoding="utf-8")
+        preamble, cards = _split_session_cards(existing)
+        kept_cards = list(cards[:keep])
+        to_archive = list(cards[keep:])
+
+        if max_chars is not None and max_chars > 0:
+            while (
+                len(kept_cards) > 1
+                and len(_render_last_session_text(preamble, kept_cards, len(to_archive), ls_archive_name)) > max_chars
+            ):
+                to_archive.insert(0, kept_cards.pop())
+
+        archived_count = len(to_archive)
+        kept_count = len(kept_cards)
+
+        if to_archive:
+            ls_archive_out = str(ls_archive_path)
+            if not dry_run:
+                ws.archive_dir.mkdir(parents=True, exist_ok=True)
+                if not ls_archive_path.exists():
+                    ls_archive_path.write_text(f"# Archived Sessions ({month_tag})\n\n", encoding="utf-8")
+                with ls_archive_path.open("a", encoding="utf-8") as fh:
+                    for _, blk in to_archive:
+                        fh.write(blk + "\n\n")
+
+                ws.last_session_path.write_text(
+                    _render_last_session_text(preamble, kept_cards, len(to_archive), ls_archive_name),
+                    encoding="utf-8",
+                )
+
+    closed_count = 0
+    threads_arch_path = ws.archive_dir / f"Threads-{month_tag}.md"
+    threads_archive_out: str | None = None
+
+    if archive_closed_threads and ws.threads_path.exists():
+        threads_text = ws.threads_path.read_text(encoding="utf-8")
+        closed_hdr_match = re.search(r"(?m)^##\s+Closed Threads\b.*$", threads_text)
+        if closed_hdr_match is not None:
+            before_closed = threads_text[: closed_hdr_match.end()]
+            after_hdr = threads_text[closed_hdr_match.end() :]
+            next_h2 = re.search(r"(?m)^##\s+", after_hdr)
+            if next_h2 is not None:
+                closed_body = after_hdr[: next_h2.start()]
+                tail_after_closed = after_hdr[next_h2.start() :]
+            else:
+                closed_body = after_hdr
+                tail_after_closed = ""
+
+            closed_items, preserved_pointers = _parse_closed_threads_for_archive(closed_body)
+            closed_count = len(closed_items)
+            if closed_count > 0:
+                threads_archive_out = str(threads_arch_path)
+                if not dry_run:
+                    ws.archive_dir.mkdir(parents=True, exist_ok=True)
+                    if not threads_arch_path.exists():
+                        threads_arch_path.write_text(
+                            f"# Archived Closed Threads ({month_tag})\n\n",
+                            encoding="utf-8",
+                        )
+                    with threads_arch_path.open("a", encoding="utf-8") as fh:
+                        for item_blk in closed_items:
+                            fh.write(item_blk.rstrip() + "\n\n")
+
+                    closed_replacement_lines: list[str] = []
+                    if preserved_pointers:
+                        closed_replacement_lines.extend(p.rstrip() for p in preserved_pointers)
+                    closed_replacement_lines.append(
+                        f"_Archived closed threads to `archive/{threads_arch_path.name}`._"
+                    )
+                    rebuilt = before_closed.rstrip() + "\n\n" + "\n".join(closed_replacement_lines)
+                    if tail_after_closed.strip():
+                        rebuilt += "\n\n" + tail_after_closed.strip()
+                    ws.threads_path.write_text(rebuilt.rstrip() + "\n", encoding="utf-8")
 
     return {
-        "archived_count": len(to_archive),
-        "kept_count": len(kept_cards),
+        "archived_count": archived_count,
+        "kept_count": kept_count,
         "dry_run": dry_run,
-        "archive_path": str(archive_path),
+        "archive_path": ls_archive_out,
+        "archived_closed_threads": closed_count,
+        "threads_archive_path": threads_archive_out,
     }

@@ -860,10 +860,16 @@ def _cmd_compact(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
         output_fn(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         prefix = "[dry-run] " if res["dry_run"] else ""
-        output_fn(
+        msg = (
             f"{prefix}Compacted Last-Session.md: archived={res['archived_count']}, kept={res['kept_count']}"
             + (f" -> {res['archive_path']}" if res["archive_path"] else "")
         )
+        if res.get("archived_closed_threads", 0) > 0:
+            msg += (
+                f"; archived_closed_threads={res['archived_closed_threads']} -> "
+                f"{res['threads_archive_path']}"
+            )
+        output_fn(msg)
     return 0
 
 

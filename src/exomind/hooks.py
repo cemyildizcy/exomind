@@ -12,9 +12,11 @@ from typing import Any, Literal, Sequence
 
 from cogmem.tokenization import TiktokenCounter
 from exomind.continuity import (
+    HYGIENE_LAST_SESSION_MAX_CARDS,
     _normalize_session_id,
     _split_session_cards,
     append_daily_log,
+    compact_workspace,
     measure_continuity_hygiene,
     record_receipt,
     upsert_last_session_card,
@@ -553,6 +555,7 @@ def run_session_end(
         facts=facts,
         threads=[t["title"] for t in updated_threads],
     )
+    auto_compact = compact_workspace(ws, keep=HYGIENE_LAST_SESSION_MAX_CARDS)
     clear_session_touched(ws)
 
     from exomind.portable import maybe_auto_export
@@ -565,6 +568,7 @@ def run_session_end(
         "summary": resolved_summary,
         "daily_log": str(daily_path),
         "last_session": session_card,
+        "auto_compact": auto_compact,
         "threads_updated": updated_threads,
         "rules_stored": stored_rules,
         "facts_stored": stored_facts,

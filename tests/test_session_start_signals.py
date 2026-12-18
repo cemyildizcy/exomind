@@ -9,8 +9,16 @@ from unittest.mock import patch
 import pytest
 
 from exomind.cli import main as cli_main
-from exomind.continuity import upsert_last_session_card, upsert_thread
-from exomind.hooks import run_session_start
+from exomind.continuity import (
+    HYGIENE_LAST_SESSION_MAX_CARDS,
+    HYGIENE_LAST_SESSION_MAX_CHARS,
+    close_thread,
+    compact_workspace,
+    measure_continuity_hygiene,
+    upsert_last_session_card,
+    upsert_thread,
+)
+from exomind.hooks import run_session_end, run_session_start
 from exomind.onboarding import ExoMindProfile, init_exomind_workspace
 from exomind.updater import dismiss_update_version, read_version_state, write_version_state
 
@@ -119,3 +127,142 @@ def test_cli_session_start_json_exposes_hygiene_and_update_fields(
     assert "hygiene_notice" in data
     assert "hygiene" in data
     assert "update_notice" in data
+
+
+def test_compact_workspace_enforces_char_budget_and_clears_hygiene_notice(tmp_path: Path) -> None:
+    ws = _init_ws(tmp_path)
+
+    # Insert 5 verbose cards (~800 chars each, total > 3,500 chars)
+    long_detail = "Detailed architectural verification and benchmark telemetry notes. " * 11
+    for i in range(5):
+        upsert_last_session_card(
+            ws,
+            f"Verbose session {i}: {long_detail}",
+            session_id=f"verbose-{i}",
+            decisions=[f"Decision {i}: maintain strict char budget across continuity files."],
+        )
+
+    ls_before = ws.last_session_path.read_text(encoding="utf-8")
+    assert len(ls_before) > 3500
+
+    res_before = run_session_start(ws, budget=1000)
+    assert res_before["hygiene_notice"] is not None
+    assert "Last-Session.md" in res_before["hygiene"]["over_limit"]
+
+    # Compact with keep=5 must still trim oldest cards to stay <= HYGIENE_LAST_SESSION_MAX_CHARS
+    comp = compact_workspace(ws, keep=HYGIENE_LAST_SESSION_MAX_CARDS)
+    assert comp["archived_count"] >= 1
+    assert comp["kept_count"] >= 1
+    assert comp["archive_path"] is not None
+    assert Path(comp["archive_path"]).exists()
+
+    ls_after = ws.last_session_path.read_text(encoding="utf-8")
+    assert len(ls_after) <= HYGIENE_LAST_SESSION_MAX_CHARS
+    assert "_Archived " in ls_after
+
+    res_after = run_session_start(ws, budget=1000)
+    assert res_after["hygiene_notice"] is None
+    assert res_after["hygiene"]["over_limit"] == []
+
+    # Even if a single newest card exceeds HYGIENE_LAST_SESSION_MAX_CHARS, compacting cannot shrink it further
+    ws_single = _init_ws(tmp_path / "single")
+    upsert_last_session_card(ws_single, "Huge single card: " + ("x" * 3400), session_id="huge-1")
+    hyg_single = measure_continuity_hygiene(ws_single)
+    assert hyg_single["last_session_cards"] == 1
+    assert hyg_single["notice"] is None
+
+
+def test_session_end_auto_compacts_last_session_and_prevents_hygiene_bloat(tmp_path: Path) -> None:
+    ws = _init_ws(tmp_path)
+
+    for i in range(7):
+        res = run_session_end(
+            ws,
+            summary=f"Completed milestone {i} with full integration coverage and verified runtime metrics.",
+            session_id=f"auto-sess-{i}",
+            decisions=[f"Keep automated continuity check {i} enabled."],
+            files=[f"src/module_{i}.py"],
+        )
+        assert "auto_compact" in res
+
+    ls_text = ws.last_session_path.read_text(encoding="utf-8")
+    assert len(ls_text) <= HYGIENE_LAST_SESSION_MAX_CHARS
+
+    hyg = measure_continuity_hygiene(ws)
+    assert hyg["last_session_cards"] <= HYGIENE_LAST_SESSION_MAX_CARDS
+    assert hyg["last_session_chars"] <= HYGIENE_LAST_SESSION_MAX_CHARS
+
+    archive_files = list(ws.archive_dir.glob("Last-Session-*.md"))
+    assert len(archive_files) == 1
+    arch_text = archive_files[0].read_text(encoding="utf-8")
+    assert "Completed milestone 0" in arch_text
+    assert "Completed milestone 1" in arch_text
+    assert "_Archived " not in arch_text
+
+    start_res = run_session_start(ws, budget=1000)
+    assert start_res["hygiene_notice"] is None
+    assert "Memory hygiene:" not in start_res["context_block"]
+
+
+def test_closed_threads_hygiene_measurement_and_idempotent_archival(tmp_path: Path) -> None:
+    ws = _init_ws(tmp_path)
+
+    for i in range(4):
+        upsert_thread(
+            ws,
+            f"Thread {i}",
+            "Detailed implementation state for subsystem migration and validation. " * 4,
+            owner="dev",
+            next_step="Finalize rollout",
+        )
+
+    before_close = measure_continuity_hygiene(ws)
+    close_thread(ws, "Thread 0", note="Shipped to production")
+    close_thread(ws, "Thread 1", note="Verified telemetry")
+    after_close = measure_continuity_hygiene(ws)
+
+    # Closing threads immediately reduces active/open threads_chars
+    assert after_close["open_threads_count"] == 2
+    assert after_close["threads_chars"] < before_close["threads_chars"]
+
+    # Also add a plain closed bullet and archival pointer lines under ## Closed Threads
+    current_threads = ws.threads_path.read_text(encoding="utf-8")
+    ws.threads_path.write_text(
+        current_threads.rstrip()
+        + "\n\n- Plain legacy closed item\n- Legacy pointer: `archive/Threads-2025-12.md`\n",
+        encoding="utf-8",
+    )
+
+    comp1 = compact_workspace(ws, keep=HYGIENE_LAST_SESSION_MAX_CARDS)
+    assert comp1["archived_closed_threads"] == 3
+    assert comp1["threads_archive_path"] is not None
+    threads_arch = Path(comp1["threads_archive_path"])
+    assert threads_arch.exists()
+
+    arch_text = threads_arch.read_text(encoding="utf-8")
+    assert "### Thread 0" in arch_text
+    assert "### Thread 1" in arch_text
+    assert "- Plain legacy closed item" in arch_text
+    assert "Legacy pointer:" not in arch_text
+
+    updated_threads = ws.threads_path.read_text(encoding="utf-8")
+    assert "### Thread 2" in updated_threads
+    assert "### Thread 3" in updated_threads
+    assert "### Thread 0" not in updated_threads
+    assert "- Plain legacy closed item" not in updated_threads
+    assert "- Legacy pointer: `archive/Threads-2025-12.md`" in updated_threads
+    assert "_Archived closed threads to `archive/" in updated_threads
+
+    # Repeated compaction must be strictly idempotent (must not re-archive pointer or footer)
+    comp2 = compact_workspace(ws, keep=HYGIENE_LAST_SESSION_MAX_CARDS)
+    assert comp2["archived_closed_threads"] == 0
+    assert comp2["threads_archive_path"] is None
+    assert threads_arch.read_text(encoding="utf-8") == arch_text
+    assert ws.threads_path.read_text(encoding="utf-8") == updated_threads
+
+    # CLI compact output surfaces closed thread archival when items are archived
+    close_thread(ws, "Thread 2", note="Closed for CLI check")
+    cli_out: list[str] = []
+    rc = cli_main(["compact", "--dir", str(tmp_path)], output_fn=cli_out.append)
+    assert rc == 0
+    assert "archived_closed_threads=1" in "\n".join(cli_out)
