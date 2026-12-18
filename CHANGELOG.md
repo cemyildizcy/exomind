@@ -4,6 +4,18 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-18
+
+### Added
+- **Incremental Vault & Knowledge Markdown FTS5 Recall (`exomind.vault_index`):**
+  - Added `vault_docs` and `vault_docs_fts` (`tokenize='unicode61 remove_diacritics 2'`) SQLite FTS5 tables in `SQLiteFTSStore` with weighted BM25 scoring across path/title/headings/body/folded text.
+  - Added `discover_vault_markdown_files`, `sync_vault_docs` (incremental `mtime_ns` + `size_bytes` skip so unchanged files are never re-read from disk, with in-place pruning of `.git`, `.exomind`, `node_modules`, `.venv`, build/cache artifacts, and `archive`/`arşiv`/`900-Archive` folders), and `search_vault_docs` with 15s TTL auto-sync.
+  - Implemented `fold_turkish_ascii` (NFC/NFKD diacritic stripping plus Turkish `ç/ğ/ı/İ/ö/ş/ü/â/î/û` folding), EN/TR filler-word filtering, FTS5 prefix & Turkish inflection matching, and enhanced `_build_fts_query` for `cards_fts`.
+  - Exposed `VaultDocHit` on `GateDecision.vault_hits` and wired `vault_notes` into `ExoMindWorkspace.recall()`, `sync_workspace()`, `exomind recall` (text + `--json`), MCP `exomind_recall` (and `/v1/recall`), `UserPromptSubmit` hook context, and the generated agent memory protocol.
+
+### Fixed
+- **Windows Backslash Regex Safety (`exomind.continuity`):** Replaced raw string replacement in `upsert_thread` and `close_thread` `pattern.sub(...)` calls with a lambda replacement so Windows paths containing `\U`, `\t`, `\n`, or `\x` never raise `re.error`.
+
 ## [0.6.1] - 2026-12-18
 
 ### Added

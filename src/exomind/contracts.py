@@ -79,6 +79,15 @@ class MCDMScoreBreakdown:
 
 
 @dataclass
+class VaultDocHit:
+    path: str
+    title: str
+    snippet: str
+    score: float
+    token_count: int = 0
+
+
+@dataclass
 class GateDecision:
     arm_id: Literal["arm1", "arm2", "arm3", "arm4", "arm5"]
     budget_total: int
@@ -92,6 +101,7 @@ class GateDecision:
     latency_ms: float
     ppr_pruned_bplan: bool = False
     jev_report: dict[str, Any] | None = None
+    vault_hits: list[VaultDocHit] = field(default_factory=list)
 
 
 @dataclass

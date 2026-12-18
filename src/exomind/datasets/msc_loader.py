@@ -88,7 +88,7 @@ def download_msc(
             continue
         req = urllib.request.Request(
             MSC_PARQUET_URLS[split],
-            headers={"User-Agent": "exomind/0.6.1 (TUBITAK-2209A research)"},
+            headers={"User-Agent": "exomind/0.6.2 (TUBITAK-2209A research)"},
         )
         with urllib.request.urlopen(req, timeout=120) as resp:
             dest.write_bytes(resp.read())

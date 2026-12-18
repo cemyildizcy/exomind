@@ -374,6 +374,7 @@ class ExoMindWorkspace:
             SQLiteFTSStore(self.sqlite_path) if connect_db else None
         )
         self.markdown_store = MarkdownCardStore(self.cards_dir)
+        self._last_vault_sync_mono: float | None = None
 
     @property
     def sqlite_store(self) -> SQLiteFTSStore:
@@ -738,6 +739,10 @@ class ExoMindWorkspace:
         if max_rule_tokens < 0:
             raise ValueError(f"max_rule_tokens must be >= 0, got {max_rule_tokens}")
 
+        from exomind.vault_index import search_vault_docs
+
+        vault_hits = search_vault_docs(self, cleaned_query, limit=5)
+
         all_cards = self.sqlite_store.get_causal_cards(
             dialogue_id=self.dialogue_id,
             query_ts_hours=1e12,
@@ -757,6 +762,7 @@ class ExoMindWorkspace:
                 ranked_breakdowns=[],
                 latency_ms=0.0,
                 ppr_pruned_bplan=False,
+                vault_hits=vault_hits,
             )
 
         max_idx = max(int(c.metadata.get("turn_index", 0)) for c in all_cards)
@@ -835,6 +841,7 @@ class ExoMindWorkspace:
             # Git-sync-safe telemetry: reinforce ONLY final selected_cards in local SQLite (never dirty cards/*.md)
             for sc in decision.selected_cards:
                 self.sqlite_store.upsert_card(sc)
+            decision.vault_hits = vault_hits
             return decision
         finally:
             pipeline.close()

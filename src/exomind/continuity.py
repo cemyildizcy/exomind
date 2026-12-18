@@ -391,7 +391,7 @@ def upsert_thread(
             else:
                 replaced = stripped + f"\n\n{section_header}\n\n{new_block}"
         else:
-            replaced = pattern.sub(new_block + "\n\n", existing, count=1)
+            replaced = pattern.sub(lambda _m: new_block + "\n\n", existing, count=1)
         replaced = re.sub(r"\n{3,}", "\n\n", replaced).rstrip() + "\n"
         ws.threads_path.write_text(replaced, encoding="utf-8")
         return {"title": clean_title, "status": status, "action": "updated"}
@@ -541,7 +541,7 @@ def close_thread(
                 pattern = re.compile(
                     rf"(?ms)^###\s+{re.escape(matched_closed.title)}\s*$.*?(?=^##\s+|^###\s+|\Z)"
                 )
-                updated_text = pattern.sub(new_block + "\n\n", existing, count=1)
+                updated_text = pattern.sub(lambda _m: new_block + "\n\n", existing, count=1)
                 updated_text = re.sub(r"\n{3,}", "\n\n", updated_text).rstrip() + "\n"
                 ws.threads_path.write_text(updated_text, encoding="utf-8")
                 return {

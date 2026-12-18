@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "0.6.1"
+__version__ = "0.6.2"
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ExoMindProfile": ("exomind.onboarding", "ExoMindProfile"),
@@ -71,6 +71,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "CausalQuery": ("exomind.contracts", "CausalQuery"),
     "MCDMScoreBreakdown": ("exomind.contracts", "MCDMScoreBreakdown"),
     "GateDecision": ("exomind.contracts", "GateDecision"),
+    "VaultDocHit": ("exomind.contracts", "VaultDocHit"),
     "ContradictionCheckResult": ("exomind.contracts", "ContradictionCheckResult"),
     "DialogueTurn": ("exomind.contracts", "DialogueTurn"),
     "DialogueBenchmarkSample": ("exomind.contracts", "DialogueBenchmarkSample"),

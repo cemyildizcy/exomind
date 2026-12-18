@@ -642,6 +642,9 @@ def run_user_prompt(
             for c in dec.selected_cards:
                 lines.append(f"- [{c.tier.value}] {c.text}")
                 recalled_items.append({"card_id": c.card_id, "tier": c.tier.value, "text": c.text})
+            for vh in dec.vault_hits[:2]:
+                lines.append(f"- [vault-note] {vh.path} — {vh.title}")
+                recalled_items.append({"path": vh.path, "title": vh.title, "type": "vault-note"})
             if lines:
                 snippet = _truncate_at_boundary(tok, "\n".join(lines), rem_budget)
                 if snippet:
@@ -820,7 +823,9 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
             "--thread \"<Konu>: <güncel durum>\" --file <yol>`\n"
             f"4. **Konu Yönetimi:** Biten konuları `{cli_cmd} thread close \"<Konu>\" --note \"<sonuç>\"` ile kapat; "
             f"açık konuları `{cli_cmd} threads` ile gör.\n"
-            f"5. **Doğrulama:** `memory.sqlite` dosyasını elle düzenleme. Sağlık için `{cli_cmd} doctor`, "
+            "5. **Kasa ve Bilgi Notları:** `recall` sonucu `[VAULT & KNOWLEDGE NOTES]` / `vault_notes` döndürdüğünde, "
+            "yanıt vermeden önce eşleşen kaynak `.md` dosyasını oku.\n"
+            f"6. **Doğrulama:** `memory.sqlite` dosyasını elle düzenleme. Sağlık için `{cli_cmd} doctor`, "
             f"salt-okunur doğruluk denetimi için `{cli_cmd} audit` kullan."
         )
     return (
@@ -836,7 +841,9 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
         "--thread \"<Topic>: <current state>\" --file <path>`\n"
         f"4. **Manage Threads:** Close completed topics with `{cli_cmd} thread close \"<Topic>\" --note \"<outcome>\"`. "
         f"Inspect open work with `{cli_cmd} threads`.\n"
-        f"5. **Verify Health:** Never edit `memory.sqlite` directly. Use `{cli_cmd} doctor` for health or "
+        "5. **Vault & Knowledge Notes:** When `recall` returns `[VAULT & KNOWLEDGE NOTES]` / `vault_notes`, "
+        "read the matched source `.md` file(s) before answering.\n"
+        f"6. **Verify Health:** Never edit `memory.sqlite` directly. Use `{cli_cmd} doctor` for health or "
         f"`{cli_cmd} audit` for read-only truth checks."
     )
 

@@ -23,7 +23,7 @@ ExoMind keeps your project rules, decisions, open threads, and session handoffs 
 Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this directly into your agent chat and let it set up ExoMind for you:
 
 ```text
-Install and wire ExoMind v0.6.1 in this repository:
+Install and wire ExoMind v0.6.2 in this repository:
 1. Verify Python 3.11+ and install via `uv tool install exomind` (or `pip install exomind`).
 2. Initialize a local workspace and import existing rules with `exomind init --import-existing` (non-interactive defaults if needed).
 3. Wire native lifecycle hooks and the 12-tool MCP server with `exomind hooks install --auto --mcp`.
@@ -61,7 +61,7 @@ exomind prompt --agent gemini-mobile --lang en
 
 ## Why ExoMind?
 
-| Capability | Flat `CLAUDE.md` / `.cursorrules` | Mem0 / Supermemory / Basic Memory Cloud | Zep / Graphiti | **ExoMind `v0.6.1`** |
+| Capability | Flat `CLAUDE.md` / `.cursorrules` | Mem0 / Supermemory / Basic Memory Cloud | Zep / Graphiti | **ExoMind `v0.6.2`** |
 | --- | --- | --- | --- | --- |
 | **Price & Storage** | `$0`, local text file | `$10–$399/mo` cloud SaaS or paywalled mobile sync | Heavy Neo4j/FalkorDB + LLM extraction cost | **`$0` MIT, `<50 MB`, plain Markdown + SQLite (`git diff`-able)** |
 | **Rule Persistence** | Entire file dumped every turn; rules buried after compaction | Top-k vector search can drop or contradict constraints | Graph extraction without strict rule-lane budget | **Deterministic rule lane (`B_rule <= 250`, `CR = 0.000`, auto-supersession)** |

@@ -486,6 +486,15 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
 
     fts_rebuilt = ws.sqlite_store.rebuild_fts(ws.dialogue_id)
 
+    from exomind.vault_index import sync_vault_docs
+
+    v_sync = sync_vault_docs(ws)
+    if v_sync["added"] or v_sync["updated"] or v_sync["removed"]:
+        actions.append(
+            f"Synced vault Markdown index (total={v_sync['indexed_total']}, "
+            f"added={v_sync['added']}, updated={v_sync['updated']}, removed={v_sync['removed']})"
+        )
+
     from exomind.portable import maybe_auto_export
 
     auto_exp = maybe_auto_export(ws)
@@ -500,6 +509,7 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
         "rules_added_to_db": rules_added_to_db,
         "rules_deactivated_in_db": rules_deactivated_in_db,
         "fts_rows_rebuilt": fts_rebuilt,
+        "vault_docs": v_sync,
         "actions": actions,
         "auto_export": auto_exp,
     }

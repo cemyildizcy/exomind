@@ -35,10 +35,18 @@ def infer_card_turn_index(card: MemoryCard, explicit_turn_index: int | None = No
 
 
 def _build_fts_query(query_text: str) -> str:
+    from exomind.vault_index import fold_turkish_ascii
+
     tokens = [t for t in _FTS_TOKEN_RE.split(query_text.strip()) if len(t) >= 2]
     if not tokens:
         return ""
-    unique = list(dict.fromkeys(tokens))[:32]
+    expanded: list[str] = []
+    for tok in tokens:
+        expanded.append(tok)
+        folded = fold_turkish_ascii(tok)
+        if len(folded) >= 2 and folded != tok.lower():
+            expanded.append(folded)
+    unique = list(dict.fromkeys(expanded))[:48]
     return " OR ".join(f'"{tok}"' for tok in unique)
 
 
@@ -100,6 +108,39 @@ class SQLiteFTSStore:
                     entities,
                     concept_roots,
                     tokenize='unicode61'
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vault_docs (
+                    doc_path TEXT PRIMARY KEY,
+                    dialogue_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    headings TEXT NOT NULL,
+                    body_preview TEXT NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    size_bytes INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_vault_docs_dlg
+                ON vault_docs (dialogue_id)
+                """
+            )
+            conn.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS vault_docs_fts
+                USING fts5(
+                    doc_path UNINDEXED,
+                    dialogue_id UNINDEXED,
+                    title,
+                    headings,
+                    body,
+                    folded_text,
+                    tokenize='unicode61 remove_diacritics 2'
                 )
                 """
             )

@@ -405,6 +405,15 @@ class ExoMindMCPServer:
                     }
                     for c in dec.selected_cards
                 ],
+                "vault_notes": [
+                    {
+                        "path": h.path,
+                        "title": h.title,
+                        "snippet": h.snippet,
+                        "score": h.score,
+                    }
+                    for h in dec.vault_hits
+                ],
             }
             if dec.jev_report is not None:
                 result["jev"] = dec.jev_report

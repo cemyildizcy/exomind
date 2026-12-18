@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v0.6.1 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v0.6.2 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -423,6 +423,15 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
                 "zero_seed": b.zero_seed_fallback if b else False,
             }
         )
+    vault_notes_out = [
+        {
+            "path": h.path,
+            "title": h.title,
+            "snippet": h.snippet,
+            "score": h.score,
+        }
+        for h in dec.vault_hits
+    ]
     payload = {
         "arm_id": dec.arm_id,
         "budget_total": dec.budget_total,
@@ -431,6 +440,7 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         "raw_history_tokens": dec.raw_history_tokens,
         "pinned_rules": [{"card_id": r.card_id, "omega": r.omega, "text": r.text} for r in dec.pinned_rules],
         "selected_cards": selected_out,
+        "vault_notes": vault_notes_out,
     }
     if dec.jev_report is not None:
         payload["jev"] = dec.jev_report
@@ -466,7 +476,13 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
                     f"(eta_sem={item['eta_sem']:.2f}, eta_temp={item['eta_temp']:.2f}, eta_graph={item['eta_graph']:.2f}) "
                     f"{item['text']}"
                 )
-        elif not dec.pinned_rules:
+        if dec.vault_hits:
+            output_fn("[VAULT & KNOWLEDGE NOTES (read source file for full details)]:")
+            for vh in dec.vault_hits:
+                output_fn(f"  - {vh.path} ({vh.title}) | score={vh.score:.3f}")
+                if vh.snippet:
+                    output_fn(f"    {vh.snippet}")
+        if not selected_out and not dec.pinned_rules and not dec.vault_hits:
             output_fn("  (no memories matched)")
     return 0
 
