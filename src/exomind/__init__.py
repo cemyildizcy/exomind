@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ExoMindProfile": ("exomind.onboarding", "ExoMindProfile"),
@@ -60,6 +60,8 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "serve_http": ("exomind.server_http", "serve_http"),
     "build_setup_prompt": ("exomind.prompts", "build_setup_prompt"),
     "render_setup_prompt": ("exomind.prompts", "render_setup_prompt"),
+    "discover_instruction_files": ("exomind.importer", "discover_instruction_files"),
+    "import_existing_rules": ("exomind.importer", "import_existing_rules"),
     "CogMemPipeline": ("cogmem.pipeline", "CogMemPipeline"),
     "create_offline_pipeline": ("cogmem.pipeline", "create_offline_pipeline"),
     "MemoryTier": ("cogmem.contracts", "MemoryTier"),

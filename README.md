@@ -23,9 +23,9 @@ ExoMind keeps your project rules, decisions, open threads, and session handoffs 
 Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this directly into your agent chat and let it set up ExoMind for you:
 
 ```text
-Install and wire ExoMind v0.6.0 in this repository:
+Install and wire ExoMind v0.6.1 in this repository:
 1. Verify Python 3.11+ and install via `uv tool install exomind` (or `pip install exomind`).
-2. Initialize a local workspace with `exomind init` (non-interactive defaults if needed).
+2. Initialize a local workspace and import existing rules with `exomind init --import-existing` (non-interactive defaults if needed).
 3. Wire native lifecycle hooks and the 12-tool MCP server with `exomind hooks install --auto --mcp`.
 4. Verify everything passes with `exomind doctor` and report the workspace status.
 ```
@@ -36,8 +36,11 @@ Prefer to run it yourself? (Works identically in bash, zsh, and Windows PowerShe
 # Recommended isolated CLI install (or: pip install exomind)
 uv tool install exomind
 
-# Initialize plain Markdown + SQLite workspace in your project
-exomind init
+# Initialize plain Markdown + SQLite workspace & auto-import existing CLAUDE.md / AGENTS.md / .cursorrules
+exomind init --import-existing
+
+# Or run the first-60-second importer anytime (supports --dry-run, --files, --json)
+exomind import
 
 # Auto-detect Claude Code, Cursor, Codex, Antigravity, OpenCode, Hermes & wire hooks + MCP
 exomind hooks install --auto --mcp
@@ -58,7 +61,7 @@ exomind prompt --agent gemini-mobile --lang en
 
 ## Why ExoMind?
 
-| Capability | Flat `CLAUDE.md` / `.cursorrules` | Mem0 / Supermemory / Basic Memory Cloud | Zep / Graphiti | **ExoMind `v0.6.0`** |
+| Capability | Flat `CLAUDE.md` / `.cursorrules` | Mem0 / Supermemory / Basic Memory Cloud | Zep / Graphiti | **ExoMind `v0.6.1`** |
 | --- | --- | --- | --- | --- |
 | **Price & Storage** | `$0`, local text file | `$10–$399/mo` cloud SaaS or paywalled mobile sync | Heavy Neo4j/FalkorDB + LLM extraction cost | **`$0` MIT, `<50 MB`, plain Markdown + SQLite (`git diff`-able)** |
 | **Rule Persistence** | Entire file dumped every turn; rules buried after compaction | Top-k vector search can drop or contradict constraints | Graph extraction without strict rule-lane budget | **Deterministic rule lane (`B_rule <= 250`, `CR = 0.000`, auto-supersession)** |
@@ -111,9 +114,15 @@ exomind serve --public-url https://memory.yourdomain.com --generate-token
 All commands work from the repo root or any nested subdirectory (upward `.exomind/` discovery) and via `python -m exomind`.
 
 ```bash
-# Workspace setup (plain Markdown + SQLite by default; optional Obsidian scaffolding)
+# Workspace setup (plain Markdown + SQLite by default; optional Obsidian scaffolding & rule auto-import)
 exomind init
+exomind init --import-existing
 exomind init --obsidian
+
+# Import existing CLAUDE.md, AGENTS.md, .cursorrules, .cursor/rules/*.mdc, .windsurfrules, .clinerules
+exomind import
+exomind import --dry-run
+exomind import --files CLAUDE.md .cursorrules --json
 
 # Pin invariant rules (omega = 5.0; auto-supersedes conflicting rules) & store memories
 exomind remember "Always use PostgreSQL in production." --rule

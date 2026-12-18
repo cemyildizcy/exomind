@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v0.6.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v0.6.1 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -147,12 +147,72 @@ def _stdin_is_tty() -> bool:
         return False
 
 
+def _render_unicode_box(title: str, rows: Sequence[tuple[str, str]], *, min_width: int = 66) -> str:
+    """Render a crisp, aligned Unicode rounded summary card for terminal screenshots."""
+    label_w = max((len(lbl) for lbl, _ in rows), default=0)
+    content_lines = [f" {lbl:<{label_w}} : {val} " for lbl, val in rows]
+    title_line = f" {title} "
+    inner_w = max(min_width, len(title_line), *(len(ln) for ln in content_lines))
+
+    top = f"╭{'─' * inner_w}╮"
+    hdr = f"│{title_line:<{inner_w}}│"
+    sep = f"├{'─' * inner_w}┤"
+    body = [f"│{ln:<{inner_w}}│" for ln in content_lines]
+    bot = f"╰{'─' * inner_w}╯"
+    return "\n".join([top, hdr, sep, *body, bot])
+
+
+def _format_import_summary_box(res: dict[str, object]) -> str:
+    """Format `exomind import` results into a screenshot-worthy Unicode summary box."""
+    dry_tag = " [DRY RUN]" if res.get("dry_run") else ""
+    files = list(res.get("files_scanned") or [])  # type: ignore[arg-type]
+    files_preview = ", ".join(str(f) for f in files[:4])
+    if len(files) > 4:
+        files_preview += f", +{len(files) - 4} more"
+    files_val = f"{len(files)} ({files_preview})" if files else "0 (none found)"
+
+    rules_n = int(res.get("rules_pinned", 0))  # type: ignore[arg-type]
+    rule_tok = int(res.get("rule_tokens_used", 0))  # type: ignore[arg-type]
+    rule_cap = int(res.get("rule_token_cap", 250))  # type: ignore[arg-type]
+    ctx_n = int(res.get("context_cards_indexed", 0))  # type: ignore[arg-type]
+    dup_n = int(res.get("skipped_duplicates", 0))  # type: ignore[arg-type]
+    raw_tok = int(res.get("raw_file_tokens", 0))  # type: ignore[arg-type]
+    budget_tok = int(res.get("recall_budget_tokens", 1000))  # type: ignore[arg-type]
+    savings = float(res.get("estimated_savings_pct", 0.0))  # type: ignore[arg-type]
+
+    rows = [
+        ("Files scanned", files_val),
+        ("Rules pinned (CR=0.000)", f"{rules_n} ({rule_tok}/{rule_cap} tok rule lane)"),
+        ("Context cards indexed", f"{ctx_n} semantic card(s) | skipped={dup_n} dup(s)"),
+        (
+            "Token savings",
+            f"Raw file tokens {raw_tok:,} -> Budgeted recall <={budget_tok:,} tok (est. {savings:.1f}% savings)",
+        ),
+    ]
+    return _render_unicode_box(f"ExoMind v{__version__} · First-60-Second Importer{dry_tag}", rows)
+
+
+def _format_init_import_hint(base_dir: Path, lang: str) -> str | None:
+    from exomind.importer import discover_instruction_files
+
+    found = discover_instruction_files(base_dir)
+    if not found:
+        return None
+    names = ", ".join(p.name for p in found[:3])
+    if len(found) > 3:
+        names += f", +{len(found) - 3} more"
+    if lang == "tr":
+        return f"İpucu: Mevcut talimat dosyası bulundu ({names}) — kuralları hemen içe aktarmak için `exomind import` çalıştır."
+    return f"Tip: Found existing instruction file(s) ({names}) — run `exomind import` to pin rules & cut context bloat."
+
+
 def _cmd_init(
     args: argparse.Namespace,
     *,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> int:
+    from exomind.importer import import_existing_rules
     from exomind.onboarding import (
         ExoMindProfile,
         _split_items,
@@ -162,6 +222,43 @@ def _cmd_init(
 
     base_dir = _resolve_dir(args)
     force = bool(getattr(args, "force", False))
+    import_existing = bool(getattr(args, "import_existing", False))
+
+    def _finish_init(ws: object, lang: str, auto_fallback: bool = False, interactive: bool = False) -> int:
+        import_res = import_existing_rules(ws, base_dir=base_dir) if import_existing else None  # type: ignore[arg-type]
+        if args.json:
+            payload = ws.status()  # type: ignore[attr-defined]
+            if import_res is not None:
+                payload["import"] = import_res
+            output_fn(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+
+        if not interactive:
+            if auto_fallback:
+                output_fn("[info] Non-interactive terminal detected; initialized workspace with defaults.")
+            obs_str = "obsidian=on" if ws.profile.obsidian else "obsidian=off"  # type: ignore[attr-defined]
+            output_fn(
+                f"Initialized ExoMind workspace: {ws.workspace_dir} "  # type: ignore[attr-defined]
+                f"({len(ws.profile.rules)} invariant rules, {obs_str})"  # type: ignore[attr-defined]
+            )
+            if lang == "tr":
+                output_fn(
+                    "Sonraki adımlar: `exomind hooks install --auto --mcp` ile ajanını bağla, "
+                    "`exomind status` veya `exomind doctor` ile kontrol et."
+                )
+            else:
+                output_fn(
+                    "Next steps: run `exomind hooks install --auto --mcp` to wire your coding agent, "
+                    "or `exomind status` / `exomind doctor` to verify."
+                )
+
+        if import_res is not None:
+            output_fn(_format_import_summary_box(import_res))
+        else:
+            hint = _format_init_import_hint(base_dir, lang)
+            if hint:
+                output_fn(hint)
+        return 0
 
     def _run_non_interactive(auto_fallback: bool = False) -> int:
         lang = args.lang
@@ -179,27 +276,7 @@ def _cmd_init(
             obsidian=bool(args.obsidian),
         )
         ws = init_exomind_workspace(base_dir, profile, force=force)
-        if args.json:
-            output_fn(json.dumps(ws.status(), ensure_ascii=False, indent=2))
-        else:
-            if auto_fallback:
-                output_fn("[info] Non-interactive terminal detected; initialized workspace with defaults.")
-            obs_str = "obsidian=on" if profile.obsidian else "obsidian=off"
-            output_fn(
-                f"Initialized ExoMind workspace: {ws.workspace_dir} "
-                f"({len(profile.rules)} invariant rules, {obs_str})"
-            )
-            if lang == "tr":
-                output_fn(
-                    "Sonraki adımlar: `exomind hooks install --auto --mcp` ile ajanını bağla, "
-                    "`exomind status` veya `exomind doctor` ile kontrol et."
-                )
-            else:
-                output_fn(
-                    "Next steps: run `exomind hooks install --auto --mcp` to wire your coding agent, "
-                    "or `exomind status` / `exomind doctor` to verify."
-                )
-        return 0
+        return _finish_init(ws, lang=lang, auto_fallback=auto_fallback, interactive=False)
 
     auto_non_interactive = (not args.non_interactive) and (input_fn is input) and (not _stdin_is_tty())
     try:
@@ -210,15 +287,39 @@ def _cmd_init(
             ws = interactive_onboarding(base_dir, force=force, input_fn=input_fn, output_fn=output_fn)
         except EOFError:
             return _run_non_interactive(auto_fallback=True)
-        if args.json:
-            output_fn(json.dumps(ws.status(), ensure_ascii=False, indent=2))
-        return 0
+        return _finish_init(ws, lang=ws.profile.language, auto_fallback=False, interactive=True)
     except FileExistsError as exc:
         output_fn(f"Error: {exc}")
         return 1
 
 
+def _cmd_import(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.importer import import_existing_rules
+    from exomind.onboarding import load_active_workspace
+
+    base_dir = _resolve_dir(args)
+    ws = load_active_workspace(base_dir, project_slug=args.project)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+
+    res = import_existing_rules(
+        ws,
+        base_dir=base_dir,
+        files=args.files or None,
+        dry_run=bool(args.dry_run),
+    )
+    if args.json:
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        output_fn(_format_import_summary_box(res))
+        if res["missing_files"]:
+            output_fn(f"Warning: Missing file(s) skipped: {', '.join(res['missing_files'])}")
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.continuity import parse_threads
     from exomind.onboarding import load_active_workspace
 
     ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
@@ -231,13 +332,20 @@ def _cmd_status(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
     else:
         tc = st["tier_counts"]
         jev_state = (st.get("jev") or {}).get("state", "disabled")
-        output_fn(
-            f"ExoMind [{st['project_name']}] ({st['project_slug']}) | lang={st['language']} | "
-            f"user={st['user_name']} | agent={st['agent_name']} | obsidian={st['obsidian']} | jev={jev_state}\n"
-            f"Cards: {st['total_cards']} (rule={tc['rule']}, semantic={tc['semantic']}, episodic={tc['episodic']}) | "
-            f"Goals: {st['goals_count']}\n"
-            f"Workspace: {st['workspace_dir']}"
-        )
+        obs_str = "on" if st["obsidian"] else "off"
+        threads_text = ws.threads_path.read_text(encoding="utf-8", errors="replace") if ws.threads_path.exists() else ""
+        open_threads = sum(1 for t in parse_threads(threads_text) if t.section == "open")
+        rows = [
+            ("Workspace", f"{st['project_name']} ({st['project_slug']})"),
+            ("Profile", f"user={st['user_name']} | agent={st['agent_name']} | lang={st['language']}"),
+            ("Pinned Rules", f"{tc['rule']} active (CR=0.000)"),
+            ("Memory Cards", f"{st['total_cards']} (rule={tc['rule']}, semantic={tc['semantic']}, episodic={tc['episodic']})"),
+            ("Open Threads", f"{open_threads} open | Goals: {st['goals_count']}"),
+            ("Budget / MCP", "1,000 tok / <=250 rule lane | 12 MCP tools"),
+            ("Integrations", f"obsidian={obs_str} | jev={jev_state}"),
+            ("Path", str(st["workspace_dir"])),
+        ]
+        output_fn(_render_unicode_box(f"ExoMind v{__version__} · Local Second Brain", rows))
     return 0
 
 
@@ -1127,7 +1235,30 @@ def build_parser() -> argparse.ArgumentParser:
     obs_grp = init_p.add_mutually_exclusive_group()
     obs_grp.add_argument("--obsidian", action="store_true", default=False, help="Enable optional Obsidian Vault config.")
     obs_grp.add_argument("--no-obsidian", action="store_false", dest="obsidian", help="Disable Obsidian Vault config (default).")
+    init_p.add_argument(
+        "--import-existing",
+        action="store_true",
+        default=False,
+        help="Automatically scan and import rules/context from existing CLAUDE.md, AGENTS.md, .cursorrules, etc.",
+    )
     init_p.add_argument("--json", action="store_true")
+
+    # import
+    imp_p = sub.add_parser(
+        "import",
+        help="Auto-import rules and context from existing CLAUDE.md, AGENTS.md, .cursorrules, and rule files.",
+    )
+    _add_common_dir_arg(imp_p)
+    imp_p.add_argument("--project", default=None)
+    imp_p.add_argument(
+        "--files",
+        nargs="+",
+        default=None,
+        metavar="PATH",
+        help="Explicit instruction file path(s) to scan instead of auto-discovery.",
+    )
+    imp_p.add_argument("--dry-run", action="store_true", help="Preview extracted rules, cards, and token savings without writing.")
+    imp_p.add_argument("--json", action="store_true")
 
     # status
     st_p = sub.add_parser("status", help="Show active ExoMind workspace status.")
@@ -1450,6 +1581,8 @@ def main(
 
         if args.command == "init":
             return _cmd_init(args, input_fn=input_fn, output_fn=output_fn)
+        if args.command == "import":
+            return _cmd_import(args, output_fn=output_fn)
         if args.command == "status":
             return _cmd_status(args, output_fn=output_fn)
         if args.command == "remember":

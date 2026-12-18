@@ -16,6 +16,7 @@ import yaml
 from cogmem.cognitive.ebbinghaus import compute_card_retention
 from cogmem.cognitive.importance import (
     OMEGA_RULE,
+    OMEGA_SEMANTIC,
     build_rule_proposition,
     classify_importance,
     extract_entities_and_roots,
@@ -466,6 +467,7 @@ class ExoMindWorkspace:
         *,
         speaker: str = "user",
         force_rule: bool = False,
+        force_semantic: bool = False,
         session_id: int = 1,
         auto_supersede: bool = True,
         source: str | None = None,
@@ -493,6 +495,12 @@ class ExoMindWorkspace:
             tier = MemoryTier.RULE
             omega = OMEGA_RULE
             reason = "explicit_invariant_rule"
+        elif force_semantic:
+            entities, roots = extract_entities_and_roots(cleaned, language=lang, use_nlp_models=False)
+            rule_prop = None
+            tier = MemoryTier.SEMANTIC
+            omega = OMEGA_SEMANTIC
+            reason = "explicit_semantic_memory"
         else:
             cls = classify_importance(
                 cleaned,

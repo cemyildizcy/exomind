@@ -4,6 +4,17 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-18
+
+### Added
+- **First-60-Second PLG Auto-Importer (`exomind import` & `exomind init --import-existing`):**
+  - Automatically scans existing project instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`), stripping YAML frontmatter and ExoMind's own managed `<!-- exomind:hooks:start -->...<!-- exomind:hooks:end -->` blocks.
+  - Classifies EN/TR constraint rules as pinned `RULE` cards (respecting the `<=250` token rule lane) and substantive context bullets as `SEMANTIC` cards with idempotent deduplication against active cards.
+  - Computes exact raw instruction file tokens (`TiktokenCounter`) vs. ExoMind budgeted recall (`<=1,000` tok) and renders a shareable Unicode summary box with estimated per-turn token savings.
+  - Prints a 1-line `exomind import` tip at the end of `exomind init` whenever existing instruction files are detected.
+- **Shareable `exomind status` Summary Card:** Upgraded human CLI output of `exomind status` to a crisp Unicode summary card showing version, workspace slug, pinned rules (`CR=0.000`), semantic/episodic card breakdown, open threads, token budget (`1,000 tok / <=250 rule lane`), and `12 MCP tools` (while keeping `--json` 100% unchanged).
+- **GitHub Community Templates:** Added `.github/ISSUE_TEMPLATE/bug_report.md`, `.github/ISSUE_TEMPLATE/feature_request.md`, and `.github/PULL_REQUEST_TEMPLATE.md`, and enabled GitHub Discussions.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added
