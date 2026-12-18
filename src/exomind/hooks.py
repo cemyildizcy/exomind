@@ -162,10 +162,7 @@ def resolve_exomind_command(*, force_python_module: bool = False) -> tuple[str, 
     if not force_python_module and not in_venv and global_bin is not None:
         return "exomind", py_exe, ["-m", "exomind"]
 
-    if " " in py_exe:
-        cli_cmd = f'"{py_exe}" -m exomind'
-    else:
-        cli_cmd = f"{py_exe} -m exomind"
+    cli_cmd = f'"{py_exe}" -m exomind'
     return cli_cmd, py_exe, ["-m", "exomind"]
 
 
@@ -1060,7 +1057,13 @@ def detect_workspace_agents(base_dir: Path | str, *, include_path_clis: bool = T
             found.append(agent_name)
 
     if include_path_clis:
-        cli_map = {"claude": "claude", "codex": "codex", "cursor": "cursor", "opencode": "opencode"}
+        cli_map = {
+            "claude": "claude",
+            "codex": "codex",
+            "cursor": "cursor",
+            "opencode": "opencode",
+            "antigravity": "agy",
+        }
         for agent_name, binary in cli_map.items():
             if agent_name not in found and shutil.which(binary) is not None:
                 found.append(agent_name)

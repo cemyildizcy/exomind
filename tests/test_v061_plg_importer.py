@@ -17,7 +17,7 @@ from exomind.cli import main as exomind_cli_main
 
 
 def test_version_and_exports_v061() -> None:
-    assert __version__ == "0.6.2"
+    assert __version__ == "0.6.3"
     assert callable(discover_instruction_files)
     assert callable(import_existing_rules)
 

@@ -100,18 +100,22 @@ class ExoMindProfile:
 
 
 def _ensure_exomind_gitignore(exomind_root: Path) -> None:
-    """Idempotently ensure `.exomind/.gitignore` ignores transient `session-touched.json` files."""
+    """Idempotently ensure `.exomind/.gitignore` ignores transient local files."""
     gi_path = exomind_root / ".gitignore"
-    entry = "session-touched.json"
+    entries = ("session-touched.json", "*.sqlite-wal", "*.sqlite-shm")
     if gi_path.exists():
         lines = gi_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        if any(ln.strip() == entry for ln in lines):
+        existing = {ln.strip() for ln in lines}
+        missing = [e for e in entries if e not in existing]
+        if not missing:
             return
-        prefix = "\n" if lines and lines[-1].strip() else ""
-        gi_path.write_text("\n".join(lines) + f"{prefix}{entry}\n", encoding="utf-8")
+        while lines and not lines[-1].strip():
+            lines.pop()
+        lines.extend(missing)
+        gi_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     else:
         exomind_root.mkdir(parents=True, exist_ok=True)
-        gi_path.write_text(f"{entry}\n", encoding="utf-8")
+        gi_path.write_text("\n".join(entries) + "\n", encoding="utf-8")
 
 
 def _frontmatter(title: str, doc_type: str, profile: ExoMindProfile) -> str:
@@ -246,7 +250,7 @@ def _render_dashboard_md(profile: ExoMindProfile) -> str:
             f"- [[Last-Session]] — Oturum devir kartları\n"
             f"- [[Threads]] — Açık konular ve sonraki adımlar\n"
             f"- [[Journal]] — Dönüm noktası günlüğü\n"
-            f"- [[knowledge/index|Knowledge Index]] — Sentezlenen kalıcı bilgi tabanı\n"
+            f"- [[knowledge/index|Bilgi Dizini]] — Sentezlenen kalıcı bilgi tabanı\n"
         )
     return (
         f"{fm}# {profile.project_name} — ExoMind Dashboard\n\n"
@@ -517,6 +521,36 @@ class ExoMindWorkspace:
             omega = float(cls.omega)
             reason = cls.reason
 
+        # Exact duplicate active RULE idempotency: touch existing card instead of inserting a duplicate row
+        if tier == MemoryTier.RULE:
+            norm_rule = re.sub(r"\s+", " ", cleaned.strip()).lower()
+            existing_rules = [
+                c
+                for c in self.sqlite_store.get_causal_cards(
+                    dialogue_id=self.dialogue_id,
+                    query_ts_hours=1e12,
+                    query_turn_index=10**9,
+                    tiers=[MemoryTier.RULE],
+                    active_rules_only=True,
+                )
+                if _is_card_active(c)
+            ]
+            for existing_card in existing_rules:
+                existing_norm = re.sub(r"\s+", " ", _card_raw_rule_text(existing_card).strip()).lower()
+                if existing_norm == norm_rule:
+                    existing_card.last_access_ts_hours = ts_hours
+                    source_changed = False
+                    if isinstance(source, str) and source.strip():
+                        clean_src = source.strip()
+                        if existing_card.metadata.get("source") != clean_src:
+                            existing_card.metadata["source"] = clean_src
+                            source_changed = True
+                    self.sqlite_store.upsert_card(existing_card)
+                    if source_changed:
+                        self.markdown_store.save_card(existing_card)
+                    self.sync_rules_files()
+                    return existing_card
+
         formatted = f"{speaker}: {cleaned}"
         card = MemoryCard(
             card_id=f"card_{turn_id}",
@@ -639,7 +673,7 @@ class ExoMindWorkspace:
         speaker: str = "user",
         now_dt: datetime | None = None,
     ) -> dict[str, Any]:
-        """Explicitly supersede an existing rule or memory card with a new active invariant rule."""
+        """Explicitly supersede an existing rule or memory card while preserving its memory tier."""
         cleaned = new_text.strip()
         if not cleaned:
             raise ValueError("Replacement text for supersede cannot be empty.")
@@ -647,10 +681,13 @@ class ExoMindWorkspace:
         if old_card is None or old_card.dialogue_id != self.dialogue_id:
             raise ValueError(f"Card or rule not found: {identifier}")
 
+        is_rule = old_card.tier == MemoryTier.RULE
+        is_semantic = old_card.tier == MemoryTier.SEMANTIC
         new_card = self.remember(
             cleaned,
             speaker=speaker,
-            force_rule=True,
+            force_rule=is_rule,
+            force_semantic=is_semantic,
             auto_supersede=True,
             now_dt=now_dt,
         )
@@ -658,15 +695,17 @@ class ExoMindWorkspace:
 
         # Reload old card in case remember() already deactivated it via conflict detection
         refreshed_old = self.sqlite_store.get_card(old_card.card_id) or old_card
-        if refreshed_old.rule_prop is not None:
-            refreshed_old.rule_prop.active = False
-            refreshed_old.rule_prop.superseded_by = new_ref
-        else:
-            refreshed_old.metadata["archived"] = True
-            refreshed_old.metadata["archived_reason"] = f"superseded_by:{new_ref}"
-        self.sqlite_store.upsert_card(refreshed_old)
-        self.markdown_store.save_card(refreshed_old)
-        self.sync_rules_files()
+        if refreshed_old.card_id != new_card.card_id:
+            if refreshed_old.rule_prop is not None:
+                refreshed_old.rule_prop.active = False
+                refreshed_old.rule_prop.superseded_by = new_ref
+            else:
+                refreshed_old.metadata["archived"] = True
+                refreshed_old.metadata["archived_reason"] = f"superseded_by:{new_ref}"
+            self.sqlite_store.upsert_card(refreshed_old)
+            self.markdown_store.save_card(refreshed_old)
+        if old_card.tier == MemoryTier.RULE or new_card.tier == MemoryTier.RULE:
+            self.sync_rules_files()
 
         return {
             "superseded_card_id": refreshed_old.card_id,
@@ -1005,50 +1044,66 @@ def interactive_onboarding(
     base_dir: Path | str,
     *,
     force: bool = False,
+    default_lang: Literal["en", "tr"] = "en",
+    default_obsidian: bool = False,
+    default_project: str | None = None,
+    default_user: str | None = None,
+    default_agent: str | None = None,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> ExoMindWorkspace:
     """Run the 6-step interactive `exomind init` onboarding wizard (TR or EN), including optional Obsidian mode."""
     output_fn("=== ExoMind — Local-First Memory Setup ===")
-    lang_raw = input_fn("[1/6] Language / Dil (en/tr) [en]: ").strip().lower()
-    lang: Literal["en", "tr"] = "tr" if lang_raw.startswith("tr") else "en"
+    lang_raw = input_fn(f"[1/6] Language / Dil (en/tr) [{default_lang}]: ").strip().lower()
+    if not lang_raw:
+        lang: Literal["en", "tr"] = default_lang
+    else:
+        lang = "tr" if lang_raw.startswith("tr") else "en"
 
     if lang == "tr":
-        user_name = input_fn("[2/6] Adınız [Kullanıcı]: ").strip() or "Kullanıcı"
+        u_def = (default_user or "").strip() or "Kullanıcı"
+        a_def = (default_agent or "").strip() or "ExoMind"
+        p_def = (default_project or "").strip() or "Ana Proje"
+        user_name = input_fn(f"[2/6] Adınız [{u_def}]: ").strip() or u_def
         user_context = input_fn("      Kısa bağlamınız (örn. bölüm, iş, odak): ").strip()
-        agent_name = input_fn("[3/6] Ajan adı [ExoMind]: ").strip() or "ExoMind"
+        agent_name = input_fn(f"[3/6] Ajan adı [{a_def}]: ").strip() or a_def
         agent_role = input_fn("      Ajan rolü [Bilişsel Düşünme Ortağı]: ").strip() or "Bilişsel Düşünme Ortağı"
         agent_tone = input_fn("      Ton [doğrudan, yüksek sinyal, öz]: ").strip() or "doğrudan, yüksek sinyal, öz"
-        project_name = input_fn("[4/6] Proje adı [Ana Proje]: ").strip() or "Ana Proje"
+        project_name = input_fn(f"[4/6] Proje adı [{p_def}]: ").strip() or p_def
         goals_raw = input_fn("      Ana hedefler (';' ile ayırın): ").strip()
         rules_raw = input_fn("[5/6] Başlangıç değişmez kuralları (omega=5.0, ';' ile ayırın): ").strip()
+        obs_hint = "[E/h]" if default_obsidian else "[e/H]"
         obs_raw = (
             input_fn(
                 "[6/6] Obsidian Vault modu açılsın mı? (Zorunlu DEĞİLDİR, tamamen isteğe bağlıdır — "
-                "yalnızca Graph View ve görsel not gezintisi içindir) [e/H]: "
+                f"yalnızca Graph View ve görsel not gezintisi içindir) {obs_hint}: "
             )
             .strip()
             .lower()
         )
-        obsidian = obs_raw in ("e", "evet", "y", "yes", "1", "true")
+        obsidian = default_obsidian if not obs_raw else obs_raw in ("e", "evet", "y", "yes", "1", "true")
     else:
-        user_name = input_fn("[2/6] Your name [User]: ").strip() or "User"
+        u_def = (default_user or "").strip() or "User"
+        a_def = (default_agent or "").strip() or "ExoMind"
+        p_def = (default_project or "").strip() or "Main Project"
+        user_name = input_fn(f"[2/6] Your name [{u_def}]: ").strip() or u_def
         user_context = input_fn("      Short context (e.g. role, focus area): ").strip()
-        agent_name = input_fn("[3/6] Agent name [ExoMind]: ").strip() or "ExoMind"
+        agent_name = input_fn(f"[3/6] Agent name [{a_def}]: ").strip() or a_def
         agent_role = input_fn("      Agent role [Cognitive Thinking Partner]: ").strip() or "Cognitive Thinking Partner"
         agent_tone = input_fn("      Tone [direct, concise, high-signal]: ").strip() or "direct, concise, high-signal"
-        project_name = input_fn("[4/6] Project name [Main Project]: ").strip() or "Main Project"
+        project_name = input_fn(f"[4/6] Project name [{p_def}]: ").strip() or p_def
         goals_raw = input_fn("      Primary goals (separate with ';'): ").strip()
         rules_raw = input_fn("[5/6] Initial invariant rules (omega=5.0, separate with ';'): ").strip()
+        obs_hint = "[Y/n]" if default_obsidian else "[y/N]"
         obs_raw = (
             input_fn(
                 "[6/6] Enable Obsidian Vault mode? (NOT mandatory, completely optional — "
-                "for Graph View and visual note browsing) [y/N]: "
+                f"for Graph View and visual note browsing) {obs_hint}: "
             )
             .strip()
             .lower()
         )
-        obsidian = obs_raw in ("y", "yes", "1", "true")
+        obsidian = default_obsidian if not obs_raw else obs_raw in ("y", "yes", "1", "true")
 
     profile = ExoMindProfile(
         language=lang,

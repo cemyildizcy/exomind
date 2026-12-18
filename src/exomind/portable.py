@@ -329,10 +329,10 @@ def ingest_inbox(
     if not path.is_file():
         raise FileNotFoundError(f"Inbox file not found: {inbox_path}")
 
-    raw_text = path.read_text(encoding="utf-8", errors="replace")
+    raw_text = path.read_text(encoding="utf-8-sig", errors="replace")
     parsed_items: list[str] = []
     for line in raw_text.splitlines():
-        stripped = line.strip()
+        stripped = line.lstrip("\ufeff").strip()
         if not stripped:
             continue
         if stripped.startswith("#"):
@@ -381,6 +381,28 @@ def ingest_inbox(
             body = normalized[thread_m.end() :].strip()
             if not body:
                 continue
+            parsed_status = "open"
+            parsed_owner = ""
+            parsed_next = ""
+            if "|" in body:
+                segments = body.split("|")
+                clean_segments: list[str] = [segments[0].strip()]
+                for seg in segments[1:]:
+                    s = seg.strip()
+                    low = s.lower()
+                    if low.startswith("status="):
+                        val = s.split("=", 1)[1].strip().lower()
+                        if val in ("open", "closed"):
+                            parsed_status = val
+                    elif low.startswith("owner="):
+                        parsed_owner = s.split("=", 1)[1].strip()
+                    elif low.startswith("next=") or low.startswith("next_step="):
+                        parsed_next = s.split("=", 1)[1].strip()
+                    elif s:
+                        clean_segments.append(s)
+                body = " | ".join(part for part in clean_segments if part).strip()
+            if not body:
+                continue
             if ":" in body:
                 t_title, t_body = body.split(":", 1)
                 t_title = t_title.strip()
@@ -388,7 +410,17 @@ def ingest_inbox(
             else:
                 t_title = body
                 t_body = "Captured via mobile inbox"
-            upsert_thread(ws, t_title, t_body, status="open", now_dt=now_dt)
+            if not t_title:
+                continue
+            upsert_thread(
+                ws,
+                t_title,
+                t_body,
+                status=parsed_status,
+                owner=parsed_owner,
+                next_step=parsed_next,
+                now_dt=now_dt,
+            )
             kind = "thread"
             ref = t_title
             threads_updated += 1

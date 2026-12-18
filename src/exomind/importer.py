@@ -164,7 +164,7 @@ def import_existing_rules(
     active_cards = ws.list_cards(include_inactive=False)
     existing_norm: set[str] = {_normalize_for_dedup(_card_plain_text(c)) for c in active_cards}
     existing_rule_tokens = sum(
-        counter.count_tokens(_card_raw_rule_text(c))
+        counter.count_tokens(f"- {_card_raw_rule_text(c)}")
         for c in active_cards
         if c.tier == MemoryTier.RULE
     )
@@ -198,7 +198,7 @@ def import_existing_rules(
         seen_this_run.add(norm)
 
         wants_rule = is_constraint_item(item_text)
-        item_tok = counter.count_tokens(item_text)
+        item_tok = counter.count_tokens(f"- {item_text}")
         as_rule = False
         if wants_rule:
             if running_rule_tokens + item_tok <= rule_token_cap:

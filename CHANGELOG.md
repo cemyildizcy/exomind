@@ -4,6 +4,22 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.3] - 2026-12-18
+
+### Added
+- **Top-Level LLM Backend Exports (`exomind`):** Re-exported `OllamaLlamaCppBackend` and `HuggingFaceNF4Backend` via lazy exports in `exomind.__init__` / `__all__`.
+
+### Fixed
+- **Tier-Preserving `supersede_card` (`exomind.onboarding`):** Preserves the original card's memory tier when superseding (`RULE` -> `force_rule=True`, `SEMANTIC` -> `force_semantic=True`, `EPISODIC` -> classifier default without promoting to `RULE`), guards against self-deactivation on identical text, and only syncs `Rules.md` when a `RULE` card is involved.
+- **UTF-8 BOM & `THREAD:` Metadata in `ingest_inbox` (`exomind.portable`):** Reads inbox files with `utf-8-sig` and strips leading `\ufeff` per line (fixing Windows PowerShell 5.1 BOM interference with `RULE:` prefixes). Parses optional pipe-separated `status=open|closed`, `owner=...`, and `next=...` / `next_step=...` metadata on `THREAD:` / `KONU:` items instead of leaving them in thread titles.
+- **Exact Duplicate Rule Idempotency & Strict Parity (`exomind.onboarding`, `exomind.doctor`):** `ExoMindWorkspace.remember()` updates `last_access_ts_hours` (and `source` if provided) in place when an active `RULE` card matches the normalized text instead of inserting duplicate rows. `run_doctor()` enforces strict `len(md_rules) == len(db_rule_texts)` parity and reports duplicate rule counts; `sync_workspace()` deduplicates duplicate active DB rule rows (`superseded_by="duplicate_rule_dedup"`).
+- **Interactive `exomind init` CLI Defaults (`exomind.onboarding`, `exomind.cli`):** `interactive_onboarding()` accepts optional `default_lang`, `default_obsidian`, `default_project`, `default_user`, and `default_agent` parameters (including `[E/h]` / `[Y/n]` when `default_obsidian=True`) and `_cmd_init` forwards passed CLI flags.
+
+### Changed
+- **Turkish Localization & Hygiene Polish:** Localized non-interactive `exomind init` fallback/summary lines for `--lang tr` (English unchanged); updated the Turkish Obsidian `Dashboard.md` link label to `[[knowledge/index|Bilgi Dizini]]`; ensured `.exomind/.gitignore` idempotently includes `session-touched.json`, `*.sqlite-wal`, and `*.sqlite-shm`.
+- **Rule Token Parity (`exomind.importer`):** Included the `"- "` Markdown bullet prefix when counting rule tokens so `rule_tokens_used` aligns with `exomind doctor`.
+- **Agent Detection, Path Quoting & Setup Prompts (`exomind.hooks`, `exomind.prompts`):** Added `"antigravity": "agy"` to `detect_workspace_agents()` PATH CLI discovery; always quoted full Python executable paths in `resolve_exomind_command()`; added `--non-interactive --import-existing` and `exomind audit` to desktop `build_setup_prompt()` templates.
+
 ## [0.6.2] - 2026-12-18
 
 ### Added

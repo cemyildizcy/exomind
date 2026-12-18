@@ -464,9 +464,12 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
                     ws.remember(text, speaker="user", force_rule=True, auto_supersede=False)
                     rules_added_to_db += 1
 
-            # 2. Bullets manually removed from Rules.md -> deactivate in SQLite cleanly
+            # 2. Bullets manually removed from Rules.md -> deactivate in SQLite cleanly,
+            #    and deduplicate duplicate active DB rule rows sharing identical raw text.
+            seen_active_texts: set[str] = set()
             for card in active_db_rules:
                 raw_txt = _card_raw_rule_text(card)
+                norm_txt = re.sub(r"\s+", " ", raw_txt.strip()).lower()
                 if raw_txt not in md_set:
                     if card.rule_prop is not None:
                         card.rule_prop.active = False
@@ -477,6 +480,18 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
                     ws.sqlite_store.upsert_card(card)
                     ws.markdown_store.save_card(card)
                     rules_deactivated_in_db += 1
+                elif norm_txt in seen_active_texts:
+                    if card.rule_prop is not None:
+                        card.rule_prop.active = False
+                        card.rule_prop.superseded_by = "duplicate_rule_dedup"
+                    else:
+                        card.metadata["archived"] = True
+                        card.metadata["archived_reason"] = "duplicate_rule_dedup"
+                    ws.sqlite_store.upsert_card(card)
+                    ws.markdown_store.save_card(card)
+                    rules_deactivated_in_db += 1
+                else:
+                    seen_active_texts.add(norm_txt)
 
             if rules_added_to_db or rules_deactivated_in_db:
                 actions.append(
@@ -653,11 +668,26 @@ def run_doctor(
             db_set = set(db_rule_texts)
             missing_in_db = sorted(md_set - db_set)
             missing_in_md = sorted(db_set - md_set)
-            rules_parity_ok = not missing_in_db and not missing_in_md
+            rules_parity_ok = (
+                not missing_in_db
+                and not missing_in_md
+                and len(md_rules) == len(db_rule_texts)
+            )
             if not rules_parity_ok:
-                errors.append(
-                    f"Rules.md <-> SQLite parity drift (in_md_only={len(missing_in_db)}, in_db_only={len(missing_in_md)})"
-                )
+                detail_parts = [
+                    f"in_md_only={len(missing_in_db)}",
+                    f"in_db_only={len(missing_in_md)}",
+                ]
+                if len(db_rule_texts) != len(md_rules):
+                    detail_parts.append(f"md_count={len(md_rules)}")
+                    detail_parts.append(f"db_count={len(db_rule_texts)}")
+                    dup_db_count = len(db_rule_texts) - len(db_set)
+                    dup_md_count = len(md_rules) - len(md_set)
+                    if dup_db_count > 0:
+                        detail_parts.append(f"duplicate_db_rules={dup_db_count}")
+                    if dup_md_count > 0:
+                        detail_parts.append(f"duplicate_md_rules={dup_md_count}")
+                errors.append(f"Rules.md <-> SQLite parity drift ({', '.join(detail_parts)})")
                 recommendations.append("Run `exomind sync` (or `exomind doctor --fix`) to reconcile Rules.md and SQLite.")
         except Exception as exc:
             sqlite_ok = False

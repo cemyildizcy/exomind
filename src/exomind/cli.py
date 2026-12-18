@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v0.6.2 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v0.6.3 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -235,18 +235,26 @@ def _cmd_init(
 
         if not interactive:
             if auto_fallback:
-                output_fn("[info] Non-interactive terminal detected; initialized workspace with defaults.")
-            obs_str = "obsidian=on" if ws.profile.obsidian else "obsidian=off"  # type: ignore[attr-defined]
-            output_fn(
-                f"Initialized ExoMind workspace: {ws.workspace_dir} "  # type: ignore[attr-defined]
-                f"({len(ws.profile.rules)} invariant rules, {obs_str})"  # type: ignore[attr-defined]
-            )
+                if lang == "tr":
+                    output_fn("[bilgi] Etkileşimsiz terminal algılandı; çalışma alanı varsayılanlarla başlatıldı.")
+                else:
+                    output_fn("[info] Non-interactive terminal detected; initialized workspace with defaults.")
             if lang == "tr":
+                obs_str = "obsidian=açık" if ws.profile.obsidian else "obsidian=kapalı"  # type: ignore[attr-defined]
+                output_fn(
+                    f"ExoMind çalışma alanı başlatıldı: {ws.workspace_dir} "  # type: ignore[attr-defined]
+                    f"({len(ws.profile.rules)} değişmez kural, {obs_str})"  # type: ignore[attr-defined]
+                )
                 output_fn(
                     "Sonraki adımlar: `exomind hooks install --auto --mcp` ile ajanını bağla, "
                     "`exomind status` veya `exomind doctor` ile kontrol et."
                 )
             else:
+                obs_str = "obsidian=on" if ws.profile.obsidian else "obsidian=off"  # type: ignore[attr-defined]
+                output_fn(
+                    f"Initialized ExoMind workspace: {ws.workspace_dir} "  # type: ignore[attr-defined]
+                    f"({len(ws.profile.rules)} invariant rules, {obs_str})"  # type: ignore[attr-defined]
+                )
                 output_fn(
                     "Next steps: run `exomind hooks install --auto --mcp` to wire your coding agent, "
                     "or `exomind status` / `exomind doctor` to verify."
@@ -284,7 +292,17 @@ def _cmd_init(
             return _run_non_interactive(auto_fallback=auto_non_interactive)
 
         try:
-            ws = interactive_onboarding(base_dir, force=force, input_fn=input_fn, output_fn=output_fn)
+            ws = interactive_onboarding(
+                base_dir,
+                force=force,
+                default_lang=args.lang,
+                default_obsidian=bool(args.obsidian),
+                default_project=args.project or None,
+                default_user=args.user or None,
+                default_agent=args.agent or None,
+                input_fn=input_fn,
+                output_fn=output_fn,
+            )
         except EOFError:
             return _run_non_interactive(auto_fallback=True)
         return _finish_init(ws, lang=ws.profile.language, auto_fallback=False, interactive=True)
