@@ -456,6 +456,7 @@ def run_session_end(
     decisions: Sequence[str] = (),
     files: Sequence[str] = (),
     session_id: str | None = None,
+    source: str | None = None,
     stdin_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Auto-record session end: daily log, Last-Session card, Threads, Rules, Facts (SQLite), and Receipt.
@@ -505,13 +506,13 @@ def run_session_end(
     stored_rules: list[str] = []
     for r in rules:
         if r.strip():
-            card = ws.remember(r.strip(), speaker="user", force_rule=True)
+            card = ws.remember(r.strip(), speaker="user", force_rule=True, source=source)
             stored_rules.append(card.card_id)
 
     stored_facts: list[str] = []
     for f in facts:
         if f.strip():
-            card = ws.remember(f.strip(), speaker="user", force_rule=False)
+            card = ws.remember(f.strip(), speaker="user", force_rule=False, source=source)
             stored_facts.append(card.card_id)
 
     updated_threads: list[dict[str, Any]] = []
@@ -554,6 +555,10 @@ def run_session_end(
     )
     clear_session_touched(ws)
 
+    from exomind.portable import maybe_auto_export
+
+    auto_exp = maybe_auto_export(ws)
+
     return {
         "project": ws.dialogue_id,
         "session_id": sid,
@@ -564,6 +569,7 @@ def run_session_end(
         "rules_stored": stored_rules,
         "facts_stored": stored_facts,
         "receipt": receipt,
+        "auto_export": auto_exp,
     }
 
 

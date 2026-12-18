@@ -83,6 +83,7 @@ class ExoMindProfile:
     rules: list[str] = field(default_factory=list)
     obsidian: bool = False
     jev: dict[str, Any] = field(default_factory=lambda: {"enabled": False, "timeout_s": 5.0})
+    export_path: str = ""
     created_at_utc: str = field(
         default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     )
@@ -467,6 +468,7 @@ class ExoMindWorkspace:
         force_rule: bool = False,
         session_id: int = 1,
         auto_supersede: bool = True,
+        source: str | None = None,
         now_dt: datetime | None = None,
     ) -> MemoryCard:
         """Classify and persist a memory entry (or explicit invariant rule) into SQLite + Markdown."""
@@ -529,6 +531,8 @@ class ExoMindWorkspace:
                 "importance_reason": reason,
             },
         )
+        if isinstance(source, str) and source.strip():
+            card.metadata["source"] = source.strip()
 
         # Write-time conflict detection & automatic supersession to prevent split-brain
         superseded_ids: list[str] = []

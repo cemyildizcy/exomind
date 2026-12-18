@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 from statsmodels.stats.multitest import multipletests
 
-ROOT = Path(r"C:\Users\Cem\Projects\cogmem-mcdm")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def main() -> int:

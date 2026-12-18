@@ -25,7 +25,7 @@ import numpy as np
 from scipy.stats import wilcoxon
 from statsmodels.stats.multitest import multipletests
 
-PROJECT_ROOT = Path(r"C:\Users\Cem\Projects\cogmem-mcdm")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 @dataclass

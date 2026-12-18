@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exomind"
-version = "0.5.0"
-description = "ExoMind — A local second brain for your AI agents (plain Markdown + SQLite + native MCP)."
+version = "0.6.0"
+description = "ExoMind — Local-first Markdown + SQLite second brain for desktop AI agents and mobile Claude, ChatGPT, and Gemini (12-tool stdio/HTTP MCP + OAuth 2.1 + OpenAPI 3.1)."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -22,6 +22,11 @@ keywords = [
     "personalized-pagerank",
     "sqlite-fts5",
     "local-first",
+    "remote-mcp",
+    "chatgpt-actions",
+    "gemini",
+    "claude",
+    "second-brain",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -94,7 +99,6 @@ dev = [
 
 [project.scripts]
 exomind = "exomind.cli:main"
-cogmem = "cogmem.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

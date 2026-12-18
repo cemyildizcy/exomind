@@ -1,7 +1,7 @@
-# Gate 1 Audit Report (IP1 + IP2) — `cogmem-mcdm`
+# Gate 1 Audit Report (IP1 + IP2) — ExoMind
 
 - **Auditor:** `ethan-verifier` (Independent Zero-Code Auditor)
-- **Project Root:** `C:\Users\Cem\Projects\cogmem-mcdm`
+- **Project Root:** `<repo-root>`
 - **Verification Harness:** `audits/checks/verify_gate1.py` (output JSON: `audits/checks/gate1_results.json`)
 - **Verdict:** **PASS**
 

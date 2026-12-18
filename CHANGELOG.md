@@ -1,0 +1,64 @@
+# Changelog
+
+All notable changes to **ExoMind** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.6.0] - 2026-12-18
+
+### Added
+- **Self-Hosted Desktop-to-Mobile Bridge (`exomind serve`):** Pure Python stdlib `ThreadingHTTPServer` (zero new runtime dependencies) exposing:
+  - **Streamable HTTP MCP (`/mcp`)** with single-request, batch, and notification (`202 Accepted`) JSON-RPC 2.0 support for Claude Mobile and Gemini Mobile.
+  - **OpenAPI 3.1 REST API (`/openapi.json`, `/health`, `/v1/status`, `/v1/context`, `/v1/recall`, `/v1/remember`, `/v1/threads`, `/v1/threads/close`, `/v1/session-end`)** with `x-openai-isConsequential: false` for frictionless ChatGPT Mobile Custom GPT Actions.
+  - **Single-User OAuth 2.1 + PKCE (`S256`) + Dynamic Client Registration** (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`) stored strictly in memory.
+  - **Security & Hardening:** Loopback-only default (`127.0.0.1:8765`), mandatory Bearer token guard on non-loopback or `--public-url` binds, 64 KB request cap (`413`), per-IP token-bucket rate limiter (`429`), `--read-only` mode (`403`), host-path error sanitization, and `source="remote-http"` audit tagging.
+- **Portable Context Export & Mobile Inbox Ingestion (`exomind export`, `exomind ingest`):**
+  - Token-budgeted Markdown/JSON context bundles (`Rules.md`, `Core.md`, `Goals.md`, `Threads.md`, `Last-Session.md`, and ranked memory cards) with automatic regex secret redaction (`Bearer`, `sk-`, `ghp_`, `github_pat_`, `AIza`, `xox*`, generic key/secret pairs) and atomic writes.
+  - Optional fail-open auto-export via `EXOMIND_EXPORT_PATH` or `profile.yaml` (`export_path`) during `exomind sync` and `exomind hook session-end` (ideal for zero-server Gemini Mobile Drive Skills).
+  - Idempotent mobile inbox ingestion (`exomind ingest`) with SHA-256 deduplication and `RULE:`/`KURAL:` and `THREAD:`/`KONU:` prefix routing.
+- **12-Tool Native MCP Server:** Added `exomind_context` (1-call compiled context bundle for mobile/remote clients) and `exomind_session_end` (structured session handoff tool), plus `RLock` thread safety, `remote_mode`, and `read_only` enforcement.
+- **Copy-Paste Agent Setup Prompts (`exomind prompt`):** Generates EN/TR setup prompts for 9 desktop and mobile targets (`claude`, `codex`, `cursor`, `opencode`, `hermes`, `antigravity`, `chatgpt-mobile`, `gemini-mobile`, `claude-mobile`).
+- **OSS Trust & CI Infrastructure:** Added GitHub Actions CI (`ubuntu-latest` & `windows-latest`, Python 3.11 & 3.12; 156 passing tests), `CHANGELOG.md`, `CONTRIBUTING.md`, and `SECURITY.md`.
+
+### Changed
+- Overhauled `README.md` with absolute GitHub asset/doc URLs for PyPI rendering, live CI and unversioned PyPI badges, zero-terminal paste-to-agent quickstart, desktop-to-mobile continuity workflows, and a competitive comparison table.
+- Updated `pyproject.toml` and `server.json` to `0.6.0` with 12-tool MCP and remote/mobile metadata.
+- Sanitized local paths and legacy branding across `audits/`, `BENCHMARK_REPORT.md`, and `DATA_LICENSE.md`, and removed duplicate workflow template clutter.
+
+## [0.5.0] - 2026-12-17
+
+### Added
+- **6 Lifecycle Hooks:** Expanded agent lifecycle automation to `session-start`, `user-prompt`, `post-tool`, `pre-compact`, `stop`, and `session-end`, plus native Antigravity hook wiring.
+- **Git-Sync-Safe Recall & Incremental Sync (`exomind sync`):** Reconciles Markdown `cards/` and `Rules.md` with SQLite FTS5 cleanly after `git pull`.
+- **Optional Fail-Open Jev Integration:** Added `--jev` / `EXOMIND_JEV_ENABLED` hook for optional prompt-injection screening and reranking with fail-open fallback.
+
+## [0.4.0] - 2026-12-16
+
+### Added
+- **Read-Only Truth Audit (`exomind audit` & `exomind_audit`):** Opens SQLite with `?mode=ro` to flag missing file references, stale threads, broken hook paths, and git drift without mutating state.
+- **Deep Health Diagnostics (`exomind doctor`):** Validates schema version, live `stdio` MCP initialize+ping, hook probes, conflict markers, and the 250-token `Rules.md` cap.
+- **Tracked Work Threads (`exomind threads`, `exomind thread close`):** Structured open/closed thread tracking via CLI and MCP (`10` tools).
+- **Safe Self-Update & Rollback (`exomind update`, `exomind rollback`):** SHA-256 verified pre-migration snapshots that never touch user memory files.
+
+## [0.3.1] - 2026-12-15
+
+### Added
+- Human-readable session and receipt slugs, non-TTY `exomind init` fallback, and `.codex/config.toml` MCP wiring.
+
+## [0.3.0] - 2026-12-14
+
+### Added
+- **Native Pure-Stdlib `stdio` MCP Server (`exomind mcp`):** JSON-RPC 2.0 MCP server with zero external server dependencies.
+- **Lean Core Packaging (`<50 MB`):** Core package requires only `numpy`, `pyyaml`, `tiktoken`, and Python stdlib SQLite FTS5; dense/NLP/research stacks moved to optional extras.
+- Hybrid SQLite FTS5 + wall-clock Ebbinghaus decay recall and Windows PowerShell 5.1 E2E compatibility.
+
+## [0.2.0] - 2026-12-13
+
+### Added
+- Automatic agent hooks (`exomind hooks install --auto`), continuity layer (`Last-Session.md`, `Threads.md`, `Journal.md`), `exomind compact`, and optional Obsidian Vault scaffolding (`exomind init --obsidian`).
+- Unified **ExoMind** (`exomind`) package and CLI identity.
+
+## [0.1.0] - 2026-12-12
+
+### Added
+- Initial verified release of the three-tier (`EPISODIC`, `SEMANTIC`, `RULE`) causal MCDM cognitive memory engine, sparse CSR Personalized PageRank, Ebbinghaus retention, deterministic rule-lane protection (`B_rule <= 250`), interactive onboarding wizard, and reproducible TÜBİTAK 2209-A benchmark suite.

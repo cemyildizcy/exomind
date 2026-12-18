@@ -1,6 +1,6 @@
-# ExoMind (CogMem-MCDM) Benchmark & Statistical Audit Report
+# ExoMind Benchmark & Statistical Audit Report
 
-This report documents the empirical evaluation of **ExoMind** (built on the **CogMem-MCDM** core, TÜBİTAK 2209-A) on the 80% hold-out test split, including hardware specifications, local vs. cloud execution boundaries, conversation-level statistical significance tests, RQ3 budget sensitivity, and Risk R1–R4 contingency (B-plan) outcomes. Every numerical value in this document is generated directly from `results/raw_logs/` and `results/tables/statistical_summary.json`.
+This report documents the empirical evaluation of **ExoMind** (TÜBİTAK 2209-A research core) on the 80% hold-out test split, including hardware specifications, local vs. cloud execution boundaries, conversation-level statistical significance tests, RQ3 budget sensitivity, and Risk R1–R4 contingency (B-plan) outcomes. Every numerical value in this document is generated directly from `results/raw_logs/` and `results/tables/statistical_summary.json`.
 
 ---
 

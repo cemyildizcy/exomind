@@ -1,7 +1,7 @@
-# Gate 3 Final Release Audit Report (IP4) — `cogmem-mcdm`
+# Gate 3 Final Release Audit Report (IP4) — ExoMind
 
 - **Auditor:** `ethan-verifier` (Independent Zero-Code Auditor)
-- **Project Root:** `C:\Users\Cem\Projects\cogmem-mcdm`
+- **Project Root:** `<repo-root>`
 - **Verification Harnesses:** `audits/checks/verify_gate3.py`, `audits/checks/crosscheck_gate3.py` (JSON: `audits/checks/gate3_results.json`)
 - **Verdict:** **PASS**
 
@@ -52,15 +52,4 @@ All statistics were independently re-computed directly from the raw JSONL logs (
 - **Gate 2 (`audits/phase3_experiment_audit.md`):** **PASS** (Val-only Optuna, 43,083 real `BAAI/bge-m3` vectors, 116,553 real GPU/retrieval rows, 0 `L_used > B` violations, 0/1,998 external CR mismatches).
 - **Gate 3 (`audits/final_release_audit.md`):** **PASS** (100% independent Wilcoxon/Holm/Bootstrap numerical match, 5 PNG+PDF figures, paper & docs verified, CLI clean, 91/91 tests passing at 95% coverage).
 
-**GATE 3 FINAL RELEASE VERDICT: PASS** — `cogmem-mcdm` is verified and cleared for release.
-
----
-
-## 5. `brAIn` (`brain-in-ai` v0.1.0) Packaging & Compiled Paper Verification
-
-- **PyPI Wheel & Sdist (`twine check dist/*`):** `dist/brain_in_ai-0.1.0-py3-none-any.whl` (**PASSED**) and `dist/brain_in_ai-0.1.0.tar.gz` (**PASSED**).
-- **CLI (`brAIn`):** `brAIn info` executed cleanly (exit 0); interactive/non-interactive TR & EN `brAIn init`, `status`, `remember`, `recall`, `demo` verified via `tests/test_brain_onboarding.py`.
-- **Compiled Paper (`paper/main.pdf`):** Valid `%PDF-` binary (`258,599 bytes`), all verified headline numbers preserved in `paper/main.tex` and `README.md` (`0.8584`, `0.6708`, `62.64`, `71.25`, `94.77`), 0 placeholders.
-- **Expanded Full Pytest + Coverage Suite:** `pytest --cov=cogmem --cov=brain_in_ai` -> **95 passed, 0 failed in 21.90s, 95% total coverage** (3,500 statements; `brain_in_ai` 91–100%).
-
-**`brAIn` (`brain-in-ai` v0.1.0) RELEASE VERDICT: PASS** — Ready for GitHub / PyPI release.
+**GATE 3 FINAL RELEASE VERDICT: PASS** — ExoMind is verified and cleared for release.

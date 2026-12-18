@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v0.5.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v0.6.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -973,6 +973,107 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return server.serve_stdio()
 
 
+def _cmd_export(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.onboarding import load_active_workspace
+    from exomind.portable import export_context_bundle
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    res = export_context_bundle(
+        ws,
+        budget=args.budget,
+        fmt=args.format,
+        redact=not bool(args.no_redact),
+        query=args.query or "",
+        out_path=args.out,
+    )
+    if args.out is not None:
+        if args.json:
+            meta = {k: v for k, v in res.items() if k != "content"}
+            output_fn(json.dumps(meta, ensure_ascii=False, indent=2))
+        else:
+            output_fn(
+                f"[export] Wrote {res['format']} context bundle to {res['out_path']} "
+                f"(tokens={res['tokens_used']}/{res['budget_total']}, redactions={res['redactions_count']})"
+            )
+    else:
+        if args.json and args.format == "md":
+            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            output_fn(res["content"].rstrip("\n"))
+    return 0
+
+
+def _cmd_ingest(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.onboarding import load_active_workspace
+    from exomind.portable import ingest_inbox
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    try:
+        res = ingest_inbox(ws, args.inbox_file, clear=bool(args.clear))
+    except FileNotFoundError as exc:
+        output_fn(f"Error: {exc}")
+        return 1
+    if args.json:
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        output_fn(
+            f"[ingest] {res['inbox_path']}: ingested={res['ingested_count']} "
+            f"(rules={res['rules_added']}, threads={res['threads_updated']}, memories={res['memories_added']}), "
+            f"skipped_duplicates={res['skipped_duplicates']}, cleared={res['cleared']}"
+        )
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    import os
+    import secrets
+
+    from exomind.server_http import serve_http
+
+    if args.generate_token:
+        resolved_token = secrets.token_urlsafe(32)
+        output_fn(f"[exomind serve] Generated bearer token (save it now): {resolved_token}")
+    elif args.token and args.token.strip():
+        resolved_token = args.token.strip()
+    else:
+        resolved_token = os.environ.get("EXOMIND_HTTP_TOKEN", "").strip()
+
+    return serve_http(
+        base_dir=_resolve_dir(args),
+        project_slug=args.project,
+        host=args.host,
+        port=args.port,
+        token=resolved_token,
+        public_url=args.public_url,
+        read_only=bool(args.read_only),
+        cors_origins=args.cors_origin or (),
+        rate_limit_rpm=args.rate_limit,
+        output_fn=output_fn,
+    )
+
+
+def _cmd_prompt(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.prompts import build_setup_prompt
+
+    res = build_setup_prompt(
+        agent=args.agent,
+        lang=args.lang,
+        public_url=args.public_url,
+        project_slug=args.project,
+    )
+    if args.json:
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        output_fn(res["prompt"])
+    return 0
+
+
 def _cmd_info(output_fn: Callable[[str], None] = print) -> int:
     optional_pkgs = {
         "faiss": importlib.util.find_spec("faiss") is not None,
@@ -1091,6 +1192,72 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_p = sub.add_parser("mcp", help="Run the native pure-stdlib stdio MCP server for coding agents.")
     _add_common_dir_arg(mcp_p)
     mcp_p.add_argument("--project", default=None)
+
+    # export
+    exp_p = sub.add_parser(
+        "export",
+        help="Export a token-budgeted, secret-redacted portable context bundle (Markdown or JSON).",
+    )
+    _add_common_dir_arg(exp_p)
+    exp_p.add_argument("--project", default=None)
+    exp_p.add_argument("--out", default=None, metavar="PATH", help="Atomically write output to PATH instead of stdout.")
+    exp_p.add_argument("--budget", type=int, default=12000, help="Token budget (default: 12000).")
+    exp_p.add_argument("--format", choices=["md", "json"], default="md", help="Output format: md or json (default: md).")
+    exp_p.add_argument("--no-redact", action="store_true", help="Disable automatic secret/token redaction.")
+    exp_p.add_argument("--query", default="", help="Optional topic focus for MCDM card selection.")
+    exp_p.add_argument("--json", action="store_true", help="Emit structured JSON envelope.")
+
+    # ingest
+    ing_p = sub.add_parser(
+        "ingest",
+        help="Idempotently ingest mobile notes (RULE:, THREAD:, or default memories) from an inbox file.",
+    )
+    ing_p.add_argument("inbox_file", help="Path to Markdown or plain-text inbox file.")
+    _add_common_dir_arg(ing_p)
+    ing_p.add_argument("--project", default=None)
+    ing_p.add_argument("--clear", action="store_true", help="Truncate inbox_file after successful ingestion.")
+    ing_p.add_argument("--json", action="store_true")
+
+    # serve
+    srv_p = sub.add_parser(
+        "serve",
+        help="Run the pure-stdlib Streamable HTTP MCP + OpenAPI 3.1 REST + OAuth 2.1 bridge.",
+    )
+    _add_common_dir_arg(srv_p)
+    srv_p.add_argument("--project", default=None)
+    srv_p.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
+    srv_p.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765).")
+    srv_p.add_argument("--token", default="", help="Owner bearer token (or set EXOMIND_HTTP_TOKEN).")
+    srv_p.add_argument("--generate-token", action="store_true", help="Generate a random 32-byte URL-safe owner token on startup.")
+    srv_p.add_argument("--public-url", default=None, metavar="URL", help="Public HTTPS base URL (e.g. https://mem.example.com).")
+    srv_p.add_argument("--read-only", action="store_true", help="Disable all mutating REST endpoints and MCP tools.")
+    srv_p.add_argument("--cors-origin", action="append", default=[], metavar="ORIGIN", help="Allowed CORS origin (repeatable, or '*').")
+    srv_p.add_argument("--rate-limit", type=int, default=60, help="Per-IP requests per minute (default: 60; 0 disables).")
+
+    # prompt
+    prm_p = sub.add_parser(
+        "prompt",
+        help="Print a copy-paste setup prompt for desktop coding agents or mobile AI apps.",
+    )
+    prm_p.add_argument(
+        "--agent",
+        choices=(
+            "claude",
+            "codex",
+            "cursor",
+            "opencode",
+            "hermes",
+            "antigravity",
+            "chatgpt-mobile",
+            "gemini-mobile",
+            "claude-mobile",
+        ),
+        default="claude",
+    )
+    prm_p.add_argument("--lang", choices=["en", "tr"], default="en")
+    prm_p.add_argument("--public-url", default=None, metavar="URL")
+    prm_p.add_argument("--project", default=None)
+    prm_p.add_argument("--json", action="store_true")
 
     # hook (session-start / user-prompt / post-tool / pre-compact / stop / session-end)
     hook_p = sub.add_parser(
@@ -1299,6 +1466,14 @@ def main(
             return _cmd_forget(args, output_fn=output_fn)
         if args.command == "mcp":
             return _cmd_mcp(args)
+        if args.command == "export":
+            return _cmd_export(args, output_fn=output_fn)
+        if args.command == "ingest":
+            return _cmd_ingest(args, output_fn=output_fn)
+        if args.command == "serve":
+            return _cmd_serve(args, output_fn=output_fn)
+        if args.command == "prompt":
+            return _cmd_prompt(args, output_fn=output_fn)
         if args.command == "hook":
             return _cmd_hook(args, output_fn=output_fn, stdin_text=stdin_text)
         if args.command == "hooks":

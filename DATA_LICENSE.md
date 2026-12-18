@@ -1,9 +1,9 @@
 # Data & Code Licensing Policy
 
-This repository (`cogmem-mcdm`) separates software source code licensing from third-party benchmark and derived evaluation dataset licensing:
+This repository (**ExoMind**) separates software source code licensing from third-party benchmark and derived evaluation dataset licensing:
 
 ## 1. Software & Library Code — MIT License
-All original Python source code under `src/cogmem/`, test suites under `tests/`, and configuration/build scripts are licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
+All original Python source code under `src/`, test suites under `tests/`, and configuration/build scripts are licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
 
 ## 2. Derived Evaluation Files & Benchmarks — Dataset-Specific Licenses
 Evaluation benchmarks and any derived evaluation splits, caches, or formatted transcripts produced from third-party datasets remain subject to their respective upstream licenses:

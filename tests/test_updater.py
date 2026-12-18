@@ -97,7 +97,7 @@ def test_pypi_check_24h_ttl_cache_and_offline_safety(tmp_path: Path, monkeypatch
     monkeypatch.delenv("EXOMIND_NO_UPDATE_CHECK", raising=False)
     _make_workspace(tmp_path)
 
-    fake_body = json.dumps({"info": {"version": "0.6.0"}}).encode("utf-8")
+    fake_body = json.dumps({"info": {"version": "0.9.0"}}).encode("utf-8")
     calls = 0
 
     def _fake_urlopen(req: Any, timeout: float = 2.0) -> _FakeHTTPResponse:
@@ -109,7 +109,7 @@ def test_pypi_check_24h_ttl_cache_and_offline_safety(tmp_path: Path, monkeypatch
     with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
         res1 = check_pypi_update(tmp_path, force=False, now_dt=t0)
         assert res1["status"] == "available"
-        assert res1["latest_version"] == "0.6.0"
+        assert res1["latest_version"] == "0.9.0"
         assert res1["cached"] is False
         assert calls == 1
 

@@ -485,6 +485,13 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
             ws.sync_rules_files()
 
     fts_rebuilt = ws.sqlite_store.rebuild_fts(ws.dialogue_id)
+
+    from exomind.portable import maybe_auto_export
+
+    auto_exp = maybe_auto_export(ws)
+    if auto_exp and auto_exp.get("exported"):
+        actions.append(f"Auto-exported context bundle to {auto_exp['path']}")
+
     return {
         "project": ws.dialogue_id,
         "rebuilt_from_cards": rebuilt_from_cards,
@@ -494,6 +501,7 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
         "rules_deactivated_in_db": rules_deactivated_in_db,
         "fts_rows_rebuilt": fts_rebuilt,
         "actions": actions,
+        "auto_export": auto_exp,
     }
 
 

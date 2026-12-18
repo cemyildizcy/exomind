@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ExoMindProfile": ("exomind.onboarding", "ExoMindProfile"),
@@ -50,6 +50,16 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "list_backups": ("exomind.updater", "list_backups"),
     "run_rollback": ("exomind.updater", "run_rollback"),
     "ExoMindMCPServer": ("exomind.mcp_server", "ExoMindMCPServer"),
+    "redact_secrets": ("exomind.portable", "redact_secrets"),
+    "export_context_bundle": ("exomind.portable", "export_context_bundle"),
+    "ingest_inbox": ("exomind.portable", "ingest_inbox"),
+    "resolve_export_path": ("exomind.portable", "resolve_export_path"),
+    "maybe_auto_export": ("exomind.portable", "maybe_auto_export"),
+    "ExoMindHTTPServer": ("exomind.server_http", "ExoMindHTTPServer"),
+    "create_http_server": ("exomind.server_http", "create_http_server"),
+    "serve_http": ("exomind.server_http", "serve_http"),
+    "build_setup_prompt": ("exomind.prompts", "build_setup_prompt"),
+    "render_setup_prompt": ("exomind.prompts", "render_setup_prompt"),
     "CogMemPipeline": ("cogmem.pipeline", "CogMemPipeline"),
     "create_offline_pipeline": ("cogmem.pipeline", "create_offline_pipeline"),
     "MemoryTier": ("cogmem.contracts", "MemoryTier"),

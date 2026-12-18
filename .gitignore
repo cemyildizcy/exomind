@@ -38,3 +38,7 @@ results/raw_logs/*.jsonl
 Thumbs.db
 .vscode/
 .idea/
+
+# Local scratch media and visual audit screenshots
+scratch_media/
+audits/screenshots*/

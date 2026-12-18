@@ -127,14 +127,20 @@ def test_mcp_server_v04_ten_tools_and_ping(tmp_path: Path) -> None:
     upsert_thread(ws, "Search", "Indexing FTS5")
     srv = ExoMindMCPServer(base_dir=tmp_path)
 
-    # Verify exactly 10 tools exposed
+    # Verify exactly 12 tools exposed (v0.6.0 adds exomind_context & exomind_session_end)
     resp_list = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
     assert resp_list is not None
     tools = resp_list["result"]["tools"]
-    assert len(tools) == 10
-    assert len(MCP_TOOLS) == 10
+    assert len(tools) == 12
+    assert len(MCP_TOOLS) == 12
     tool_names = {t["name"] for t in tools}
-    assert {"exomind_threads", "exomind_thread_close", "exomind_audit"} <= tool_names
+    assert {
+        "exomind_threads",
+        "exomind_thread_close",
+        "exomind_audit",
+        "exomind_context",
+        "exomind_session_end",
+    } <= tool_names
 
     # Verify ping
     resp_ping = srv.handle_message({"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {}})

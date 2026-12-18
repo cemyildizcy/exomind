@@ -1,7 +1,7 @@
-# Gate 2 Audit Report (IP3 Real GPU Experiments) — `cogmem-mcdm`
+# Gate 2 Audit Report (IP3 Real GPU Experiments) — ExoMind
 
 - **Auditor:** `ethan-verifier` (Independent Zero-Code Auditor)
-- **Project Root:** `C:\Users\Cem\Projects\cogmem-mcdm`
+- **Project Root:** `<repo-root>`
 - **Verification Harness:** `audits/checks/verify_gate2.py` (output JSON: `audits/checks/gate2_results.json`)
 - **Verdict:** **PASS**
 
