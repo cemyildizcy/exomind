@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from cogmem.contracts import MemoryCard, MemoryTier
+from exomind.contracts import MemoryCard, MemoryTier
 from exomind import (
     __version__,
     filter_cards_with_jev,

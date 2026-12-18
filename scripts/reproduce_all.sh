@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Single-command Linux/macOS end-to-end reproduction script for CogMem-MCDM (TUBITAK 2209-A).
+# Single-command Linux/macOS end-to-end reproduction script for ExoMind (TUBITAK 2209-A).
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,4 +34,4 @@ echo "[7/8] Running conversation-level Wilcoxon + Holm-Bonferroni + Bootstrap 95
 echo "[8/8] Generating 5 publication figures (300 DPI PNG + vector PDF)..."
 "${PYTHON}" scripts/generate_figures.py
 
-echo "[DONE] Full CogMem-MCDM reproduction completed successfully."
+echo "[DONE] Full ExoMind reproduction completed successfully."

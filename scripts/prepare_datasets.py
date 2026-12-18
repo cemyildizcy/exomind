@@ -13,10 +13,10 @@ import argparse
 import json
 from pathlib import Path
 
-from cogmem.datasets.locomo_loader import download_locomo, load_locomo_dataset
-from cogmem.datasets.msc_loader import download_msc, load_msc_dataset
-from cogmem.datasets.splitter import save_processed_samples, split_by_dialogue_id
-from cogmem.datasets.turkish_rules import load_turkish_rules_dataset
+from exomind.datasets.locomo_loader import download_locomo, load_locomo_dataset
+from exomind.datasets.msc_loader import download_msc, load_msc_dataset
+from exomind.datasets.splitter import save_processed_samples, split_by_dialogue_id
+from exomind.datasets.turkish_rules import load_turkish_rules_dataset
 
 
 def prepare_all_datasets(
@@ -102,7 +102,7 @@ def prepare_all_datasets(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Prepare CogMem-MCDM benchmark datasets.")
+    parser = argparse.ArgumentParser(description="Prepare ExoMind benchmark datasets.")
     parser.add_argument("--data-root", type=Path, default=Path("data"))
     parser.add_argument("--msc-max-dialogues", type=int, default=520)
     parser.add_argument("--val-ratio", type=float, default=0.20)

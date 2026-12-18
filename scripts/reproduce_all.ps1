@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Single-command Windows PowerShell 5.1 end-to-end reproduction script for CogMem-MCDM (TUBITAK 2209-A).
+    Single-command Windows PowerShell 5.1 end-to-end reproduction script for ExoMind (TUBITAK 2209-A).
 .DESCRIPTION
     Reproduces dataset preparation, Optuna validation calibration, 5-arm x 3-seed hold-out retrieval
     ablation, RQ3 token budget sensitivity, R2/R3/R4 B-plan benchmarks, frozen local GPU LLM generation,
@@ -49,4 +49,4 @@ Write-Host "[8/8] Generating 5 publication figures (300 DPI PNG + vector PDF)...
 & $Python scripts/generate_figures.py
 if ($LASTEXITCODE -ne 0) { throw "Figure generation failed." }
 
-Write-Host "[DONE] Full CogMem-MCDM reproduction completed successfully."
+Write-Host "[DONE] Full ExoMind reproduction completed successfully."

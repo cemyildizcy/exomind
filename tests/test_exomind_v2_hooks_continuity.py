@@ -91,7 +91,7 @@ def test_continuity_session_cards_threads_knowledge_and_compact(tmp_path: Path) 
     # Journal & Knowledge concepts
     append_journal_entry(ws, "Shipped ExoMind v0.2.0 hooks.")
     assert "Shipped ExoMind v0.2.0 hooks." in ws.journal_path.read_text(encoding="utf-8")
-    c_path = record_knowledge_concept(ws, "Causal PPR", "Sparse CSR Personalized PageRank over strict causal prefix.", refs=["src/cogmem/cognitive/causal_graph.py"])
+    c_path = record_knowledge_concept(ws, "Causal PPR", "Sparse CSR Personalized PageRank over strict causal prefix.", refs=["src/exomind/cognitive/causal_graph.py"])
     assert c_path.exists()
     assert "concepts/causal-ppr.md" in ws.knowledge_index_path.read_text(encoding="utf-8")
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from cogmem.cognitive.causal_graph import CausalConceptGraph
-from cogmem.contracts import DialogueTurn, MemoryCard, MemoryTier
+from exomind.cognitive.causal_graph import CausalConceptGraph
+from exomind.contracts import DialogueTurn, MemoryCard, MemoryTier
 
 
 def _turn(turn_id: str, idx: int, ts_hours: float, text: str = "x") -> DialogueTurn:

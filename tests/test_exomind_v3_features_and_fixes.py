@@ -14,11 +14,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cogmem.cognitive.causal_graph import CausalConceptGraph
-from cogmem.cognitive.importance import extract_entities_and_roots
-from cogmem.contracts import DialogueTurn, MemoryCard, MemoryTier
-from cogmem.embeddings.bge_m3 import HashEmbeddingProvider
-from cogmem.storage.hnsw_index import CausalHNSWIndex
+from exomind.cognitive.causal_graph import CausalConceptGraph
+from exomind.cognitive.importance import extract_entities_and_roots
+from exomind.contracts import DialogueTurn, MemoryCard, MemoryTier
+from exomind.embeddings.bge_m3 import HashEmbeddingProvider
+from exomind.storage.hnsw_index import CausalHNSWIndex
 from exomind import __version__
 from exomind.cli import main as exomind_cli_main
 from exomind.continuity import upsert_last_session_card, upsert_thread
@@ -641,7 +641,7 @@ def test_b3_hybrid_fts5_and_real_wall_clock_ebbinghaus_decay(tmp_path: Path) -> 
 def test_b2_lean_numpy_and_pure_python_fallbacks_and_cli_startup_speed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify NumPy vector fallback (no faiss) and pure-Python PPR fallback (no scipy), plus fast <500ms CLI --help."""
     # 1. CausalHNSWIndex NumPy fallback when faiss is unavailable
-    monkeypatch.setattr("cogmem.storage.hnsw_index._try_import_faiss", lambda: None)
+    monkeypatch.setattr("exomind.storage.hnsw_index._try_import_faiss", lambda: None)
     idx = CausalHNSWIndex(dim=32)
     prov = HashEmbeddingProvider(dim=32)
     c1 = MemoryCard("c1", "d1", MemoryTier.SEMANTIC, "PostgreSQL production DB", 5, 1.0, 1.0, metadata={"turn_index": 0})
@@ -674,15 +674,15 @@ def test_b2_lean_numpy_and_pure_python_fallbacks_and_cli_startup_speed(tmp_path:
 def test_v3_plain_text_cli_and_subprocess_mcp_and_lazy_exports(tmp_path: Path) -> None:
     """Cover plain-text CLI formatters, lazy module exports, and real subprocess `python -m exomind mcp` round-trip."""
     import exomind
-    import cogmem.cognitive
-    import cogmem.gating
-    import cogmem.storage
+    import exomind.cognitive
+    import exomind.gating
+    import exomind.storage
 
     assert exomind.ExoMindMCPServer is ExoMindMCPServer
     assert exomind.sync_workspace is sync_workspace
-    assert cogmem.cognitive.CausalConceptGraph is CausalConceptGraph
-    assert cogmem.storage.CausalHNSWIndex is CausalHNSWIndex
-    assert callable(cogmem.gating.calibrate_mcdm_optuna)
+    assert exomind.cognitive.CausalConceptGraph is CausalConceptGraph
+    assert exomind.storage.CausalHNSWIndex is CausalHNSWIndex
+    assert callable(exomind.gating.calibrate_mcdm_optuna)
     with pytest.raises(AttributeError):
         getattr(exomind, "nonexistent_symbol_xyz")
 

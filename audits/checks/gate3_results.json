@@ -289,7 +289,7 @@
       "evidence": []
     },
     {
-      "name": "CLI: cogmem info & cogmem demo clean execution",
+      "name": "CLI: exomind info & exomind demo clean execution",
       "passed": true,
       "details": "verified in .venv",
       "evidence": []
@@ -299,13 +299,13 @@
       "passed": true,
       "details": "returncode=0, total_cov=95.0%",
       "evidence": [
-        "src\\cogmem\\stats\\__init__.py               2      0   100%",
-        "src\\cogmem\\stats\\significance.py         262      3    99%   274, 280, 318",
-        "src\\cogmem\\storage\\__init__.py             5      0   100%",
-        "src\\cogmem\\storage\\hnsw_index.py         112      9    92%   61, 64, 66, 68, 108, 127, 137, 154, 157",
-        "src\\cogmem\\storage\\markdown_cards.py      75      2    97%   122, 125",
-        "src\\cogmem\\storage\\sqlite_fts.py         127      3    98%   26, 34, 245",
-        "src\\cogmem\\tokenization.py                61      6    90%   36, 54, 63-65, 71, 82",
+        "src\\exomind\\stats\\__init__.py               2      0   100%",
+        "src\\exomind\\stats\\significance.py         262      3    99%   274, 280, 318",
+        "src\\exomind\\storage\\__init__.py             5      0   100%",
+        "src\\exomind\\storage\\hnsw_index.py         112      9    92%   61, 64, 66, 68, 108, 127, 137, 154, 157",
+        "src\\exomind\\storage\\markdown_cards.py      75      2    97%   122, 125",
+        "src\\exomind\\storage\\sqlite_fts.py         127      3    98%   26, 34, 245",
+        "src\\exomind\\tokenization.py                61      6    90%   36, 54, 63-65, 71, 82",
         "--------------------------------------------------------------------",
         "TOTAL                                   3150    154    95%",
         "================== 91 passed, 7 warnings in 75.47s (0:01:15) =================="

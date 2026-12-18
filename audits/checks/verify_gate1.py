@@ -1,13 +1,13 @@
-"""Independent Gate 1 Verification Harness for cogmem-mcdm (TUBITAK 2209-A).
+"""Independent Gate 1 Verification Harness for exomind (TUBITAK 2209-A).
 
 Authored by ethan-verifier. Strictly read-only with respect to src/, tests/,
 data/, scripts/, results/, figures/, paper/, and README.md.
 
 Checks:
   1. AST / Import Isolation:
-     - src/cogmem/eval/external_cr_judge.py has ZERO imports from cogmem.gating
-     - src/cogmem/gating/contradiction.py has ZERO imports from cogmem.eval
-     - src/cogmem/cognitive/causal_graph.py uses scipy.sparse (csr_matrix), no dense PPR
+     - src/exomind/eval/external_cr_judge.py has ZERO imports from exomind.gating
+     - src/exomind/gating/contradiction.py has ZERO imports from exomind.eval
+     - src/exomind/cognitive/causal_graph.py uses scipy.sparse (csr_matrix), no dense PPR
   2. Mathematical & Behavioral Verification of PDF Equations (1)-(5)
   3. Zero Temporal & Split Leakage Audit across data/processed/
   4. Optional pytest + coverage check (>= 90%, 0 failures)
@@ -63,7 +63,7 @@ def _collect_imports(py_path: Path) -> list[tuple[int, str]]:
 
 
 def check_ast_isolation(results: list[CheckResult]) -> None:
-    judge_path = SRC_ROOT / "cogmem" / "eval" / "external_cr_judge.py"
+    judge_path = SRC_ROOT / "exomind" / "eval" / "external_cr_judge.py"
     if not judge_path.exists():
         _record(results, "AST: external_cr_judge isolation", False, f"Missing file: {judge_path}")
     else:
@@ -71,17 +71,17 @@ def check_ast_isolation(results: list[CheckResult]) -> None:
         bad = [
             f"line {ln}: {imp}"
             for ln, imp in imports
-            if "gating" in imp.split(".") or "cogmem.gating" in imp
+            if "gating" in imp.split(".") or "exomind.gating" in imp
         ]
         _record(
             results,
-            "AST: external_cr_judge ZERO imports from cogmem.gating",
+            "AST: external_cr_judge ZERO imports from exomind.gating",
             len(bad) == 0,
             f"Scanned {len(imports)} imports" if not bad else "Forbidden gating imports detected",
             bad,
         )
 
-    contra_path = SRC_ROOT / "cogmem" / "gating" / "contradiction.py"
+    contra_path = SRC_ROOT / "exomind" / "gating" / "contradiction.py"
     if not contra_path.exists():
         _record(results, "AST: contradiction.py isolation", False, f"Missing file: {contra_path}")
     else:
@@ -89,17 +89,17 @@ def check_ast_isolation(results: list[CheckResult]) -> None:
         bad = [
             f"line {ln}: {imp}"
             for ln, imp in imports
-            if "cogmem.eval" in imp or (imp.startswith("..") and "eval" in imp.split("."))
+            if "exomind.eval" in imp or (imp.startswith("..") and "eval" in imp.split("."))
         ]
         _record(
             results,
-            "AST: contradiction.py ZERO imports from cogmem.eval",
+            "AST: contradiction.py ZERO imports from exomind.eval",
             len(bad) == 0,
             f"Scanned {len(imports)} imports" if not bad else "Forbidden eval imports detected",
             bad,
         )
 
-    graph_path = SRC_ROOT / "cogmem" / "cognitive" / "causal_graph.py"
+    graph_path = SRC_ROOT / "exomind" / "cognitive" / "causal_graph.py"
     if not graph_path.exists():
         _record(results, "AST: causal_graph sparse PPR check", False, f"Missing file: {graph_path}")
     else:
@@ -124,7 +124,7 @@ def check_equations(results: list[CheckResult]) -> None:
 
     # --- Eq. (2): Ebbinghaus ---
     try:
-        from cogmem.cognitive import ebbinghaus as ebb
+        from exomind.cognitive import ebbinghaus as ebb
 
         # Check half-life formula: t_1/2 = S_0 * ln(2)
         hl_fn = getattr(ebb, "half_life_hours", None)
@@ -201,7 +201,7 @@ def check_equations(results: list[CheckResult]) -> None:
 
     # --- Eq. (3): Importance omega in {1.0, 2.0, 3.0, 5.0} ---
     try:
-        from cogmem.cognitive import importance as imp
+        from exomind.cognitive import importance as imp
 
         extract_fn = getattr(imp, "extract_entities_and_roots", None)
         assert callable(extract_fn), "extract_entities_and_roots missing"
@@ -242,8 +242,8 @@ def check_equations(results: list[CheckResult]) -> None:
 
     # --- Eq. (4): CausalConceptGraph sparse PPR, dangling L1=1, zero-seed, R2 ego<=100 ---
     try:
-        from cogmem.cognitive.causal_graph import CausalConceptGraph
-        from cogmem.contracts import DialogueTurn
+        from exomind.cognitive.causal_graph import CausalConceptGraph
+        from exomind.contracts import DialogueTurn
 
         # 1. Strict causal prefix + dangling node L1=1 conservation + convergence < 1e-6
         g = CausalConceptGraph(min_cooccurrence=1)
@@ -288,8 +288,8 @@ def check_equations(results: list[CheckResult]) -> None:
 
     # --- Eq. (1): Budget & Rule Resolution ---
     try:
-        from cogmem.contracts import MemoryCard, MemoryTier, RuleProposition
-        from cogmem.gating import budget as bmod
+        from exomind.contracts import MemoryCard, MemoryTier, RuleProposition
+        from exomind.gating import budget as bmod
 
         assert callable(getattr(bmod, "resolve_active_rules", None)), "resolve_active_rules missing"
         assert callable(getattr(bmod, "allocate_budgets", None)), "allocate_budgets missing"
@@ -352,7 +352,7 @@ def check_equations(results: list[CheckResult]) -> None:
 
     # --- Eq. (5): MCDM zero-seed redistribution & eta sum == 1.0 ---
     try:
-        from cogmem.gating import mcdm as mmod
+        from exomind.gating import mcdm as mmod
 
         critic_fn = getattr(mmod, "compute_critic_entropy_weights", None)
         assert callable(critic_fn), "compute_critic_entropy_weights missing"
@@ -394,8 +394,8 @@ def check_equations(results: list[CheckResult]) -> None:
 
     # --- Single-pass constrained regeneration cap ---
     try:
-        from cogmem.contracts import MemoryCard, MemoryTier, RuleProposition
-        from cogmem.gating import contradiction as cmod
+        from exomind.contracts import MemoryCard, MemoryTier, RuleProposition
+        from exomind.gating import contradiction as cmod
 
         enforce_fn = getattr(cmod, "enforce_rules_with_single_pass_regen", None)
         assert callable(enforce_fn), "enforce_rules_with_single_pass_regen missing"
@@ -625,7 +625,7 @@ def check_pytest(results: list[CheckResult]) -> None:
         _record(results, "Pytest: .venv exists and >= 90% coverage", False, f"Missing {venv_py}")
         return
 
-    cmd = [str(venv_py), "-m", "pytest", "--cov=cogmem", "--cov-report=term-missing", "-q"]
+    cmd = [str(venv_py), "-m", "pytest", "--cov=exomind", "--cov-report=term-missing", "-q"]
     proc = subprocess.run(cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace")
     out = proc.stdout + "\n" + proc.stderr
     total_cov = None
@@ -651,7 +651,7 @@ def check_pytest(results: list[CheckResult]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Independent Gate 1 verifier for cogmem-mcdm.")
+    parser = argparse.ArgumentParser(description="Independent Gate 1 verifier for exomind.")
     parser.add_argument("--run-pytest", action="store_true", help="Also run pytest with coverage in .venv")
     parser.add_argument("--json-out", type=Path, default=None, help="Optional path to write JSON report")
     args = parser.parse_args()

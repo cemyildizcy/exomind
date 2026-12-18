@@ -23,18 +23,18 @@ from typing import Any
 
 import numpy as np
 
-from cogmem.config import CogMemConfig
-from cogmem.contracts import DialogueBenchmarkSample, MemoryCard
-from cogmem.datasets.splitter import load_processed_samples
-from cogmem.embeddings.bge_m3 import BGEM3Encoder, EmbeddingCache, text_sha256
-from cogmem.eval.external_cr_judge import ExternalRuleJudge
-from cogmem.gating.contradiction import (
+from exomind.config import ExoMindConfig
+from exomind.contracts import DialogueBenchmarkSample, MemoryCard
+from exomind.datasets.splitter import load_processed_samples
+from exomind.embeddings.bge_m3 import BGEM3Encoder, EmbeddingCache, text_sha256
+from exomind.eval.external_cr_judge import ExternalRuleJudge
+from exomind.gating.contradiction import (
     DEFAULT_NLI_CONTRADICTION_THRESHOLD,
     LazyNLIScorer,
     check_rule_contradictions,
 )
-from cogmem.gating.llm_backends import OllamaLlamaCppBackend
-from cogmem.pipeline import ArmId, CogMemPipeline
+from exomind.gating.llm_backends import OllamaLlamaCppBackend
+from exomind.pipeline import ArmId, ExoMindPipeline
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
@@ -228,13 +228,13 @@ def precompute_dialogue_decisions(
     dedicate 100% of wall-clock time to real GPU LLM inference.
     """
     cache: dict[tuple[str, str, ArmId], dict[str, Any]] = {}
-    config = CogMemConfig()
+    config = ExoMindConfig()
 
     for arm_id in arms:
         params = arm3_params if arm_id == "arm3" else full_params
         weights = (params["w1"], params["w2"], params["w3"])
         for sample in samples:
-            pipe = CogMemPipeline(
+            pipe = ExoMindPipeline(
                 config=config,
                 embedder=embedder,
                 use_nlp_models=False,
@@ -499,9 +499,9 @@ def main() -> int:
     print(f"[RESUME] Found {len(done_keys)} existing checkpointed rows.", flush=True)
 
     # Create a lightweight pipeline helper only for answer_query (no embedder/GPU needed)
-    from cogmem.embeddings.bge_m3 import HashEmbeddingProvider
+    from exomind.embeddings.bge_m3 import HashEmbeddingProvider
 
-    helper_pipe = CogMemPipeline(embedder=HashEmbeddingProvider(dim=8), use_nlp_models=False)
+    helper_pipe = ExoMindPipeline(embedder=HashEmbeddingProvider(dim=8), use_nlp_models=False)
 
     total_written = 0
     try:

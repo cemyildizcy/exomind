@@ -16,21 +16,21 @@ from typing import Any, Literal
 
 import numpy as np
 
-from cogmem.cognitive.causal_graph import CausalConceptGraph
-from cogmem.cognitive.importance import classify_turn, extract_entities_and_roots
-from cogmem.contracts import CausalQuery, DialogueBenchmarkSample, MemoryCard, MemoryTier
-from cogmem.datasets.splitter import load_processed_samples
-from cogmem.embeddings.bge_m3 import EmbeddingCache, text_sha256
-from cogmem.eval.metrics import compute_mrr, compute_recall_at_k, compute_tcr
-from cogmem.gating.budget import allocate_budgets, pack_dynamic_budget, resolve_active_rules
-from cogmem.gating.mcdm import (
+from exomind.cognitive.causal_graph import CausalConceptGraph
+from exomind.cognitive.importance import classify_turn, extract_entities_and_roots
+from exomind.contracts import CausalQuery, DialogueBenchmarkSample, MemoryCard, MemoryTier
+from exomind.datasets.splitter import load_processed_samples
+from exomind.embeddings.bge_m3 import EmbeddingCache, text_sha256
+from exomind.eval.metrics import compute_mrr, compute_recall_at_k, compute_tcr
+from exomind.gating.budget import allocate_budgets, pack_dynamic_budget, resolve_active_rules
+from exomind.gating.mcdm import (
     compute_critic_entropy_weights,
     normalize_graph_scores,
     normalize_semantic_scores,
     score_candidates_mcdm,
 )
-from cogmem.storage.hnsw_index import CausalHNSWIndex
-from cogmem.tokenization import TiktokenCounter
+from exomind.storage.hnsw_index import CausalHNSWIndex
+from exomind.tokenization import TiktokenCounter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_PROCESSED = PROJECT_ROOT / "data" / "processed"

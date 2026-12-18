@@ -13,16 +13,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from cogmem.contracts import MemoryCard, MemoryTier, RuleProposition
-from cogmem.gating.calibration import _snap_to_simplex_grid, calibrate_mcdm_optuna
-from cogmem.gating.contradiction import (
+from exomind.contracts import MemoryCard, MemoryTier, RuleProposition
+from exomind.gating.calibration import _snap_to_simplex_grid, calibrate_mcdm_optuna
+from exomind.gating.contradiction import (
     LazyNLIScorer,
     check_rule_contradictions,
     enforce_rules_with_single_pass_regen,
     normalize_rule_proposition,
     turkish_lower,
 )
-from cogmem.gating.llm_backends import (
+from exomind.gating.llm_backends import (
     HuggingFaceNF4Backend,
     LLMBackend,
     OllamaLlamaCppBackend,
@@ -66,18 +66,18 @@ def _rule_card(
 
 
 class TestContradictionVerifierAndIsolation:
-    def test_no_imports_from_cogmem_eval(self) -> None:
+    def test_no_imports_from_exomind_eval(self) -> None:
         src_path = (
-            Path(__file__).resolve().parents[1] / "src" / "cogmem" / "gating" / "contradiction.py"
+            Path(__file__).resolve().parents[1] / "src" / "exomind" / "gating" / "contradiction.py"
         )
         tree = ast.parse(src_path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    assert not alias.name.startswith("cogmem.eval")
+                    assert not alias.name.startswith("exomind.eval")
             elif isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
-                assert not mod.startswith("cogmem.eval")
+                assert not mod.startswith("exomind.eval")
 
     def test_turkish_lower_handles_dotted_and_dotless_i(self) -> None:
         assert turkish_lower("İSTANBUL IŞIK") == "istanbul ışık"

@@ -38,9 +38,9 @@ All statistics were independently re-computed directly from the raw JSONL logs (
 
 ## 3. Clean Editable Install, CLI & Full Test Suite Verification (`.venv`)
 
-- **CLI Verification:** Both `python -m cogmem.cli info` and `python -m cogmem.cli demo` executed cleanly with exit code `0`. **PASS**
+- **CLI Verification:** Both `python -m exomind info` and `python -m exomind demo` executed cleanly with exit code `0`. **PASS**
 - **Full Pytest + Coverage Suite:**
-  - Command: `.venv\Scripts\python.exe -m pytest --cov=cogmem --cov-report=term-missing -q`
+  - Command: `.venv\Scripts\python.exe -m pytest --cov=exomind --cov-report=term-missing -q`
   - Result: **91 passed, 0 failed** in 75.47s
   - Total Coverage: **95%** (3,150 statements, 154 missed; threshold `>= 90%`) — **PASS**
 

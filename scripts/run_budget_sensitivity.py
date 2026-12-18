@@ -26,7 +26,7 @@ from run_ablation_matrix import (  # noqa: E402
     load_test_samples,
     prepare_dialogue_cache,
 )
-from cogmem.tokenization import TiktokenCounter  # noqa: E402
+from exomind.tokenization import TiktokenCounter  # noqa: E402
 
 BUDGETS: tuple[int, ...] = (500, 1000, 1500, 2000)
 

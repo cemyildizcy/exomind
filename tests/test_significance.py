@@ -1,4 +1,4 @@
-"""Unit tests for cogmem.stats.significance (>95% coverage target)."""
+"""Unit tests for exomind.stats.significance (>95% coverage target)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cogmem.stats import (
+from exomind.stats import (
     aggregate_by_dialogue,
     apply_holm_bonferroni,
     bootstrap_ci,
@@ -21,7 +21,7 @@ from cogmem.stats import (
     run_paired_comparisons,
     summarize_arm_metrics,
 )
-from cogmem.stats.significance import align_dialogue_pairs
+from exomind.stats.significance import align_dialogue_pairs
 
 
 def test_load_jsonl_valid_and_malformed(tmp_path: Path) -> None:

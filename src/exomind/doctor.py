@@ -15,10 +15,10 @@ from typing import Any
 
 import yaml
 
-from cogmem.contracts import MemoryCard, MemoryTier
-from cogmem.storage.markdown_cards import card_to_dict
-from cogmem.storage.sqlite_fts import SQLiteFTSStore
-from cogmem.tokenization import TiktokenCounter
+from exomind.contracts import MemoryCard, MemoryTier
+from exomind.storage.markdown_cards import card_to_dict
+from exomind.storage.sqlite_fts import SQLiteFTSStore
+from exomind.tokenization import TiktokenCounter
 from exomind import __version__
 from exomind.continuity import _split_session_cards, measure_continuity_hygiene
 from exomind.hooks import (

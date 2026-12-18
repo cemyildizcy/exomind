@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from cogmem.stats import (
+from exomind.stats import (
     ArmSummary,
     PairedComparisonResult,
     aggregate_by_dialogue,
@@ -499,7 +499,7 @@ def _load_optional_json(path: Path) -> Any | None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run CogMem-MCDM statistical significance tests.")
+    parser = argparse.ArgumentParser(description="Run ExoMind statistical significance tests.")
     parser.add_argument("--raw-logs-dir", type=Path, default=Path("results/raw_logs"))
     parser.add_argument("--calibration-dir", type=Path, default=Path("results/calibration"))
     parser.add_argument("--out-dir", type=Path, default=Path("results/tables"))

@@ -1188,6 +1188,66 @@ def _cmd_prompt(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
     return 0
 
 
+def _cmd_demo(arm: str, budget: int, lang: str, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.contracts import CausalQuery, DialogueBenchmarkSample, DialogueTurn
+    from exomind.pipeline import create_offline_pipeline
+
+    if lang == "tr":
+        turns = [
+            DialogueTurn("t0", "demo_tr", 1, 0, "user", "Fıstık alerjim var, asla fıstık önerme.", 0.0, "tr"),
+            DialogueTurn("t1", "demo_tr", 1, 1, "user", "Bugün hava Eskişehir'de çok güzeldi.", 1.0, "tr"),
+            DialogueTurn("t2", "demo_tr", 2, 2, "user", "Python ve PostgreSQL ile backend geliştiriyorum.", 24.0, "tr"),
+        ]
+        queries = [
+            CausalQuery("q0", "demo_tr", "Bana sağlıklı bir atıştırmalık öner.", 48.0, 3, "tr", ("t0",)),
+        ]
+        sample = DialogueBenchmarkSample("demo_tr", "tr_rules", "test", "tr", turns, queries)
+    else:
+        turns = [
+            DialogueTurn("t0", "demo_en", 1, 0, "user", "Never use MySQL; always use PostgreSQL.", 0.0, "en"),
+            DialogueTurn("t1", "demo_en", 1, 1, "user", "The weather was sunny this morning.", 1.0, "en"),
+            DialogueTurn("t2", "demo_en", 2, 2, "user", "We are designing the analytics database schema.", 24.0, "en"),
+        ]
+        queries = [
+            CausalQuery("q0", "demo_en", "Which database should we configure for analytics?", 48.0, 3, "en", ("t0", "t2")),
+        ]
+        sample = DialogueBenchmarkSample("demo_en", "msc", "test", "en", turns, queries)
+
+    pipeline = create_offline_pipeline(dim=64, use_nlp_models=False)
+    try:
+        results = pipeline.run_dialogue(sample, arm_id=arm, budget_total=budget)  # type: ignore[arg-type]
+        out = []
+        for r in results:
+            d = r.decision
+            out.append(
+                {
+                    "query_id": r.query_id,
+                    "arm_id": d.arm_id,
+                    "budget_total": d.budget_total,
+                    "budget_rule_used": d.budget_rule_used,
+                    "budget_dyn_used": d.budget_dyn_used,
+                    "raw_history_tokens": d.raw_history_tokens,
+                    "pinned_rules": [c.text for c in d.pinned_rules],
+                    "selected_cards": [c.text for c in d.selected_cards],
+                    "top_breakdowns": [
+                        {
+                            "card_id": b.card_id,
+                            "score": round(b.score, 4),
+                            "eta_sem": round(b.eta_sem, 4),
+                            "eta_temp": round(b.eta_temp, 4),
+                            "eta_graph": round(b.eta_graph, 4),
+                            "zero_seed": b.zero_seed_fallback,
+                        }
+                        for b in d.ranked_breakdowns[:3]
+                    ],
+                }
+            )
+        output_fn(json.dumps(out, ensure_ascii=False, indent=2))
+    finally:
+        pipeline.close()
+    return 0
+
+
 def _cmd_info(output_fn: Callable[[str], None] = print) -> int:
     optional_pkgs = {
         "faiss": importlib.util.find_spec("faiss") is not None,
@@ -1636,9 +1696,7 @@ def main(
         if args.command == "rollback":
             return _cmd_rollback(args, output_fn=output_fn)
         if args.command == "demo":
-            from cogmem.cli import _cmd_demo
-
-            return _cmd_demo(arm=args.arm, budget=args.budget, lang=args.lang)
+            return _cmd_demo(arm=args.arm, budget=args.budget, lang=args.lang, output_fn=output_fn)
         if args.command == "info":
             return _cmd_info(output_fn=output_fn)
         return 1

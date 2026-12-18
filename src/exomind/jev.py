@@ -15,7 +15,7 @@ import shutil
 import subprocess
 from typing import Any, Sequence
 
-from cogmem.contracts import MemoryCard
+from exomind.contracts import MemoryCard
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})

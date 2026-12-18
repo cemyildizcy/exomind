@@ -1,4 +1,4 @@
-"""End-to-end tests for all 5 orthogonal CogMem-MCDM arms, causal isolation, contradiction regen, and CLI."""
+"""End-to-end tests for all 5 orthogonal ExoMind arms, causal isolation, contradiction regen, and CLI."""
 
 from __future__ import annotations
 
@@ -8,14 +8,14 @@ from typing import Any
 
 import pytest
 
-from cogmem.cli import main as cli_main
-from cogmem.contracts import (
+from exomind.cli import main as cli_main
+from exomind.contracts import (
     CausalQuery,
     DialogueBenchmarkSample,
     DialogueTurn,
     MemoryTier,
 )
-from cogmem.pipeline import ArmId, create_offline_pipeline
+from exomind.pipeline import ArmId, create_offline_pipeline
 
 
 class _MockLLMBackend:
@@ -247,7 +247,7 @@ def test_critic_and_entropy_adaptive_weight_modes_and_single_ingest(tmp_path) ->
 def test_cli_info_and_demo(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli_main(["info"]) == 0
     info_out = json.loads(capsys.readouterr().out)
-    assert info_out["package"] == "cogmem-mcdm"
+    assert info_out["package"] == "exomind"
 
     assert cli_main(["demo", "--arm", "arm5", "--budget", "500", "--lang", "tr"]) == 0
     demo_tr = json.loads(capsys.readouterr().out)

@@ -13,18 +13,18 @@ from typing import Any, Callable, Literal, Sequence
 
 import yaml
 
-from cogmem.cognitive.ebbinghaus import compute_card_retention
-from cogmem.cognitive.importance import (
+from exomind.cognitive.ebbinghaus import compute_card_retention
+from exomind.cognitive.importance import (
     OMEGA_RULE,
     OMEGA_SEMANTIC,
     build_rule_proposition,
     classify_importance,
     extract_entities_and_roots,
 )
-from cogmem.contracts import CausalQuery, DialogueTurn, GateDecision, MemoryCard, MemoryTier
-from cogmem.storage.markdown_cards import MarkdownCardStore
-from cogmem.storage.sqlite_fts import SQLiteFTSStore
-from cogmem.tokenization import count_tokens
+from exomind.contracts import CausalQuery, DialogueTurn, GateDecision, MemoryCard, MemoryTier
+from exomind.storage.markdown_cards import MarkdownCardStore
+from exomind.storage.sqlite_fts import SQLiteFTSStore
+from exomind.tokenization import count_tokens
 
 ArmId = Literal["arm1", "arm2", "arm3", "arm4", "arm5"]
 
@@ -783,7 +783,7 @@ class ExoMindWorkspace:
         )
         lexical_scores = {c.card_id: score for c, score in fts_hits if _is_card_active(c)}
 
-        from cogmem.pipeline import create_offline_pipeline
+        from exomind.pipeline import create_offline_pipeline
 
         pipeline = create_offline_pipeline(dim=128, use_nlp_models=False)
         try:

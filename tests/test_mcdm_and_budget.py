@@ -6,14 +6,14 @@ import math
 
 import pytest
 
-from cogmem.contracts import MemoryCard, MemoryTier, RuleProposition
-from cogmem.gating.budget import (
+from exomind.contracts import MemoryCard, MemoryTier, RuleProposition
+from exomind.gating.budget import (
     DEFAULT_MAX_RULE_TOKENS,
     allocate_budgets,
     pack_dynamic_budget,
     resolve_active_rules,
 )
-from cogmem.gating.mcdm import (
+from exomind.gating.mcdm import (
     compute_critic_entropy_weights,
     compute_effective_weights,
     normalize_graph_scores,

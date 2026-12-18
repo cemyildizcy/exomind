@@ -11,8 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from cogmem.contracts import MemoryTier
-from cogmem.tokenization import TiktokenCounter
+from exomind.contracts import MemoryTier
+from exomind.tokenization import TiktokenCounter
 from exomind.continuity import _split_session_cards, upsert_thread
 from exomind.hooks import _strip_md_for_prompt, _truncate_at_boundary
 from exomind.onboarding import ExoMindWorkspace

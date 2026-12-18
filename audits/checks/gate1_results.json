@@ -2,13 +2,13 @@
   "verdict": "PASS",
   "checks": [
     {
-      "name": "AST: external_cr_judge ZERO imports from cogmem.gating",
+      "name": "AST: external_cr_judge ZERO imports from exomind.gating",
       "passed": true,
       "details": "Scanned 9 imports",
       "evidence": []
     },
     {
-      "name": "AST: contradiction.py ZERO imports from cogmem.eval",
+      "name": "AST: contradiction.py ZERO imports from exomind.eval",
       "passed": true,
       "details": "Scanned 13 imports",
       "evidence": []
@@ -90,18 +90,18 @@
       "passed": true,
       "details": "returncode=0, total_cov=95.0%",
       "evidence": [
-        "src\\cogmem\\gating\\__init__.py              6      0   100%",
-        "src\\cogmem\\gating\\budget.py              102      2    98%   32, 35",
-        "src\\cogmem\\gating\\calibration.py          64      3    95%   27, 75, 79",
-        "src\\cogmem\\gating\\contradiction.py       184     12    93%   174, 180-181, 188, 190, 203, 208, 253, 293, 335-337",
-        "src\\cogmem\\gating\\llm_backends.py         73      9    88%   94, 115-129, 153, 169",
-        "src\\cogmem\\gating\\mcdm.py                124      1    99%   211",
-        "src\\cogmem\\pipeline.py                   258      4    98%   207, 270, 274, 399",
-        "src\\cogmem\\storage\\__init__.py             5      0   100%",
-        "src\\cogmem\\storage\\hnsw_index.py         112      9    92%   61, 64, 66, 68, 108, 127, 137, 154, 157",
-        "src\\cogmem\\storage\\markdown_cards.py      75      2    97%   122, 125",
-        "src\\cogmem\\storage\\sqlite_fts.py         127      3    98%   26, 34, 245",
-        "src\\cogmem\\tokenization.py                61      6    90%   36, 54, 63-65, 71, 82",
+        "src\\exomind\\gating\\__init__.py              6      0   100%",
+        "src\\exomind\\gating\\budget.py              102      2    98%   32, 35",
+        "src\\exomind\\gating\\calibration.py          64      3    95%   27, 75, 79",
+        "src\\exomind\\gating\\contradiction.py       184     12    93%   174, 180-181, 188, 190, 203, 208, 253, 293, 335-337",
+        "src\\exomind\\gating\\llm_backends.py         73      9    88%   94, 115-129, 153, 169",
+        "src\\exomind\\gating\\mcdm.py                124      1    99%   211",
+        "src\\exomind\\pipeline.py                   258      4    98%   207, 270, 274, 399",
+        "src\\exomind\\storage\\__init__.py             5      0   100%",
+        "src\\exomind\\storage\\hnsw_index.py         112      9    92%   61, 64, 66, 68, 108, 127, 137, 154, 157",
+        "src\\exomind\\storage\\markdown_cards.py      75      2    97%   122, 125",
+        "src\\exomind\\storage\\sqlite_fts.py         127      3    98%   26, 34, 245",
+        "src\\exomind\\tokenization.py                61      6    90%   36, 54, 63-65, 71, 82",
         "--------------------------------------------------------------------",
         "TOTAL                                   2803    141    95%",
         "======================= 78 passed, 7 warnings in 57.45s ======================="

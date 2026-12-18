@@ -13,8 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from cogmem.contracts import MemoryTier
-from cogmem.storage.markdown_cards import card_from_dict
+from exomind.contracts import MemoryTier
+from exomind.storage.markdown_cards import card_from_dict
 from exomind.continuity import _parse_existing_card_fields, _split_session_cards, parse_threads
 from exomind.hooks import inspect_configured_hook_and_mcp_commands
 from exomind.onboarding import ExoMindWorkspace, _card_raw_rule_text, _is_card_active

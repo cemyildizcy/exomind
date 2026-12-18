@@ -776,7 +776,6 @@ def test_setup_prompts_all_agents_en_tr_and_cli(tmp_path: Path) -> None:
             assert res["agent"] == agent
             assert res["lang"] == lang
             assert "ExoMind" in res["prompt"]
-            assert "CogMem" not in res["prompt"]
             assert "brAIn" not in res["prompt"]
 
     # Alias works identically

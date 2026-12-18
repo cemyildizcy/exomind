@@ -46,7 +46,7 @@
   - **Row Count:** **2,558** real LLM generations (`1,279` `llama3:8b` + `1,279` `qwen2.5:7b` on RTX 5060 CUDA).
   - **Arm & Dataset Breakdown:** `arm5 = 778`, `arm4 = 778`, `arm3 = 334`, `arm2 = 334`, `arm1 = 334`; `tr_rules = 1,998`, `msc = 400`, `locomo = 160`.
   - **Authenticity & Non-Mocking:** **2,026** unique natural-language responses (`79.2%` unique across 2,558 rows; post-#56 refreshed Arm 5 rows after excluding non-user Assistant turns from `M_rule`), median GPU generation latency `1,593.1 ms`, zero empty responses.
-  - **Independent External CR Re-Verification:** Re-evaluated all **1,998** `tr_rules` responses directly using isolated `cogmem.eval.external_cr_judge.ExternalRuleJudge` against gold `ground_truth_rules` from `data/processed/`. **Mismatches vs logged `external_cr_violated`: `0 / 1,998`**.
+  - **Independent External CR Re-Verification:** Re-evaluated all **1,998** `tr_rules` responses directly using isolated `exomind.eval.external_cr_judge.ExternalRuleJudge` against gold `ground_truth_rules` from `data/processed/`. **Mismatches vs logged `external_cr_violated`: `0 / 1,998`**.
   - **Invariants:** Val `dialogue_id` leaks = **0**; `l_used > budget_total` violations = **0**.
 - **Status:** **PASS**
 

@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from cogmem.cognitive.ebbinghaus import (
+from exomind.cognitive.ebbinghaus import (
     compute_card_retention,
     compute_retention,
     compute_stability,
@@ -15,7 +15,7 @@ from cogmem.cognitive.ebbinghaus import (
     maybe_consolidate_to_semantic,
     reinforce_card,
 )
-from cogmem.cognitive.importance import (
+from exomind.cognitive.importance import (
     OMEGA_CASUAL,
     OMEGA_RULE,
     OMEGA_SEMANTIC,
@@ -27,7 +27,7 @@ from cogmem.cognitive.importance import (
     extract_entities_and_roots,
     tr_lower,
 )
-from cogmem.contracts import DialogueTurn, MemoryCard, MemoryTier
+from exomind.contracts import DialogueTurn, MemoryCard, MemoryTier
 
 
 def _make_card(
@@ -332,7 +332,7 @@ class TestImportanceEq3:
 
     def test_stemming_and_rule_proposition_edge_cases(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
-        from cogmem.cognitive import importance as imp
+        from exomind.cognitive import importance as imp
 
         # Cover English stemming branches (-ies, -ing doubled consonant, -ed doubled consonant, -es)
         ents, roots = extract_entities_and_roots(

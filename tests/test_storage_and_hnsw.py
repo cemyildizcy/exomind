@@ -7,13 +7,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cogmem.config import StorageConfig
-from cogmem.contracts import MemoryCard, MemoryTier, RuleProposition
-from cogmem.embeddings.bge_m3 import BGEM3Encoder, EmbeddingCache, HashEmbeddingProvider, l2_normalize, text_sha256
-from cogmem.storage.hnsw_index import CausalHNSWIndex
-from cogmem.storage.markdown_cards import MarkdownCardStore
-from cogmem.storage.sqlite_fts import SQLiteFTSStore, infer_card_turn_index
-from cogmem.tokenization import HFTokenizerWrapper, TiktokenCounter, count_tokens, get_default_tokenizer
+from exomind.config import StorageConfig
+from exomind.contracts import MemoryCard, MemoryTier, RuleProposition
+from exomind.embeddings.bge_m3 import BGEM3Encoder, EmbeddingCache, HashEmbeddingProvider, l2_normalize, text_sha256
+from exomind.storage.hnsw_index import CausalHNSWIndex
+from exomind.storage.markdown_cards import MarkdownCardStore
+from exomind.storage.sqlite_fts import SQLiteFTSStore, infer_card_turn_index
+from exomind.tokenization import HFTokenizerWrapper, TiktokenCounter, count_tokens, get_default_tokenizer
 
 
 def _make_card(
@@ -207,7 +207,7 @@ def test_hf_tokenizer_wrapper_and_config_paths(tmp_path: Path) -> None:
 
     scfg = StorageConfig(root_dir=tmp_path)
     assert scfg.cards_dir == tmp_path / "cards"
-    assert scfg.sqlite_path == tmp_path / "cogmem_fts.db"
+    assert scfg.sqlite_path == tmp_path / "exomind_fts.db"
 
 
 def test_bge_m3_encoder_mocked_and_cache_hit(tmp_path: Path) -> None:

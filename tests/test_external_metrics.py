@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from cogmem.eval.external_cr_judge import (
+from exomind.eval.external_cr_judge import (
     ExternalCRResult,
     ExternalRuleJudge,
     compute_contradiction_rate,
 )
-from cogmem.eval.metrics import (
+from exomind.eval.metrics import (
     aggregate_conversation_level,
     compute_mrr,
     compute_recall_at_k,
@@ -21,8 +21,8 @@ from cogmem.eval.metrics import (
 
 
 def test_external_cr_judge_has_zero_gating_imports() -> None:
-    """AST isolation guard: external_cr_judge.py must NEVER import cogmem.gating."""
-    judge_path = Path("src/cogmem/eval/external_cr_judge.py")
+    """AST isolation guard: external_cr_judge.py must NEVER import exomind.gating."""
+    judge_path = Path(__file__).resolve().parents[1] / "src" / "exomind" / "eval" / "external_cr_judge.py"
     tree = ast.parse(judge_path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

@@ -1,4 +1,4 @@
-"""Independent Gate 2 Verification Harness for cogmem-mcdm (IP3 Real GPU Experiments).
+"""Independent Gate 2 Verification Harness for exomind (IP3 Real GPU Experiments).
 
 Authored by ethan-verifier. Strictly read-only with respect to src/, tests/,
 data/, scripts/, results/, figures/, paper/, and README.md.
@@ -235,7 +235,7 @@ def check_llm_logs(val_ids: set[str], query_rubrics: dict[str, dict[str, Any]], 
         _record(results, "LLM Logs: llm_generation_test.jsonl exists", False, f"Missing {llm_path}")
         return
 
-    from cogmem.eval.external_cr_judge import ExternalRuleJudge
+    from exomind.eval.external_cr_judge import ExternalRuleJudge
 
     judge = ExternalRuleJudge()
     rows = 0
@@ -330,7 +330,7 @@ def check_auxiliary_benchmarks(results: list[CheckResult]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Independent Gate 2 verifier for cogmem-mcdm.")
+    parser = argparse.ArgumentParser(description="Independent Gate 2 verifier for exomind.")
     parser.add_argument("--json-out", type=Path, default=None, help="Optional JSON report path")
     args = parser.parse_args()
 

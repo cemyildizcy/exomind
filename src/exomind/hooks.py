@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
-from cogmem.tokenization import TiktokenCounter
+from exomind.tokenization import TiktokenCounter
 from exomind.continuity import (
     HYGIENE_LAST_SESSION_MAX_CARDS,
     _normalize_session_id,

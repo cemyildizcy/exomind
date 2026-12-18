@@ -14,22 +14,22 @@ from typing import Any
 import numpy as np
 import torch
 
-from cogmem.cognitive.causal_graph import CausalConceptGraph
-from cogmem.cognitive.ebbinghaus import (
+from exomind.cognitive.causal_graph import CausalConceptGraph
+from exomind.cognitive.ebbinghaus import (
     compute_card_retention,
     maybe_consolidate_to_semantic,
     reinforce_card,
 )
-from cogmem.cognitive.importance import classify_turn, extract_entities_and_roots
-from cogmem.contracts import CausalQuery, DialogueBenchmarkSample, MemoryCard, MemoryTier
-from cogmem.datasets.splitter import load_processed_samples
-from cogmem.embeddings.bge_m3 import BGEM3Encoder, EmbeddingCache, text_sha256
-from cogmem.eval.metrics import compute_mrr
-from cogmem.gating.budget import allocate_budgets, pack_dynamic_budget, resolve_active_rules
-from cogmem.gating.calibration import calibrate_mcdm_optuna
-from cogmem.gating.mcdm import score_candidates_mcdm
-from cogmem.storage.hnsw_index import CausalHNSWIndex
-from cogmem.tokenization import TiktokenCounter
+from exomind.cognitive.importance import classify_turn, extract_entities_and_roots
+from exomind.contracts import CausalQuery, DialogueBenchmarkSample, MemoryCard, MemoryTier
+from exomind.datasets.splitter import load_processed_samples
+from exomind.embeddings.bge_m3 import BGEM3Encoder, EmbeddingCache, text_sha256
+from exomind.eval.metrics import compute_mrr
+from exomind.gating.budget import allocate_budgets, pack_dynamic_budget, resolve_active_rules
+from exomind.gating.calibration import calibrate_mcdm_optuna
+from exomind.gating.mcdm import score_candidates_mcdm
+from exomind.storage.hnsw_index import CausalHNSWIndex
+from exomind.tokenization import TiktokenCounter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_PROCESSED = PROJECT_ROOT / "data" / "processed"
@@ -76,7 +76,7 @@ def _encode_via_ollama_bge_m3(
     base_url: str = "http://127.0.0.1:11434",
 ) -> np.ndarray:
     import requests
-    from cogmem.embeddings.bge_m3 import l2_normalize
+    from exomind.embeddings.bge_m3 import l2_normalize
 
     out_chunks: list[np.ndarray] = []
     for start in range(0, len(texts), batch_size):

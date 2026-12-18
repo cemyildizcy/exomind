@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from cogmem.contracts import MemoryTier
+from exomind.contracts import MemoryTier
 from exomind.cli import main as exomind_cli_main
 from exomind.onboarding import (
     ExoMindProfile,

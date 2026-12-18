@@ -1,4 +1,4 @@
-"""Generate 5 publication-ready 300 DPI PNG + vector PDF figures for CogMem-MCDM.
+"""Generate 5 publication-ready 300 DPI PNG + vector PDF figures for ExoMind.
 
 Reads ONLY real experimental outputs from ``results/tables/statistical_summary.json``,
 ``results/raw_logs/*``, and ``results/calibration/frozen_params.json``.
@@ -17,7 +17,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from cogmem.stats import aggregate_by_dialogue, load_jsonl
+from exomind.stats import aggregate_by_dialogue, load_jsonl
 
 # Colorblind-safe Okabe-Ito palette
 PALETTE = {
@@ -488,7 +488,7 @@ import math  # noqa: E402
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate CogMem-MCDM publication figures (300 DPI PNG + PDF).")
+    parser = argparse.ArgumentParser(description="Generate ExoMind publication figures (300 DPI PNG + PDF).")
     parser.add_argument("--summary-json", type=Path, default=Path("results/tables/statistical_summary.json"))
     parser.add_argument("--raw-logs-dir", type=Path, default=Path("results/raw_logs"))
     parser.add_argument("--out-dir", type=Path, default=Path("figures"))

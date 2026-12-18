@@ -13,17 +13,17 @@ if [[ ! -x "${PYTHON}" ]]; then
 fi
 
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
-export COGMEM_FULL_CLOUD_MATRIX=1
-export COGMEM_SEEDS="${COGMEM_SEEDS:-42,100,2026}"
-export COGMEM_MODELS="${COGMEM_MODELS:-llama3:8b,qwen2.5:7b}"
-export COGMEM_BUDGETS="${COGMEM_BUDGETS:-500,1000,1500,2000}"
-export COGMEM_MIN_LRAW_STRESS="${COGMEM_MIN_LRAW_STRESS:-16384}"
+export EXOMIND_FULL_CLOUD_MATRIX=1
+export EXOMIND_SEEDS="${EXOMIND_SEEDS:-42,100,2026}"
+export EXOMIND_MODELS="${EXOMIND_MODELS:-llama3:8b,qwen2.5:7b}"
+export EXOMIND_BUDGETS="${EXOMIND_BUDGETS:-500,1000,1500,2000}"
+export EXOMIND_MIN_LRAW_STRESS="${EXOMIND_MIN_LRAW_STRESS:-16384}"
 
 echo "=================================================================="
-echo " CogMem-MCDM Full Cloud GPU Matrix (Risk R1 Full-Scale Protocol)"
-echo " GPU: ${CUDA_VISIBLE_DEVICES} | Seeds: ${COGMEM_SEEDS}"
-echo " Models: ${COGMEM_MODELS} | Budgets: ${COGMEM_BUDGETS}"
-echo " Long-context stress floor: L_raw >= ${COGMEM_MIN_LRAW_STRESS} tokens"
+echo " ExoMind Full Cloud GPU Matrix (Risk R1 Full-Scale Protocol)"
+echo " GPU: ${CUDA_VISIBLE_DEVICES} | Seeds: ${EXOMIND_SEEDS}"
+echo " Models: ${EXOMIND_MODELS} | Budgets: ${EXOMIND_BUDGETS}"
+echo " Long-context stress floor: L_raw >= ${EXOMIND_MIN_LRAW_STRESS} tokens"
 echo "=================================================================="
 
 if command -v nvidia-smi >/dev/null 2>&1; then

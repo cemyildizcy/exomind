@@ -8,24 +8,24 @@ from pathlib import Path
 import pytest
 import tiktoken
 
-from cogmem.contracts import CausalQuery, DialogueBenchmarkSample, DialogueTurn
-from cogmem.datasets.locomo_loader import (
+from exomind.contracts import CausalQuery, DialogueBenchmarkSample, DialogueTurn
+from exomind.datasets.locomo_loader import (
     _extract_evidence_ids,
     _parse_session_datetime,
     load_locomo_dataset,
 )
-from cogmem.datasets.msc_loader import (
+from exomind.datasets.msc_loader import (
     _extract_preference_rule,
     _session_gap_hours,
     load_msc_dataset,
 )
-from cogmem.datasets.splitter import (
+from exomind.datasets.splitter import (
     load_processed_samples,
     save_processed_samples,
     split_by_dialogue_id,
     validate_sample_causality,
 )
-from cogmem.datasets.turkish_rules import load_turkish_rules_dataset
+from exomind.datasets.turkish_rules import load_turkish_rules_dataset
 
 
 @pytest.mark.skipif(
@@ -234,8 +234,8 @@ def test_locomo_and_msc_loader_helpers_and_errors(tmp_path: Path) -> None:
 
 
 def test_loader_cache_hits_and_edge_cases(tmp_path: Path) -> None:
-    from cogmem.datasets.locomo_loader import download_locomo
-    from cogmem.datasets.msc_loader import _parse_dialogue_chain, download_msc
+    from exomind.datasets.locomo_loader import download_locomo
+    from exomind.datasets.msc_loader import _parse_dialogue_chain, download_msc
 
     # Cache hit paths (no network call when cached files exist)
     if Path("data/locomo/locomo10.json").exists():

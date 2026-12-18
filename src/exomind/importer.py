@@ -15,8 +15,8 @@ import re
 from pathlib import Path
 from typing import Any, Sequence
 
-from cogmem.contracts import MemoryTier
-from cogmem.tokenization import TiktokenCounter
+from exomind.contracts import MemoryTier
+from exomind.tokenization import TiktokenCounter
 from exomind.onboarding import ExoMindWorkspace, _card_raw_rule_text
 
 STANDARD_INSTRUCTION_FILES: tuple[str, ...] = (

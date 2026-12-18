@@ -1,4 +1,4 @@
-"""Independent Gate 3 Verification Harness for cogmem-mcdm (IP4 Final Release).
+"""Independent Gate 3 Verification Harness for exomind (IP4 Final Release).
 
 Authored by ethan-verifier. Strictly read-only with respect to src/, tests/,
 data/, scripts/, results/, figures/, paper/, and README.md.
@@ -255,16 +255,16 @@ def check_cli_and_pytest(results: list[CheckResult], run_pytest: bool) -> None:
     venv_py = PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
     cli_ok = True
     cli_ev: list[str] = []
-    for subcmd in (["-m", "cogmem.cli", "info"], ["-m", "cogmem.cli", "demo"]):
+    for subcmd in (["-m", "exomind", "info"], ["-m", "exomind", "demo"]):
         proc = subprocess.run([str(venv_py), *subcmd], cwd=str(PROJECT_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0:
             cli_ok = False
             cli_ev.append(f"{subcmd}: rc={proc.returncode} {proc.stderr[:200]}")
-    _record(results, "CLI: cogmem info & cogmem demo clean execution", cli_ok, "verified in .venv", cli_ev)
+    _record(results, "CLI: exomind info & exomind demo clean execution", cli_ok, "verified in .venv", cli_ev)
 
     if run_pytest:
         proc = subprocess.run(
-            [str(venv_py), "-m", "pytest", "--cov=cogmem", "--cov-report=term-missing", "-q"],
+            [str(venv_py), "-m", "pytest", "--cov=exomind", "--cov-report=term-missing", "-q"],
             cwd=str(PROJECT_ROOT),
             capture_output=True,
             text=True,
@@ -290,7 +290,7 @@ def check_cli_and_pytest(results: list[CheckResult], run_pytest: bool) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Independent Gate 3 verifier for cogmem-mcdm.")
+    parser = argparse.ArgumentParser(description="Independent Gate 3 verifier for exomind.")
     parser.add_argument("--run-pytest", action="store_true")
     parser.add_argument("--json-out", type=Path, default=None)
     args = parser.parse_args()
