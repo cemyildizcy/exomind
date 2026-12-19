@@ -542,6 +542,43 @@ def is_editable_install() -> bool:
     return False
 
 
+def detect_package_installer() -> str:
+    """Return ``"uv-tool"``, ``"pipx"``, or ``"pip"`` based on the active interpreter prefix."""
+    prefix = str(sys.prefix).replace("\\", "/").lower()
+    if "/uv/tools/" in prefix and shutil.which("uv"):
+        return "uv-tool"
+    if "/pipx/venvs/" in prefix and shutil.which("pipx"):
+        return "pipx"
+    return "pip"
+
+
+def _build_upgrade_command(installer: str | None = None) -> list[str]:
+    """Build the package upgrade argv for the detected installer."""
+    kind = installer or detect_package_installer()
+    if kind == "uv-tool":
+        return ["uv", "tool", "upgrade", "exomind"]
+    if kind == "pipx":
+        return ["pipx", "upgrade", "exomind"]
+    return [sys.executable, "-m", "pip", "install", "--upgrade", "exomind"]
+
+
+def _build_uv_pip_fallback_command() -> list[str]:
+    return ["uv", "pip", "install", "--python", sys.executable, "--upgrade", "exomind"]
+
+
+def _build_migrate_command(installer: str, root: Path, project_slug: str | None) -> list[str]:
+    """Build the post-upgrade ``--migrate-only`` argv (prefers the ``exomind`` shim for uv/pipx installs)."""
+    base: list[str] = [sys.executable, "-m", "exomind"]
+    if installer in ("uv-tool", "pipx"):
+        shim = shutil.which("exomind")
+        if shim:
+            base = [shim]
+    cmd = [*base, "update", "--yes", "--migrate-only", "--dir", str(root)]
+    if project_slug:
+        cmd.extend(["--project", project_slug])
+    return cmd
+
+
 def create_backup_snapshot(
     project_root: Path | str,
     *,
@@ -992,6 +1029,7 @@ def run_update(
         "current_schema_version": CURRENT_SCHEMA_VERSION,
         "schema_drift": schema_drift,
         "editable_install": editable,
+        "installer": detect_package_installer(),
         "package_upgraded": False,
         "migration": None,
         "error": pypi_info.get("error"),
@@ -1024,12 +1062,26 @@ def run_update(
                     result["status"] = "cancelled"
                     return result
 
+            installer = str(result["installer"])
             proc = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--upgrade", "exomind"],
+                _build_upgrade_command(installer),
                 capture_output=True,
                 text=True,
                 check=False,
             )
+            if (
+                proc.returncode != 0
+                and installer == "pip"
+                and "No module named pip" in f"{proc.stderr or ''}{proc.stdout or ''}"
+                and shutil.which("uv")
+            ):
+                result["installer"] = installer = "uv-pip"
+                proc = subprocess.run(
+                    _build_uv_pip_fallback_command(),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
             if proc.returncode != 0:
                 result["status"] = "failed"
                 result["error"] = (proc.stderr or proc.stdout or f"pip exited {proc.returncode}").strip()
@@ -1038,18 +1090,7 @@ def run_update(
             result["notes"].append(f"Upgraded exomind to {pypi_info['latest_version']}.")
 
             if not no_migrate and (root / ".exomind").is_dir():
-                mig_cmd = [
-                    sys.executable,
-                    "-m",
-                    "exomind",
-                    "update",
-                    "--yes",
-                    "--migrate-only",
-                    "--dir",
-                    str(root),
-                ]
-                if project_slug:
-                    mig_cmd.extend(["--project", project_slug])
+                mig_cmd = _build_migrate_command(installer, root, project_slug)
                 mproc = subprocess.run(mig_cmd, capture_output=True, text=True, check=False)
                 if mproc.returncode != 0:
                     result["status"] = "failed"

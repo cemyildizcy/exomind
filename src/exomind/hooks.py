@@ -1435,7 +1435,10 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
             "5. **Kasa ve Bilgi Notları:** `recall` sonucu `[VAULT & KNOWLEDGE NOTES]` / `vault_notes` döndürdüğünde, "
             "yanıt vermeden önce eşleşen kaynak `.md` dosyasını oku.\n"
             f"6. **Doğrulama:** `memory.sqlite` dosyasını elle düzenleme. Sağlık için `{cli_cmd} doctor`, "
-            f"salt-okunur doğruluk denetimi için `{cli_cmd} audit` kullan."
+            f"salt-okunur doğruluk denetimi için `{cli_cmd} audit` kullan.\n"
+            f"7. **Güncelleme ve Geri Alma:** Kullanıcı ExoMind'ı güncellemeni istediğinde `{cli_cmd} update --yes` çalıştır "
+            "(paketi yükseltir, yönetilen ayarları yedekler, kanca/MCP'leri yeniler ve kullanıcı hafızasına dokunmadan şemayı günceller); "
+            f"gerekirse `{cli_cmd} rollback` kullan."
         )
     return (
         "## ExoMind Local Memory Protocol\n"
@@ -1453,7 +1456,10 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
         "5. **Vault & Knowledge Notes:** When `recall` returns `[VAULT & KNOWLEDGE NOTES]` / `vault_notes`, "
         "read the matched source `.md` file(s) before answering.\n"
         f"6. **Verify Health:** Never edit `memory.sqlite` directly. Use `{cli_cmd} doctor` for health or "
-        f"`{cli_cmd} audit` for read-only truth checks."
+        f"`{cli_cmd} audit` for read-only truth checks.\n"
+        f"7. **Updates & Rollback:** When the user asks to update ExoMind, run `{cli_cmd} update --yes` "
+        "(upgrades package, backs up managed configs, re-wires hooks/MCP, and migrates workspace safely without touching memory); "
+        f"use `{cli_cmd} rollback` if needed."
     )
 
 
