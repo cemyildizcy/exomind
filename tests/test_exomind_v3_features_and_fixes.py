@@ -181,7 +181,9 @@ def test_p0_3_venv_safe_hooks_and_auto_detect_and_uninstall_and_mcp(tmp_path: Pa
     assert (tmp_path / ".mcp.json").exists()
     assert (tmp_path / ".cursor" / "mcp.json").exists()
     mcp_cfg = json.loads((tmp_path / ".mcp.json").read_text(encoding="utf-8"))
-    assert mcp_cfg["mcpServers"]["exomind"]["args"][:3] == ["-m", "exomind", "mcp"]
+    srv = mcp_cfg["mcpServers"]["exomind"]
+    assert srv["command"] == "exomind" or srv["args"][:3] == ["-m", "exomind", "mcp"]
+    assert "mcp" in srv["args"]
 
     # Localized TR protocol in CLAUDE.md
     claude_md = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
@@ -514,7 +516,7 @@ def test_p1_5_p1_6_p2_1_p2_3_p2_5_p2_6_cli_ergonomics_and_edge_cases(tmp_path: P
     assert exomind_cli_main(["info"], output_fn=out.append) == 0
     info = json.loads(out[-1])
     assert info["package"] == "exomind"
-    assert info["version"] == __version__ == "0.6.4"
+    assert info["version"] == __version__ == "0.6.5"
 
     # P3-6: Closing a thread moves it cleanly under `## Closed Threads`
     upsert_thread(ws, "Webhook Retry", "In progress", status="open")

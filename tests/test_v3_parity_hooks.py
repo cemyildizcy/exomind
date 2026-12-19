@@ -291,18 +291,18 @@ def test_stop_receipt_gate_one_shot_and_guards(tmp_path: Path, monkeypatch: pyte
         {"conversationId": "ag-guard", "error": "rate_limit"},
         {"conversationId": "ag-guard", "terminationReason": "MAX_TOKENS"},
         {"conversationId": "ag-guard", "continuationActive": True},
-        {"conversationId": "ag-guard", "executionNum": 2},
+        {"conversationId": "ag-guard", "executionNum": 1},
     ):
         assert run_stop(ws, stdin_payload=guard_payload, harness="antigravity")["decision"] == "allow"
 
-    # Normal Antigravity stop (fullyIdle=True, terminationReason=model_stop, executionNum=1) DOES block once
+    # Normal Antigravity stop (fullyIdle=True, terminationReason=model_stop, executionNum=0) DOES block once
     res_ag = run_stop(
         ws,
         stdin_payload={
             "conversationId": "ag-guard",
             "fullyIdle": True,
             "terminationReason": "model_stop",
-            "executionNum": 1,
+            "executionNum": 0,
         },
         harness="antigravity",
     )
@@ -478,9 +478,9 @@ def test_antigravity_multiturn_pre_invocation_and_session_start_notices(tmp_path
         == 0
     )
     p1 = json.loads(out1[-1])
-    assert "Always validate webhook signatures" in p1["injectSteps"][0]["ephemeralMessage"]
+    assert "Always validate webhook signatures" in p1["injectSteps"][0]["systemMessage"]["systemMessage"]
 
-    # Mid-turn tool loop (same prompt or absent prompt) -> returns {}
+    # Mid-turn tool loop (invocationNum != 0) -> fast-exits with {}
     out_loop: list[str] = []
     assert (
         exomind_cli_main(
@@ -498,7 +498,7 @@ def test_antigravity_multiturn_pre_invocation_and_session_start_notices(tmp_path
     )
     assert json.loads(out_loop[-1]) == {}
 
-    # Turn 2 with NEW substantive prompt -> runs UserPromptSubmit recall!
+    # Turn 2 (invocationNum=0) with NEW substantive prompt -> runs UserPromptSubmit recall!
     out2: list[str] = []
     assert (
         exomind_cli_main(
@@ -507,7 +507,7 @@ def test_antigravity_multiturn_pre_invocation_and_session_start_notices(tmp_path
             stdin_text=json.dumps(
                 {
                     "conversationId": "ag-multi-1",
-                    "invocationNum": 3,
+                    "invocationNum": 0,
                     "lastUserInput": "Which port does Redis Sentinel use in production?",
                 }
             ),
@@ -515,7 +515,7 @@ def test_antigravity_multiturn_pre_invocation_and_session_start_notices(tmp_path
         == 0
     )
     p2 = json.loads(out2[-1])
-    assert "26379" in p2["injectSteps"][0]["ephemeralMessage"]
+    assert "26379" in p2["injectSteps"][0]["systemMessage"]["systemMessage"]
 
     # SessionStart compact + leftover session-touched.json notices
     run_post_tool(ws, stdin_payload={"session_id": "prev", "tool_input": {"file_path": "src/unclosed.py"}})

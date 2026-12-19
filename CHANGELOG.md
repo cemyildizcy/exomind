@@ -4,6 +4,18 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.5] - 2026-12-19
+
+### Added
+- **Native Hermes Agent Plugin Installer (`exomind.hooks`):** `exomind hooks install --agent hermes` now writes portable `.hermes/exomind-hooks.yaml` and installs a portable NousResearch `hermes-agent` plugin (`~/.hermes/plugins/exomind/plugin.yaml` + `__init__.py` registering `pre_llm_call` and `on_session_finalize`).
+- **Antigravity Subagent Suppression & Compaction Detection (`exomind.hooks`, `exomind.cli`):** Suppresses hooks on Antigravity subagent/non-human turns (empty `lastUserInput` or `PLANNER_RESPONSE` without `USER_INPUT` in `transcriptPath`) and detects `CHECKPOINT` compaction in `transcriptPath` to reset session dedupe and re-inject context.
+- **Atomic State Writes (`exomind.hooks`):** Uses temp file + `fsync` + retried `os.replace` (handling Windows AV/indexer `WinError 5/32/33`) for session state and touched-file persistence.
+
+### Fixed
+- **Cross-OS Portable Hook & MCP Resolution (`exomind.hooks`, `exomind.doctor`):** `resolve_exomind_command()` now returns portable `"exomind"` whenever `exomind` is on PATH (including `uv tool` / `pipx` shims) unless running from a project-local venv inside `base_dir`. Protocol Markdown (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `exomind.mdc`), MCP configs (`.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`), and OpenCode plugins (`.opencode/plugins/exomind.js`) now emit portable commands with zero hardcoded machine paths.
+- **Antigravity 0-Indexed Lifecycle Fixes (`exomind.cli`, `exomind.hooks`):** Fast-exits on `invocationNum != 0` before loading SQLite, uses `executionNum > 0` for continuation Stop detection, adds `code_action` to `PostToolUse` matcher, and emits official `{"systemMessage": {"systemMessage": ...}}` instead of deprecated `ephemeralMessage`.
+- **Vault-External Edit Suppression & Synthetic Prompt Filters (`exomind.hooks`):** `_normalize_touched_file()` ignores paths outside `base_dir` so external edits never mark the workspace dirty; expanded synthetic prompt filtering with `<local-command-caveat>`, `<command-name>`, `<local-command-stdout>`, `"Another Claude session sent a message:"`, and `"This is an app-generated request for a suggested next user message."`.
+
 ## [0.6.4] - 2026-12-19
 
 ### Added

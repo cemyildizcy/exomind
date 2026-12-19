@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,7 +53,10 @@ _RECALL_PROMPT_RE = re.compile(
 )
 _OPTOUT_RE = re.compile(r"\[(?:kaydetme|no-memory)\]", re.IGNORECASE)
 _SYNTHETIC_PROMPT_RE = re.compile(
-    r"(?:<task-notification>|<system-reminder>|<agent-message)",
+    r"(?:<task-notification>|<system-reminder>|<agent-message|"
+    r"<local-command-caveat>|<command-name>|<local-command-stdout>|"
+    r"Another Claude session sent a message:|"
+    r"This is an app-generated request for a suggested next user message\.)",
     re.IGNORECASE,
 )
 _TRIVIAL_PROMPT_RE = re.compile(
@@ -100,6 +104,44 @@ def _resolve_session_id(payload: dict[str, Any] | None = None, explicit_sid: str
     return "default"
 
 
+_WIN_RETRY_ERRS: frozenset[int] = frozenset({5, 32, 33})
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text via temp file + fsync + retried os.replace (Windows AV/indexer safe)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        for attempt in range(6):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.015 * (attempt + 1))
+            except OSError as exc:
+                winerr = getattr(exc, "winerror", None)
+                if winerr in _WIN_RETRY_ERRS and attempt < 5:
+                    time.sleep(0.015 * (attempt + 1))
+                    continue
+                raise
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
 def _default_session_state(session_id: str = "default") -> dict[str, Any]:
     return {
         "session_id": session_id,
@@ -111,6 +153,7 @@ def _default_session_state(session_id: str = "default") -> dict[str, Any]:
         "optout": False,
         "delivered_ids": [],
         "last_prompt_hash": None,
+        "antigravity_checkpoints": 0,
     }
 
 
@@ -144,6 +187,8 @@ def _normalize_session_state(raw: Any, session_id: str) -> dict[str, Any]:
     base["delivered_ids"] = _str_list(raw.get("delivered_ids"), _MAX_DELIVERED_IDS)
     lph = raw.get("last_prompt_hash")
     base["last_prompt_hash"] = str(lph).strip() if isinstance(lph, str) and lph.strip() else None
+    ag_cp = raw.get("antigravity_checkpoints")
+    base["antigravity_checkpoints"] = int(ag_cp) if isinstance(ag_cp, int) and not isinstance(ag_cp, bool) and ag_cp >= 0 else 0
     return base
 
 
@@ -176,13 +221,12 @@ def _prune_old_session_states(state_dir: Path, *, exclude: Path | None = None) -
 
 
 def write_session_state(ws: ExoMindWorkspace, session_id: str, state: dict[str, Any]) -> dict[str, Any]:
-    """Persist per-session lifecycle state (fail-open on read-only FS, prunes >7d stale files)."""
+    """Persist per-session lifecycle state atomically (fail-open on read-only FS, prunes >7d stale files)."""
     sid = (session_id or "default").strip() or "default"
     norm = _normalize_session_state(state, sid)
     path = session_state_path(ws, sid)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(norm, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(path, json.dumps(norm, ensure_ascii=False, indent=2) + "\n")
         _prune_old_session_states(path.parent, exclude=path)
     except Exception:
         pass
@@ -221,6 +265,48 @@ def extract_antigravity_prompt(payload: dict[str, Any] | None) -> str:
         if isinstance(val, str) and val.strip():
             return val.strip()
     return ""
+
+
+def _read_transcript_tail(payload: dict[str, Any] | None, max_bytes: int = 131_072) -> str:
+    """Read the tail of an Antigravity/agent transcript file safely (fail-open)."""
+    if not payload:
+        return ""
+    raw_tp = payload.get("transcriptPath") or payload.get("transcript_path")
+    if not isinstance(raw_tp, str) or not raw_tp.strip():
+        return ""
+    tp = Path(raw_tp.strip())
+    if not tp.exists() or not tp.is_file():
+        return ""
+    try:
+        size = tp.stat().st_size
+        with tp.open("rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+            return fh.read().decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
+def is_antigravity_nonhuman_turn(payload: dict[str, Any] | None) -> bool:
+    """Return True for Antigravity subagent/non-human turns (empty lastUserInput or PLANNER_RESPONSE without USER_INPUT)."""
+    if not payload:
+        return False
+    if "lastUserInput" in payload:
+        raw_input = payload.get("lastUserInput")
+        if isinstance(raw_input, str) and raw_input.strip() == "":
+            return True
+    tail = _read_transcript_tail(payload)
+    if tail and "PLANNER_RESPONSE" in tail and "USER_INPUT" not in tail:
+        return True
+    return False
+
+
+def detect_antigravity_checkpoint_count(payload: dict[str, Any] | None) -> int:
+    """Count Antigravity CHECKPOINT compaction markers in transcriptPath (0 when absent/unreadable)."""
+    tail = _read_transcript_tail(payload)
+    if not tail:
+        return 0
+    return len(re.findall(r'"(?:CORTEX_STEP_TYPE_)?CHECKPOINT"', tail))
 
 
 def hash_prompt_text(text: str) -> str:
@@ -278,12 +364,11 @@ def record_antigravity_session(ws: ExoMindWorkspace, conversation_id: str) -> li
     seen = seen[-_MAX_ANTIGRAVITY_SESSIONS:]
     path = antigravity_sessions_path(ws)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "conversation_ids": seen,
             "updated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     except Exception:
         pass
     return seen
@@ -296,20 +381,16 @@ def _normalize_touched_file(ws: ExoMindWorkspace, raw_path: str) -> str | None:
     p = Path(cleaned)
     root = ws.project_root.resolve()
     try:
-        if p.is_absolute():
-            resolved = p.resolve()
-            if resolved.is_relative_to(root):
-                rel = resolved.relative_to(root).as_posix()
-            else:
-                rel = resolved.as_posix()
-        else:
-            rel = p.as_posix()
+        resolved = p.resolve() if p.is_absolute() else (root / p).resolve()
+        if not resolved.is_relative_to(root):
+            return None
+        rel = resolved.relative_to(root).as_posix()
     except Exception:
-        rel = cleaned.replace("\\", "/")
+        return None
 
     while rel.startswith("./"):
         rel = rel[2:]
-    if not rel:
+    if not rel or rel == ".":
         return None
     parts = [part for part in rel.split("/") if part]
     if ".exomind" in parts:
@@ -361,8 +442,10 @@ def record_session_touched(
     }
     if merged:
         path = session_touched_path(ws)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(new_state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            _atomic_write_text(path, json.dumps(new_state, ensure_ascii=False, indent=2) + "\n")
+        except Exception:
+            pass
     return new_state
 
 
@@ -375,19 +458,31 @@ def clear_session_touched(ws: ExoMindWorkspace) -> bool:
     return False
 
 
-def resolve_exomind_command(*, force_python_module: bool = False) -> tuple[str, str, list[str]]:
-    """Resolve a `.venv`-safe CLI command string plus structured ``(exe, args)`` for MCP/plugins.
+def resolve_exomind_command(
+    *,
+    force_python_module: bool = False,
+    base_dir: Path | str | None = None,
+) -> tuple[str, str, list[str]]:
+    """Resolve a portable CLI command string plus structured ``(exe, args)`` for MCP/plugins.
 
-    When running inside a virtual environment or when ``exomind`` is not globally on PATH,
-    returns a direct ``<sys.executable> -m exomind`` invocation so PowerShell, cmd.exe,
-    and bash hooks work out of the box without global PATH activation.
+    When ``exomind`` is on PATH (including ``uv tool`` / ``pipx`` shims where
+    ``sys.prefix != sys.base_prefix``), returns portable ``"exomind"`` unless the
+    active Python environment is strictly a project-local venv inside ``base_dir``.
     """
     exe_path = Path(sys.executable)
     py_exe = str(exe_path.parent.resolve() / exe_path.name) if exe_path.name else str(exe_path.resolve())
     in_venv = sys.prefix != getattr(sys, "base_prefix", sys.prefix)
+    in_project_venv = False
+    if in_venv and base_dir is not None:
+        try:
+            prefix_path = Path(sys.prefix).resolve()
+            root_path = Path(base_dir).resolve()
+            in_project_venv = prefix_path.is_relative_to(root_path)
+        except Exception:
+            in_project_venv = False
     global_bin = shutil.which("exomind")
 
-    if not force_python_module and not in_venv and global_bin is not None:
+    if not force_python_module and not in_project_venv and global_bin is not None:
         return "exomind", py_exe, ["-m", "exomind"]
 
     cli_cmd = f'"{py_exe}" -m exomind'
@@ -845,7 +940,7 @@ def run_session_end(
                         norm["last_receipt_at"] = now_ts
                         norm["dirty_since"] = None
                         norm["delivered_ids"] = []
-                        p.write_text(json.dumps(norm, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        _atomic_write_text(p, json.dumps(norm, ensure_ascii=False, indent=2) + "\n")
                 except Exception:
                     pass
 
@@ -1089,7 +1184,7 @@ def run_pre_compact(
                         file_sid = str(raw_data.get("session_id") or "default").strip() or "default"
                         norm = _normalize_session_state(raw_data, file_sid)
                         norm["delivered_ids"] = []
-                        p.write_text(json.dumps(norm, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        _atomic_write_text(p, json.dumps(norm, ensure_ascii=False, indent=2) + "\n")
                 except Exception:
                     pass
 
@@ -1120,6 +1215,8 @@ def _should_block_stop(
         return False, ""
 
     if harness == "antigravity":
+        if is_antigravity_nonhuman_turn(payload):
+            return False, ""
         if payload.get("fullyIdle") is False:
             return False, ""
         err_val = payload.get("error")
@@ -1133,7 +1230,7 @@ def _should_block_stop(
         if payload.get("continuationActive") is True:
             return False, ""
         exec_num = payload.get("executionNum")
-        if isinstance(exec_num, int) and not isinstance(exec_num, bool) and exec_num > 1:
+        if isinstance(exec_num, int) and not isinstance(exec_num, bool) and exec_num > 0:
             return False, ""
 
     sid = _resolve_session_id(payload)
@@ -1486,7 +1583,7 @@ def _install_claude_hooks(
     )
 
     claude_md = base_dir / "CLAUDE.md"
-    md_status = _upsert_marked_block(claude_md, _protocol_markdown(lang, cli_cmd, proj_flag))
+    md_status = _upsert_marked_block(claude_md, _protocol_markdown(lang, "exomind", proj_flag))
     return [
         {"agent": "claude", "file": str(settings_path), "status": "configured"},
         {"agent": "claude", "file": str(claude_md), "status": md_status},
@@ -1500,7 +1597,7 @@ def _install_codex_hooks(
     lang: str,
 ) -> list[dict[str, str]]:
     agents_md = base_dir / "AGENTS.md"
-    md_status = _upsert_marked_block(agents_md, _protocol_markdown(lang, cli_cmd, proj_flag))
+    md_status = _upsert_marked_block(agents_md, _protocol_markdown(lang, "exomind", proj_flag))
 
     hooks_path = base_dir / ".codex" / "hooks.json"
     hooks_status = _upsert_hooks_json(
@@ -1543,7 +1640,7 @@ def _install_cursor_hooks(
         "description: ExoMind local-first memory continuity & invariant rule enforcement\n"
         "alwaysApply: true\n"
         "---\n\n"
-        + _protocol_markdown(lang, cli_cmd, proj_flag)
+        + _protocol_markdown(lang, "exomind", proj_flag)
         + "\n"
     )
     mdc_path.write_text(content, encoding="utf-8")
@@ -1557,36 +1654,41 @@ def _install_opencode_hooks(
     lang: str,
 ) -> list[dict[str, str]]:
     del cli_cmd, lang
-    _, py_exe, py_args = resolve_exomind_command(force_python_module=True)
     extra_args = proj_flag.split() if proj_flag.strip() else []
     js_path = base_dir / ".opencode" / "plugins" / "exomind.js"
     js_path.parent.mkdir(parents=True, exist_ok=True)
-    py_exe_json = json.dumps(py_exe)
-    base_args_json = json.dumps(py_args)
     extra_args_json = json.dumps(extra_args)
-    content = f"""// ExoMind OpenCode lifecycle plugin (executable ESM, OpenCode 1.x + 2.x compatible)
+    content = f"""// ExoMind OpenCode lifecycle plugin (executable ESM, OpenCode 1.x + 2.x compatible, cross-OS portable)
 import {{ execFileSync }} from "node:child_process";
 
-const PYTHON_BIN = {py_exe_json};
-const BASE_ARGS = {base_args_json};
+const EXOMIND_BIN = process.env.EXOMIND_BIN || "exomind";
 const PROJECT_ARGS = {extra_args_json};
 
 function runExoMind(subArgs, cwd, stdinPayload) {{
-  try {{
-    return execFileSync(
-      PYTHON_BIN,
-      [...BASE_ARGS, ...subArgs, ...PROJECT_ARGS],
-      {{
-        cwd,
-        input: stdinPayload ? JSON.stringify(stdinPayload) : undefined,
-        encoding: "utf8",
-        stdio: ["pipe", "pipe", "pipe"],
-        timeout: 5000,
+  const input = stdinPayload ? JSON.stringify(stdinPayload) : undefined;
+  const opts = {{
+    cwd,
+    input,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+    timeout: 5000,
+  }};
+  const candidates = [
+    [EXOMIND_BIN, [...subArgs, ...PROJECT_ARGS]],
+    ["python3", ["-m", "exomind", ...subArgs, ...PROJECT_ARGS]],
+    ["python", ["-m", "exomind", ...subArgs, ...PROJECT_ARGS]],
+  ];
+  for (const [bin, args] of candidates) {{
+    try {{
+      return execFileSync(bin, args, opts);
+    }} catch (err) {{
+      if (err && (err.code === "ENOENT" || err.code === "EACCES")) {{
+        continue;
       }}
-    );
-  }} catch (_err) {{
-    return "";
+      return "";
+    }}
   }}
+  return "";
 }}
 
 function runExoMindJson(subArgs, cwd, stdinPayload) {{
@@ -1782,11 +1884,145 @@ export default ExoMindPlugin;
     return [{"agent": "opencode", "file": str(js_path), "status": "configured"}]
 
 
+def _hermes_plugin_files(project_slug: str | None) -> tuple[str, str]:
+    """Build portable NousResearch hermes-agent plugin.yaml and __init__.py content."""
+    from exomind import __version__
+
+    plugin_yaml = (
+        "name: exomind\n"
+        f"version: {__version__}\n"
+        "description: ExoMind local-first memory continuity, invariant rule enforcement, and budgeted MCDM recall for Hermes.\n"
+        "provides_hooks:\n"
+        "  - pre_llm_call\n"
+        "  - on_session_finalize\n"
+    )
+    proj_args_lit = json.dumps(["--project", project_slug] if project_slug else [])
+    plugin_init = f'''"""ExoMind plugin for Hermes Agent (NousResearch/hermes-agent)."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+
+LOGGER = logging.getLogger(__name__)
+HOOK_TIMEOUT = 20 if os.name == "nt" else 6
+PROJECT_ARGS = {proj_args_lit}
+
+
+def _resolve_exomind_argv(action: str) -> list[str]:
+    env_bin = os.environ.get("EXOMIND_BIN", "").strip()
+    if env_bin:
+        return [env_bin, "hook", action, *PROJECT_ARGS, "--harness", "hermes"]
+    path_bin = shutil.which("exomind")
+    if path_bin:
+        return [path_bin, "hook", action, *PROJECT_ARGS, "--harness", "hermes"]
+    return [sys.executable, "-m", "exomind", "hook", action, *PROJECT_ARGS, "--harness", "hermes"]
+
+
+def _run_exomind_hook(action: str, payload: dict, cwd: str | None = None) -> str:
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+    try:
+        completed = subprocess.run(
+            _resolve_exomind_argv(action),
+            input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=HOOK_TIMEOUT,
+            cwd=cwd or None,
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        LOGGER.warning("ExoMind Hermes hook transport failed (%s)", type(exc).__name__)
+        return ""
+    if completed.returncode != 0:
+        LOGGER.warning("ExoMind Hermes hook exited with status %s", completed.returncode)
+        return ""
+    try:
+        data = json.loads(completed.stdout or "{{}}")
+    except ValueError:
+        LOGGER.warning("ExoMind Hermes hook returned invalid JSON")
+        return ""
+    specific = data.get("hookSpecificOutput") if isinstance(data, dict) else None
+    text = specific.get("additionalContext") if isinstance(specific, dict) else None
+    return text.strip() if isinstance(text, str) and text.strip() else ""
+
+
+def _resolve_cwd(ctx: object, kw: dict) -> str:
+    raw = kw.get("cwd")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    cwd_fn = getattr(ctx, "session_cwd", None)
+    if callable(cwd_fn):
+        try:
+            val = cwd_fn()
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        except Exception:
+            pass
+    env_dir = os.environ.get("EXOMIND_DIR", "").strip()
+    if env_dir:
+        return env_dir
+    return os.getcwd()
+
+
+def register(ctx) -> None:
+    """Hermes plugin entry point registering pre_llm_call and on_session_finalize."""
+
+    def pre_llm_call(**kw):
+        session_id = kw.get("session_id")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return None
+        is_first = bool(kw.get("is_first_turn"))
+        prompt = kw.get("user_message") if isinstance(kw.get("user_message"), str) else ""
+        cwd = _resolve_cwd(ctx, kw)
+        action = "session-start" if is_first else "user-prompt"
+        event_name = "SessionStart" if is_first else "UserPromptSubmit"
+        text = _run_exomind_hook(
+            action,
+            {{
+                "hook_event_name": event_name,
+                "session_id": session_id.strip(),
+                "prompt": prompt,
+                "cwd": cwd,
+            }},
+            cwd=cwd,
+        )
+        return {{"context": text}} if text else None
+
+    def on_session_finalize(**kw):
+        session_id = kw.get("session_id")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return None
+        cwd = _resolve_cwd(ctx, kw)
+        _run_exomind_hook(
+            "session-end",
+            {{
+                "hook_event_name": "SessionEnd",
+                "session_id": session_id.strip(),
+                "cwd": cwd,
+            }},
+            cwd=cwd,
+        )
+        return None
+
+    ctx.register_hook("pre_llm_call", pre_llm_call)
+    ctx.register_hook("on_session_finalize", on_session_finalize)
+'''
+    return plugin_yaml, plugin_init
+
+
 def _install_hermes_hooks(
     base_dir: Path,
     proj_flag: str,
     cli_cmd: str,
     lang: str,
+    *,
+    project_slug: str | None = None,
+    hermes_home: Path | str | None = None,
 ) -> list[dict[str, str]]:
     del lang
     yaml_path = base_dir / ".hermes" / "exomind-hooks.yaml"
@@ -1808,7 +2044,34 @@ def _install_hermes_hooks(
         f"  session_end: {end_lit}\n"
     )
     yaml_path.write_text(content, encoding="utf-8")
-    return [{"agent": "hermes", "file": str(yaml_path), "status": "configured"}]
+    installed: list[dict[str, str]] = [{"agent": "hermes", "file": str(yaml_path), "status": "configured"}]
+
+    resolved_home: Path | None = None
+    if hermes_home is not None:
+        resolved_home = Path(hermes_home).expanduser()
+    else:
+        env_home = os.environ.get("HERMES_HOME", "").strip()
+        if env_home:
+            resolved_home = Path(env_home).expanduser()
+        else:
+            default_home = Path.home() / ".hermes"
+            if default_home.exists():
+                resolved_home = default_home
+
+    if resolved_home is not None:
+        plugin_dir = resolved_home / "plugins" / "exomind"
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        plugin_yaml, plugin_init = _hermes_plugin_files(project_slug)
+        manifest_path = plugin_dir / "plugin.yaml"
+        init_path = plugin_dir / "__init__.py"
+        manifest_status = "updated" if manifest_path.exists() else "configured"
+        init_status = "updated" if init_path.exists() else "configured"
+        manifest_path.write_text(plugin_yaml, encoding="utf-8")
+        init_path.write_text(plugin_init, encoding="utf-8")
+        installed.append({"agent": "hermes-plugin", "file": str(manifest_path), "status": manifest_status})
+        installed.append({"agent": "hermes-plugin", "file": str(init_path), "status": init_status})
+
+    return installed
 
 
 def _install_antigravity_hooks(
@@ -1825,7 +2088,7 @@ def _install_antigravity_hooks(
         "description: ExoMind local-first memory continuity, invariant rule enforcement, and budgeted MCDM recall.\n"
         "---\n\n"
         "# ExoMind Skill\n\n"
-        + _protocol_markdown(lang, cli_cmd, proj_flag)
+        + _protocol_markdown(lang, "exomind", proj_flag)
         + "\n"
     )
     skill_path.write_text(content, encoding="utf-8")
@@ -1852,7 +2115,7 @@ def _install_antigravity_hooks(
         ],
         "PostToolUse": [
             {
-                "matcher": "^(?:write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file)$",
+                "matcher": "^(?:write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file|code_action)$",
                 "hooks": [
                     {
                         "type": "command",
@@ -1959,11 +2222,18 @@ def install_mcp_config(
 ) -> list[dict[str, str]]:
     """Idempotently wire ``exomind mcp`` into `.mcp.json`, `.cursor/mcp.json` (Cursor), and `.codex/config.toml` (Codex)."""
     root = Path(base_dir).resolve()
-    _, py_exe, py_args = resolve_exomind_command(force_python_module=True)
-    mcp_args = [*py_args, "mcp", "--dir", str(root)]
-    if project_slug:
-        mcp_args.extend(["--project", project_slug])
-    server_entry = {"command": py_exe, "args": mcp_args}
+    cli_cmd, py_exe, py_args = resolve_exomind_command(base_dir=root)
+    if cli_cmd == "exomind":
+        mcp_cmd = "exomind"
+        mcp_args = ["mcp"]
+        if project_slug:
+            mcp_args.extend(["--project", project_slug])
+    else:
+        mcp_cmd = py_exe
+        mcp_args = [*py_args, "mcp", "--dir", str(root)]
+        if project_slug:
+            mcp_args.extend(["--project", project_slug])
+    server_entry = {"command": mcp_cmd, "args": mcp_args}
 
     config_paths = [root / ".mcp.json"]
     if "cursor" in targets or "all" in targets:
@@ -1993,7 +2263,7 @@ def install_mcp_config(
 
     if "codex" in targets or "all" in targets:
         codex_toml = root / ".codex" / "config.toml"
-        st = _upsert_codex_mcp_toml(codex_toml, py_exe, mcp_args)
+        st = _upsert_codex_mcp_toml(codex_toml, mcp_cmd, mcp_args)
         installed.append({"agent": "codex-mcp", "file": str(codex_toml), "status": st})
 
     return installed
@@ -2006,11 +2276,12 @@ def install_agent_hooks(
     project_slug: str | None = None,
     auto: bool = False,
     mcp: bool = False,
+    hermes_home: Path | str | None = None,
 ) -> dict[str, Any]:
     """Idempotently install native automatic ExoMind hook configs for one, detected (`--auto`), or all agents."""
     root = Path(base_dir)
     proj_flag = f" --project {project_slug}" if project_slug else ""
-    cli_cmd, _, _ = resolve_exomind_command()
+    cli_cmd, _, _ = resolve_exomind_command(base_dir=root)
     lang = _workspace_language(root, project_slug)
 
     if auto or agent == "auto":
@@ -2028,7 +2299,9 @@ def install_agent_hooks(
         "codex": _install_codex_hooks,
         "cursor": _install_cursor_hooks,
         "opencode": _install_opencode_hooks,
-        "hermes": _install_hermes_hooks,
+        "hermes": lambda b, pf, cmd, lg: _install_hermes_hooks(
+            b, pf, cmd, lg, project_slug=project_slug, hermes_home=hermes_home
+        ),
         "antigravity": _install_antigravity_hooks,
     }
     installed: list[dict[str, str]] = []
@@ -2366,12 +2639,28 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
     opencode_js = root / ".opencode" / "plugins" / "exomind.js"
     if opencode_js.exists():
         txt = opencode_js.read_text(encoding="utf-8", errors="replace")
-        m = re.search(r'const\s+PYTHON_BIN\s*=\s*(".*?")', txt)
-        if m:
+        m_exo = re.search(r'const\s+EXOMIND_BIN\s*=\s*process\.env\.EXOMIND_BIN\s*\|\|\s*(".*?")', txt)
+        m_py = re.search(r'const\s+PYTHON_BIN\s*=\s*(".*?")', txt)
+        if m_exo:
             try:
-                py_bin = str(json.loads(m.group(1)))
+                exo_bin = str(json.loads(m_exo.group(1)))
             except Exception:
-                py_bin = m.group(1).strip('"')
+                exo_bin = m_exo.group(1).strip('"')
+            entries.append(
+                {
+                    "kind": "hook",
+                    "target": "hook:.opencode/plugins/exomind.js",
+                    "file": ".opencode/plugins/exomind.js",
+                    "executable": exo_bin,
+                    "args": ["--version"],
+                    "command": exo_bin,
+                }
+            )
+        elif m_py:
+            try:
+                py_bin = str(json.loads(m_py.group(1)))
+            except Exception:
+                py_bin = m_py.group(1).strip('"')
             entries.append(
                 {
                     "kind": "hook",

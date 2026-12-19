@@ -87,7 +87,7 @@ def test_install_antigravity_hooks_schema_and_key_preservation(tmp_path: Path) -
     # PostToolUse: grouped array with matcher + hooks
     assert isinstance(exo["PostToolUse"], list) and len(exo["PostToolUse"]) == 1
     ptu = exo["PostToolUse"][0]
-    assert ptu["matcher"] == "^(?:write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file)$"
+    assert ptu["matcher"] == "^(?:write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file|code_action)$"
     assert isinstance(ptu["hooks"], list) and len(ptu["hooks"]) == 1
     assert ptu["hooks"][0]["type"] == "command"
     assert "hook post-tool --project agtest --harness antigravity" in ptu["hooks"][0]["command"]
@@ -109,55 +109,55 @@ def test_session_start_antigravity_dedup_and_edge_cases(tmp_path: Path) -> None:
     ws = load_active_workspace(ws_root)
     assert ws is not None
 
-    # 1. First call with conversationId -> injects ephemeralMessage
+    # 1. First call with conversationId (0-indexed invocationNum=0) -> injects systemMessage
     out1: list[str] = []
     rc1 = exomind_cli_main(
         ["hook", "session-start", "--format", "antigravity", "--dir", str(ws_root)],
         output_fn=out1.append,
-        stdin_text=json.dumps({"conversationId": "conv-1", "invocationNum": 1}),
+        stdin_text=json.dumps({"conversationId": "conv-1", "invocationNum": 0}),
     )
     assert rc1 == 0
     payload1 = json.loads(out1[-1])
     assert "injectSteps" in payload1
     assert len(payload1["injectSteps"]) == 1
-    msg = payload1["injectSteps"][0]["ephemeralMessage"]
+    msg = payload1["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert "Always keep tests deterministic" in msg
     assert "conv-1" in read_antigravity_sessions(ws)
 
-    # 2. Second call with same conversationId -> returns {}
+    # 2. Mid-turn call with invocationNum != 0 -> fast-exits with {}
     out2: list[str] = []
     rc2 = exomind_cli_main(
         ["hook", "session-start", "--format", "antigravity", "--dir", str(ws_root)],
         output_fn=out2.append,
-        stdin_text=json.dumps({"conversationId": "conv-1", "invocationNum": 2}),
+        stdin_text=json.dumps({"conversationId": "conv-1", "invocationNum": 1}),
     )
     assert rc2 == 0
     assert json.loads(out2[-1]) == {}
 
-    # 3. New conversationId -> injects again
+    # 3. New conversationId (invocationNum=0) -> injects again
     out3: list[str] = []
     rc3 = exomind_cli_main(
         ["hook", "session-start", "--format", "antigravity", "--dir", str(ws_root)],
         output_fn=out3.append,
-        stdin_text=json.dumps({"conversationId": "conv-2", "invocationNum": 1}),
+        stdin_text=json.dumps({"conversationId": "conv-2", "invocationNum": 0}),
     )
     assert rc3 == 0
     payload3 = json.loads(out3[-1])
     assert "injectSteps" in payload3
-    assert "Always keep tests deterministic" in payload3["injectSteps"][0]["ephemeralMessage"]
+    assert "Always keep tests deterministic" in payload3["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert set(read_antigravity_sessions(ws)) >= {"conv-1", "conv-2"}
 
-    # 4. Absent conversationId + invocationNum > 1 -> returns {}
+    # 4. Absent conversationId + invocationNum != 0 -> returns {}
     out4: list[str] = []
     rc4 = exomind_cli_main(
         ["hook", "session-start", "--format", "antigravity", "--dir", str(ws_root)],
         output_fn=out4.append,
-        stdin_text=json.dumps({"invocationNum": 2}),
+        stdin_text=json.dumps({"invocationNum": 1}),
     )
     assert rc4 == 0
     assert json.loads(out4[-1]) == {}
 
-    # 5. Absent conversationId + invocationNum == 1 (or empty/invalid stdin) -> injects
+    # 5. Absent conversationId + invocationNum == 0 (or empty/invalid stdin) -> injects
     out5: list[str] = []
     rc5 = exomind_cli_main(
         ["hook", "session-start", "--format", "antigravity", "--dir", str(ws_root)],
@@ -351,7 +351,7 @@ def test_antigravity_null_cwd_and_corrupt_workspace_fail_open(tmp_path: Path) ->
     assert rc == 0
     payload = json.loads(out_null_cwd[-1])
     assert "injectSteps" in payload
-    assert "Always keep tests deterministic" in payload["injectSteps"][0]["ephemeralMessage"]
+    assert "Always keep tests deterministic" in payload["injectSteps"][0]["systemMessage"]["systemMessage"]
 
     # 2. Corrupt active.json / profile.yaml / memory.sqlite fails open in --format antigravity
     corrupt_root = tmp_path / "corrupt_ws"

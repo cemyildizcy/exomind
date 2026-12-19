@@ -243,6 +243,7 @@ def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[s
             if kind == "mcp":
                 proc = subprocess.run(
                     [exe, *args],
+                    cwd=str(root_dir),
                     input=init_plus_ping,
                     capture_output=True,
                     text=True,
@@ -300,6 +301,7 @@ def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[s
             else:
                 proc = subprocess.run(
                     [exe, *args],
+                    cwd=str(root_dir),
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

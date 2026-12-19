@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v0.6.4 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v0.6.5 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -630,8 +630,10 @@ def _cmd_hook(
     import time
 
     from exomind.hooks import (
+        detect_antigravity_checkpoint_count,
         extract_antigravity_prompt,
         hash_prompt_text,
+        is_antigravity_nonhuman_turn,
         is_optout_prompt,
         parse_hook_stdin,
         read_antigravity_sessions,
@@ -678,7 +680,12 @@ def _cmd_hook(
         cleaned = text.strip()
         if harness == "antigravity":
             if cleaned:
-                output_fn(json.dumps({"injectSteps": [{"ephemeralMessage": cleaned}]}, ensure_ascii=False))
+                output_fn(
+                    json.dumps(
+                        {"injectSteps": [{"systemMessage": {"systemMessage": cleaned}}]},
+                        ensure_ascii=False,
+                    )
+                )
             else:
                 output_fn("{}")
             return 0
@@ -702,6 +709,16 @@ def _cmd_hook(
             return 0
         return 0
 
+    action = args.hook_action
+    if harness == "antigravity" and action in ("session-start", "pre-invocation"):
+        inv_num = stdin_payload.get("invocationNum")
+        if isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num != 0:
+            output_fn("{}")
+            return 0
+        if is_antigravity_nonhuman_turn(stdin_payload):
+            output_fn("{}")
+            return 0
+
     try:
         ws = load_active_workspace(base_dir, project_slug=args.project)
     except Exception:
@@ -714,7 +731,6 @@ def _cmd_hook(
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
 
-    action = args.hook_action
     try:
         if action in ("session-start", "pre-invocation"):
             if args.budget < 0:
@@ -729,8 +745,8 @@ def _cmd_hook(
                     if raw_conv is not None and not isinstance(raw_conv, bool) and str(raw_conv).strip()
                     else None
                 )
-                inv_num = stdin_payload.get("invocationNum")
                 ag_prompt = extract_antigravity_prompt(stdin_payload)
+                cp_count = detect_antigravity_checkpoint_count(stdin_payload)
 
                 if conv_id is not None:
                     sstate = read_session_state(ws, conv_id)
@@ -743,6 +759,7 @@ def _cmd_hook(
                             sstate["optout"] = True
                             sstate["dirty_since"] = None
                             sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
+                            sstate["antigravity_checkpoints"] = cp_count
                             write_session_state(ws, conv_id, sstate)
                             record_antigravity_session(ws, conv_id)
                             output_fn("{}")
@@ -754,13 +771,30 @@ def _cmd_hook(
                             stdin_payload=stdin_payload,
                         )
                         sstate["started_at"] = time.time()
+                        sstate["antigravity_checkpoints"] = cp_count
                         if ag_prompt:
                             sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
                         write_session_state(ws, conv_id, sstate)
                         record_antigravity_session(ws, conv_id)
                         return _emit_context("SessionStart", str(res.get("context_block") or ""))
 
-                    # Turn 2+ or mid-turn loop
+                    # Antigravity CHECKPOINT compaction detected -> reset dedupe & re-inject
+                    if cp_count > int(sstate.get("antigravity_checkpoints") or 0):
+                        sstate["antigravity_checkpoints"] = cp_count
+                        sstate["delivered_ids"] = []
+                        if ag_prompt:
+                            sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
+                        write_session_state(ws, conv_id, sstate)
+                        compact_payload = {**stdin_payload, "source": "compact"}
+                        res = run_session_start(
+                            ws,
+                            query=getattr(args, "query", "") or ag_prompt or "",
+                            budget=args.budget,
+                            stdin_payload=compact_payload,
+                        )
+                        return _emit_context("SessionStart", str(res.get("context_block") or ""))
+
+                    # Turn 2+ (invocationNum == 0 with a new user prompt)
                     if ag_prompt:
                         p_hash = hash_prompt_text(ag_prompt)
                         if p_hash != sstate.get("last_prompt_hash"):
@@ -776,24 +810,13 @@ def _cmd_hook(
                     output_fn("{}")
                     return 0
 
-                if isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num > 1:
-                    if ag_prompt:
-                        res = run_user_prompt(
-                            ws,
-                            prompt=ag_prompt,
-                            budget=min(args.budget, 240),
-                            stdin_payload=stdin_payload,
-                        )
-                        return _emit_context("UserPromptSubmit", str(res.get("context_block") or ""))
-                    output_fn("{}")
-                    return 0
-
                 if ag_prompt and is_optout_prompt(ag_prompt):
                     sstate = read_session_state(ws, "default")
                     sstate["started_at"] = time.time()
                     sstate["optout"] = True
                     sstate["dirty_since"] = None
                     sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
+                    sstate["antigravity_checkpoints"] = cp_count
                     write_session_state(ws, "default", sstate)
                     output_fn("{}")
                     return 0
