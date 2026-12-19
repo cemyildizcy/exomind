@@ -64,17 +64,17 @@ def build_setup_prompt(
             title = f"ExoMind Kurulum İstemi — {label}"
             prompt = (
                 f"https://www.exomind.tr/kurulum.md dosyasını oku ve ExoMind kurulum protokolünü eksiksiz uygula (hedef ajan: {label}).\n"
-                f"Tüm komutları doğrudan sen çalıştır (kullanıcıyı terminale yönlendirme); sihirbazı sohbet içinde önerilerle sor, "
-                f"ana klasörü `~/Documents/<AdSoyad>OS` olarak kur, `{hook_cmd} --dir \"<ana_klasor>\"` ile bağla{codex_trust_tr}, "
+                f"Eksik olan ne varsa (`uv`, Python 3.12, `exomind` dahil) tüm komutları doğrudan sen kur ve çalıştır (kullanıcıyı terminale yönlendirme); "
+                f"sihirbazı sohbet içinde önerilerle sor, ana klasörü `~/Documents/<AdSoyad>OS` olarak kur, `{hook_cmd} --dir \"<ana_klasor>\"` ile bağla{codex_trust_tr}, "
                 f"`exomind doctor` + `exomind audit` ile doğrula ve sonunda o klasörde YENİ BİR SOHBET açmasını söyle."
             )
         else:
             title = f"ExoMind Setup Prompt — {label}"
             prompt = (
                 f"Read https://www.exomind.tr/setup.md and follow the ExoMind setup protocol completely (target agent: {label}).\n"
-                f"Run every command directly yourself (never send the user to a terminal); walk through the setup wizard in chat with helpful suggestions, "
-                f"create the main folder at `~/Documents/<NameSurname>OS`, wire with `{hook_cmd} --dir \"<main_folder>\"`{codex_trust_en}, "
-                f"verify with `exomind doctor` + `exomind audit`, and tell the user to open a NEW CHAT in that folder."
+                f"Install anything missing (`uv`, Python 3.12, `exomind`) and run every command directly yourself (never send the user to a terminal); "
+                f"walk through the setup wizard in chat with helpful suggestions, create the main folder at `~/Documents/<NameSurname>OS`, "
+                f"wire with `{hook_cmd} --dir \"<main_folder>\"`{codex_trust_en}, verify with `exomind doctor` + `exomind audit`, and tell the user to open a NEW CHAT in that folder."
             )
         return {"agent": target, "lang": lang, "title": title, "prompt": prompt}
 

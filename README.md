@@ -24,7 +24,7 @@ Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this 2-l
 
 ```text
 Read https://www.exomind.tr/setup.md and follow the ExoMind v0.6.3 setup protocol completely.
-Run every command directly yourself (never send me to a terminal); walk through the setup wizard in chat with helpful suggestions, create my main folder at `~/Documents/<NameSurname>OS`, wire hooks + MCP (for Codex, add `trust_level = "trusted"` in `~/.codex/config.toml`), and tell me to open a NEW CHAT in that folder.
+Install anything missing (`uv`, Python 3.12, `exomind`) and run every command directly yourself (never send me to a terminal); walk through the setup wizard in chat with helpful suggestions, create my main folder at `~/Documents/<NameSurname>OS`, wire hooks + MCP (for Codex, add `trust_level = "trusted"` in `~/.codex/config.toml`), and tell me to open a NEW CHAT in that folder.
 ```
 
 Prefer to run it yourself? (Works identically in bash, zsh, and Windows PowerShell 5.1+):
