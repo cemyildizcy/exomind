@@ -859,5 +859,6 @@ def test_v031_readable_session_names_non_tty_init_and_codex_mcp_toml(tmp_path: P
     assert any(item["agent"] == "codex-mcp" for item in inst["installed"])
 
     un = uninstall_agent_hooks(proj_dir, agent="codex", remove_mcp=True)
-    assert not codex_toml.exists()
+    assert "[mcp_servers.exomind]" not in codex_toml.read_text(encoding="utf-8")
+    assert "hooks = true" in codex_toml.read_text(encoding="utf-8")
     assert any(item["agent"] == "codex-mcp" for item in un["removed"])

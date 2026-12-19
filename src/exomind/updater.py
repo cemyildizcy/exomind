@@ -35,9 +35,11 @@ _MANAGED_AGENT_RELPATHS: tuple[str, ...] = (
     ".cursor/rules/exomind.mdc",
     ".cursor/mcp.json",
     ".mcp.json",
+    ".codex/hooks.json",
     ".codex/config.toml",
     ".opencode/plugins/exomind.js",
     ".hermes/exomind-hooks.yaml",
+    ".agents/hooks.json",
     ".agents/skills/exomind/SKILL.md",
 )
 

@@ -55,11 +55,64 @@ _POST_TOOL_FILE_KEYS: tuple[str, ...] = (
     "notebook_path",
 )
 _MAX_SESSION_TOUCHED_FILES = 50
+_MAX_ANTIGRAVITY_SESSIONS = 100
 
 
 def session_touched_path(ws: ExoMindWorkspace) -> Path:
     """Return path to transient per-workspace edited-file tracker (`.exomind/<project>/session-touched.json`)."""
     return ws.workspace_dir / "session-touched.json"
+
+
+def antigravity_sessions_path(ws: ExoMindWorkspace) -> Path:
+    """Return path to transient Antigravity seen-conversation tracker (`.exomind/<project>/.antigravity_sessions.json`)."""
+    return ws.workspace_dir / ".antigravity_sessions.json"
+
+
+def read_antigravity_sessions(ws: ExoMindWorkspace) -> list[str]:
+    """Read seen Antigravity conversationIds safely (fail-open on missing/corrupt JSON)."""
+    path = antigravity_sessions_path(ws)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    raw_ids: Any = None
+    if isinstance(data, list):
+        raw_ids = data
+    elif isinstance(data, dict):
+        raw_ids = data.get("conversation_ids")
+        if raw_ids is None:
+            raw_ids = data.get("seen")
+    if not isinstance(raw_ids, list):
+        return []
+    seen: list[str] = []
+    for item in raw_ids:
+        if isinstance(item, str) and item.strip() and item.strip() not in seen:
+            seen.append(item.strip())
+    return seen[-_MAX_ANTIGRAVITY_SESSIONS:]
+
+
+def record_antigravity_session(ws: ExoMindWorkspace, conversation_id: str) -> list[str]:
+    """Record a seen Antigravity conversationId (bounded to last 100 IDs, fail-open on write errors)."""
+    conv_id = conversation_id.strip()
+    seen = read_antigravity_sessions(ws)
+    if not conv_id:
+        return seen
+    if conv_id not in seen:
+        seen.append(conv_id)
+    seen = seen[-_MAX_ANTIGRAVITY_SESSIONS:]
+    path = antigravity_sessions_path(ws)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "conversation_ids": seen,
+            "updated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    return seen
 
 
 def _normalize_touched_file(ws: ExoMindWorkspace, raw_path: str) -> str | None:
@@ -155,7 +208,8 @@ def resolve_exomind_command(*, force_python_module: bool = False) -> tuple[str, 
     returns a direct ``<sys.executable> -m exomind`` invocation so PowerShell, cmd.exe,
     and bash hooks work out of the box without global PATH activation.
     """
-    py_exe = str(Path(sys.executable).resolve())
+    exe_path = Path(sys.executable)
+    py_exe = str(exe_path.parent.resolve() / exe_path.name) if exe_path.name else str(exe_path.resolve())
     in_venv = sys.prefix != getattr(sys, "base_prefix", sys.prefix)
     global_bin = shutil.which("exomind")
 
@@ -771,19 +825,21 @@ def run_post_tool(
     payload = stdin_payload or {}
     candidates: list[str] = [f for f in files if isinstance(f, str) and f.strip()]
 
-    tool_input = payload.get("tool_input")
-    if isinstance(tool_input, dict):
-        for key in _POST_TOOL_FILE_KEYS:
-            val = tool_input.get(key)
-            if isinstance(val, str) and val.strip():
-                candidates.append(val.strip())
+    for container_key in ("tool_input", "toolInput", "tool_args", "arguments"):
+        tool_input = payload.get(container_key)
+        if isinstance(tool_input, dict):
+            for key in _POST_TOOL_FILE_KEYS:
+                val = tool_input.get(key)
+                if isinstance(val, str) and val.strip():
+                    candidates.append(val.strip())
 
     for key in _POST_TOOL_FILE_KEYS:
         val = payload.get(key)
         if isinstance(val, str) and val.strip():
             candidates.append(val.strip())
 
-    sid = str(payload.get("session_id")).strip() if payload.get("session_id") else None
+    raw_sid = payload.get("session_id") or payload.get("conversationId")
+    sid = str(raw_sid).strip() if raw_sid else None
     before = len(read_session_touched(ws)["files"])
     state = record_session_touched(ws, candidates, session_id=sid) if candidates else read_session_touched(ws)
     added = max(0, len(state["files"]) - before)
@@ -845,6 +901,108 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
     )
 
 
+def _load_json_dict(path: Path) -> dict[str, Any]:
+    """Safely load a JSON object from ``path``, returning ``{}`` on missing/corrupt/non-dict content."""
+    if not path.exists():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {}
+    except Exception:
+        return {}
+
+
+def _upsert_hooks_json(
+    path: Path,
+    events: Sequence[tuple[str, str, str]],
+    *,
+    timeout: int | None = None,
+) -> str:
+    """Idempotently upsert ExoMind hook entries into a Claude/Codex ``hooks`` JSON file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existed = path.exists()
+    data = _load_json_dict(path)
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        hooks = {}
+        data["hooks"] = hooks
+
+    def _upsert_event(event_name: str, cmd: str, matcher: str = "") -> None:
+        entries = hooks.get(event_name)
+        if not isinstance(entries, list):
+            entries = []
+            hooks[event_name] = entries
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            sub_hooks = entry.get("hooks")
+            if not isinstance(sub_hooks, list):
+                continue
+            for h in sub_hooks:
+                if not isinstance(h, dict):
+                    continue
+                if "exomind hook" in str(h.get("command", "")):
+                    h["type"] = "command"
+                    h["command"] = cmd
+                    if timeout is not None:
+                        h["timeout"] = timeout
+                    entry["matcher"] = matcher
+                    return
+        handler: dict[str, Any] = {"type": "command", "command": cmd}
+        if timeout is not None:
+            handler["timeout"] = timeout
+        entries.append({"matcher": matcher, "hooks": [handler]})
+
+    for event_name, cmd, matcher in events:
+        _upsert_event(event_name, cmd, matcher)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return "updated" if existed else "configured"
+
+
+def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
+    """Idempotently ensure ``[features]`` has ``hooks = true`` in ``.codex/config.toml`` without clobbering other keys or sections."""
+    toml_path.parent.mkdir(parents=True, exist_ok=True)
+    if not toml_path.exists():
+        toml_path.write_text("[features]\nhooks = true\n", encoding="utf-8")
+        return "configured"
+
+    existing = toml_path.read_bytes().decode("utf-8")
+    feat_match = re.search(r"(?m)^\[features\][ \t]*(?:#[^\r\n]*)?(?=\r?$)", existing)
+    if not feat_match:
+        if not existing.strip():
+            toml_path.write_text("[features]\nhooks = true\n", encoding="utf-8")
+            return "updated"
+        nl = "\r\n" if "\r\n" in existing else "\n"
+        sep = nl if existing.endswith(("\n", "\r\n")) else f"{nl}{nl}"
+        toml_path.write_bytes(f"{existing}{sep}[features]{nl}hooks = true{nl}".encode("utf-8"))
+        return "updated"
+
+    body_start = feat_match.end()
+    next_tbl = re.search(r"(?m)^\[", existing[body_start:])
+    body_end = body_start + next_tbl.start() if next_tbl else len(existing)
+    section_body = existing[body_start:body_end]
+
+    hooks_re = re.compile(r"(?m)^([ \t]*hooks[ \t]*=[ \t]*)([^\r\n#]*?)([ \t]*(?:#[^\r\n]*)?)(\r?)$")
+    if hooks_re.search(section_body):
+        new_body = hooks_re.sub(r"\g<1>true\3\4", section_body, count=1)
+    elif section_body.startswith("\r\n"):
+        new_body = "\r\nhooks = true" + section_body
+    elif section_body.startswith("\n"):
+        new_body = "\nhooks = true" + section_body
+    elif section_body:
+        nl = "\r\n" if "\r\n" in existing else "\n"
+        new_body = f"{nl}hooks = true{nl}" + section_body
+    else:
+        nl = "\r\n" if "\r\n" in existing else "\n"
+        new_body = f"{nl}hooks = true{nl}"
+
+    updated = existing[:body_start] + new_body + existing[body_end:]
+    if not updated.endswith(("\n", "\r\n")):
+        updated += "\r\n" if "\r\n" in existing else "\n"
+    toml_path.write_bytes(updated.encode("utf-8"))
+    return "updated"
+
+
 def _install_claude_hooks(
     base_dir: Path,
     proj_flag: str,
@@ -852,36 +1010,17 @@ def _install_claude_hooks(
     lang: str,
 ) -> list[dict[str, str]]:
     settings_path = base_dir / ".claude" / "settings.json"
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    if settings_path.exists():
-        data = json.loads(settings_path.read_text(encoding="utf-8"))
-    else:
-        data = {}
-
-    hooks = data.setdefault("hooks", {})
-
-    def _upsert_hook_event(event_name: str, cmd: str, matcher: str = "") -> None:
-        entries = hooks.setdefault(event_name, [])
-        # Replace any existing ExoMind hook entry cleanly instead of duplicating
-        for entry in entries:
-            for h in entry.get("hooks", []):
-                if "exomind hook" in str(h.get("command", "")):
-                    h["command"] = cmd
-                    entry["matcher"] = matcher
-                    return
-        entries.append({"matcher": matcher, "hooks": [{"type": "command", "command": cmd}]})
-
-    _upsert_hook_event("SessionStart", f"{cli_cmd} hook session-start{proj_flag}")
-    _upsert_hook_event("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag}")
-    _upsert_hook_event(
-        "PostToolUse",
-        f"{cli_cmd} hook post-tool{proj_flag}",
-        matcher="Edit|Write|MultiEdit|NotebookEdit",
+    _upsert_hooks_json(
+        settings_path,
+        [
+            ("SessionStart", f"{cli_cmd} hook session-start{proj_flag}", ""),
+            ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag}", ""),
+            ("PostToolUse", f"{cli_cmd} hook post-tool{proj_flag}", "Edit|Write|MultiEdit|NotebookEdit"),
+            ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag}", ""),
+            ("Stop", f"{cli_cmd} hook stop{proj_flag}", ""),
+            ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag}", ""),
+        ],
     )
-    _upsert_hook_event("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag}")
-    _upsert_hook_event("Stop", f"{cli_cmd} hook stop{proj_flag}")
-    _upsert_hook_event("SessionEnd", f"{cli_cmd} hook session-end{proj_flag}")
-    settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     claude_md = base_dir / "CLAUDE.md"
     md_status = _upsert_marked_block(claude_md, _protocol_markdown(lang, cli_cmd, proj_flag))
@@ -898,8 +1037,34 @@ def _install_codex_hooks(
     lang: str,
 ) -> list[dict[str, str]]:
     agents_md = base_dir / "AGENTS.md"
-    status = _upsert_marked_block(agents_md, _protocol_markdown(lang, cli_cmd, proj_flag))
-    return [{"agent": "codex", "file": str(agents_md), "status": status}]
+    md_status = _upsert_marked_block(agents_md, _protocol_markdown(lang, cli_cmd, proj_flag))
+
+    hooks_path = base_dir / ".codex" / "hooks.json"
+    hooks_status = _upsert_hooks_json(
+        hooks_path,
+        [
+            ("SessionStart", f"{cli_cmd} hook session-start{proj_flag}", ""),
+            ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag}", ""),
+            (
+                "PostToolUse",
+                f"{cli_cmd} hook post-tool{proj_flag}",
+                "Edit|Write|apply_patch|MultiEdit|NotebookEdit",
+            ),
+            ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag}", ""),
+            ("Stop", f"{cli_cmd} hook stop{proj_flag}", ""),
+            ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag}", ""),
+        ],
+        timeout=5,
+    )
+
+    config_toml = base_dir / ".codex" / "config.toml"
+    toml_status = _upsert_codex_features_hooks_toml(config_toml)
+
+    return [
+        {"agent": "codex", "file": str(agents_md), "status": md_status},
+        {"agent": "codex", "file": str(hooks_path), "status": hooks_status},
+        {"agent": "codex", "file": str(config_toml), "status": toml_status},
+    ]
 
 
 def _install_cursor_hooks(
@@ -1036,7 +1201,53 @@ def _install_antigravity_hooks(
         + "\n"
     )
     skill_path.write_text(content, encoding="utf-8")
-    return [{"agent": "antigravity", "file": str(skill_path), "status": "configured"}]
+
+    hooks_path = base_dir / ".agents" / "hooks.json"
+    hooks_path.parent.mkdir(parents=True, exist_ok=True)
+    if hooks_path.exists():
+        try:
+            loaded = json.loads(hooks_path.read_text(encoding="utf-8"))
+            data: dict[str, Any] = loaded if isinstance(loaded, dict) else {}
+        except Exception:
+            data = {}
+    else:
+        data = {}
+
+    existed = "exomind" in data
+    data["exomind"] = {
+        "PreInvocation": [
+            {
+                "type": "command",
+                "command": f"{cli_cmd} hook session-start --format antigravity{proj_flag}",
+                "timeout": 5,
+            }
+        ],
+        "PostToolUse": [
+            {
+                "matcher": "^(?:write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file)$",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f"{cli_cmd} hook post-tool --format antigravity{proj_flag}",
+                        "timeout": 5,
+                    }
+                ],
+            }
+        ],
+        "Stop": [
+            {
+                "type": "command",
+                "command": f"{cli_cmd} hook stop --format antigravity{proj_flag}",
+                "timeout": 5,
+            }
+        ],
+    }
+    hooks_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    return [
+        {"agent": "antigravity", "file": str(skill_path), "status": "configured"},
+        {"agent": "antigravity", "file": str(hooks_path), "status": "updated" if existed else "configured"},
+    ]
 
 
 def detect_workspace_agents(base_dir: Path | str, *, include_path_clis: bool = True) -> list[str]:
@@ -1211,6 +1422,73 @@ def install_agent_hooks(
     }
 
 
+def _remove_exomind_from_hooks_json(path: Path, *, delete_when_empty: bool) -> str | None:
+    """Remove ExoMind hook entries from a Claude/Codex ``hooks`` JSON file without clobbering other hooks."""
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return None
+
+    changed = False
+    for ev in list(hooks.keys()):
+        entries = hooks[ev]
+        if not isinstance(entries, list):
+            continue
+        filtered = [
+            e
+            for e in entries
+            if not (
+                isinstance(e, dict)
+                and any(
+                    isinstance(h, dict) and "exomind hook" in str(h.get("command", ""))
+                    for h in (e.get("hooks") if isinstance(e.get("hooks"), list) else [])
+                )
+            )
+        ]
+        if len(filtered) != len(entries):
+            changed = True
+        if filtered:
+            hooks[ev] = filtered
+        else:
+            del hooks[ev]
+
+    if delete_when_empty and not hooks and len(data) <= 1:
+        path.unlink()
+        return "removed"
+    if changed or not delete_when_empty:
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return "cleaned"
+    return None
+
+
+def _has_exomind_hooks_json(path: Path) -> bool:
+    """Return True if ``path`` is a valid JSON object containing at least one ``exomind hook`` handler."""
+    data = _load_json_dict(path)
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+    for ev_entries in hooks.values():
+        if not isinstance(ev_entries, list):
+            continue
+        for entry in ev_entries:
+            if not isinstance(entry, dict):
+                continue
+            sub_hooks = entry.get("hooks")
+            if not isinstance(sub_hooks, list):
+                continue
+            for h in sub_hooks:
+                if isinstance(h, dict) and "exomind hook" in str(h.get("command", "")):
+                    return True
+    return False
+
+
 def uninstall_agent_hooks(
     base_dir: Path | str,
     *,
@@ -1227,25 +1505,9 @@ def uninstall_agent_hooks(
             raise ValueError(f"Unsupported agent target: {t}")
         if t == "claude":
             settings_path = root / ".claude" / "settings.json"
-            if settings_path.exists():
-                try:
-                    data = json.loads(settings_path.read_text(encoding="utf-8"))
-                    hooks = data.get("hooks", {})
-                    if isinstance(hooks, dict):
-                        for ev in list(hooks.keys()):
-                            entries = hooks[ev]
-                            if isinstance(entries, list):
-                                hooks[ev] = [
-                                    e
-                                    for e in entries
-                                    if not any("exomind hook" in str(h.get("command", "")) for h in e.get("hooks", []))
-                                ]
-                                if not hooks[ev]:
-                                    del hooks[ev]
-                        settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                        removed.append({"agent": "claude", "file": str(settings_path), "status": "cleaned"})
-                except Exception:
-                    pass
+            st_json = _remove_exomind_from_hooks_json(settings_path, delete_when_empty=False)
+            if st_json is not None:
+                removed.append({"agent": "claude", "file": str(settings_path), "status": st_json})
             st = _remove_marked_block(root / "CLAUDE.md")
             if st != "not_found":
                 removed.append({"agent": "claude", "file": str(root / "CLAUDE.md"), "status": st})
@@ -1253,6 +1515,10 @@ def uninstall_agent_hooks(
             st = _remove_marked_block(root / "AGENTS.md")
             if st != "not_found":
                 removed.append({"agent": "codex", "file": str(root / "AGENTS.md"), "status": st})
+            codex_hooks_path = root / ".codex" / "hooks.json"
+            st_codex_json = _remove_exomind_from_hooks_json(codex_hooks_path, delete_when_empty=True)
+            if st_codex_json is not None:
+                removed.append({"agent": "codex", "file": str(codex_hooks_path), "status": st_codex_json})
         elif t == "cursor":
             p = root / ".cursor" / "rules" / "exomind.mdc"
             if p.exists():
@@ -1273,6 +1539,23 @@ def uninstall_agent_hooks(
             if p.exists():
                 p.unlink()
                 removed.append({"agent": "antigravity", "file": str(p), "status": "removed"})
+            hooks_path = root / ".agents" / "hooks.json"
+            if hooks_path.exists():
+                try:
+                    ag_data = json.loads(hooks_path.read_text(encoding="utf-8"))
+                    if isinstance(ag_data, dict) and "exomind" in ag_data:
+                        del ag_data["exomind"]
+                        if ag_data:
+                            hooks_path.write_text(
+                                json.dumps(ag_data, ensure_ascii=False, indent=2) + "\n",
+                                encoding="utf-8",
+                            )
+                            removed.append({"agent": "antigravity", "file": str(hooks_path), "status": "cleaned"})
+                        else:
+                            hooks_path.unlink()
+                            removed.append({"agent": "antigravity", "file": str(hooks_path), "status": "removed"})
+                except Exception:
+                    pass
 
     if remove_mcp:
         for cfg_path in (root / ".mcp.json", root / ".cursor" / "mcp.json"):
@@ -1300,16 +1583,25 @@ def uninstall_agent_hooks(
 def detect_installed_hooks(base_dir: Path | str) -> dict[str, bool]:
     """Check which agent hook configurations (and MCP configs) are present under `base_dir`."""
     root = Path(base_dir)
-    claude_ok = (root / ".claude" / "settings.json").exists() and (
-        "exomind hook" in (root / ".claude" / "settings.json").read_text(encoding="utf-8", errors="replace")
-    )
-    codex_ok = (root / "AGENTS.md").exists() and (
-        _MARKER_START in (root / "AGENTS.md").read_text(encoding="utf-8", errors="replace")
+    claude_ok = _has_exomind_hooks_json(root / ".claude" / "settings.json")
+    codex_ok = (
+        (root / "AGENTS.md").exists()
+        and (_MARKER_START in (root / "AGENTS.md").read_text(encoding="utf-8", errors="replace"))
+        and _has_exomind_hooks_json(root / ".codex" / "hooks.json")
     )
     cursor_ok = (root / ".cursor" / "rules" / "exomind.mdc").exists()
     opencode_ok = (root / ".opencode" / "plugins" / "exomind.js").exists()
     hermes_ok = (root / ".hermes" / "exomind-hooks.yaml").exists()
-    antigravity_ok = (root / ".agents" / "skills" / "exomind" / "SKILL.md").exists()
+    antigravity_skill_ok = (root / ".agents" / "skills" / "exomind" / "SKILL.md").exists()
+    antigravity_hooks_ok = False
+    antigravity_hooks_path = root / ".agents" / "hooks.json"
+    if antigravity_hooks_path.exists():
+        try:
+            ag_data = json.loads(antigravity_hooks_path.read_text(encoding="utf-8"))
+            antigravity_hooks_ok = isinstance(ag_data, dict) and isinstance(ag_data.get("exomind"), dict)
+        except Exception:
+            antigravity_hooks_ok = False
+    antigravity_ok = antigravity_skill_ok and antigravity_hooks_ok
     return {
         "claude": claude_ok,
         "codex": codex_ok,
@@ -1401,14 +1693,13 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                     }
                 )
 
-    # 3. Claude Code settings.json hooks
-    claude_settings = root / ".claude" / "settings.json"
-    if claude_settings.exists():
-        try:
-            data = json.loads(claude_settings.read_text(encoding="utf-8"))
-        except Exception:
-            data = None
-        if isinstance(data, dict) and isinstance(data.get("hooks"), dict):
+    # 3. Claude Code settings.json and Codex hooks.json hooks
+    for rel in (".claude/settings.json", ".codex/hooks.json"):
+        cfg_file = root / rel
+        if not cfg_file.exists():
+            continue
+        data = _load_json_dict(cfg_file)
+        if isinstance(data.get("hooks"), dict):
             seen_cmds: set[str] = set()
             for ev_entries in data["hooks"].values():
                 if not isinstance(ev_entries, list):
@@ -1416,7 +1707,10 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                 for entry in ev_entries:
                     if not isinstance(entry, dict):
                         continue
-                    for h in entry.get("hooks", []):
+                    sub_hooks = entry.get("hooks")
+                    if not isinstance(sub_hooks, list):
+                        continue
+                    for h in sub_hooks:
                         if not isinstance(h, dict):
                             continue
                         cmd = str(h.get("command") or "").strip()
@@ -1427,8 +1721,8 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                             entries.append(
                                 {
                                     "kind": "hook",
-                                    "target": "hook:.claude/settings.json",
-                                    "file": ".claude/settings.json",
+                                    "target": f"hook:{rel}",
+                                    "file": rel,
                                     "executable": exe,
                                     "args": ["-m", "exomind", "--version"] if is_module else ["--version"],
                                     "command": cmd,
@@ -1485,5 +1779,46 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                         "command": cmd,
                     }
                 )
+
+    # 6. Antigravity hooks (.agents/hooks.json)
+    antigravity_hooks = root / ".agents" / "hooks.json"
+    if antigravity_hooks.exists():
+        try:
+            ag_data = json.loads(antigravity_hooks.read_text(encoding="utf-8"))
+        except Exception:
+            ag_data = None
+        exo_block = ag_data.get("exomind") if isinstance(ag_data, dict) else None
+        if isinstance(exo_block, dict):
+            seen_ag_cmds: set[str] = set()
+            for ev_entries in exo_block.values():
+                if not isinstance(ev_entries, list):
+                    continue
+                for entry in ev_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    handlers = entry.get("hooks") if isinstance(entry.get("hooks"), list) else [entry]
+                    for h in handlers:
+                        if not isinstance(h, dict):
+                            continue
+                        cmd = str(h.get("command") or "").strip()
+                        if "exomind hook" in cmd and cmd not in seen_ag_cmds:
+                            seen_ag_cmds.add(cmd)
+                            exe = _extract_executable_from_cmd(cmd)
+                            is_module = " -m exomind" in cmd
+                            entries.append(
+                                {
+                                    "kind": "hook",
+                                    "target": "hook:.agents/hooks.json",
+                                    "file": ".agents/hooks.json",
+                                    "executable": exe,
+                                    "args": ["-m", "exomind", "--version"] if is_module else ["--version"],
+                                    "command": cmd,
+                                }
+                            )
+                            break
+                    if seen_ag_cmds:
+                        break
+                if seen_ag_cmds:
+                    break
 
     return entries

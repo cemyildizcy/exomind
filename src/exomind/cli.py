@@ -621,6 +621,8 @@ def _cmd_hook(
 ) -> int:
     from exomind.hooks import (
         parse_hook_stdin,
+        read_antigravity_sessions,
+        record_antigravity_session,
         run_post_tool,
         run_pre_compact,
         run_session_end,
@@ -632,18 +634,78 @@ def _cmd_hook(
 
     raw_stdin = _read_piped_stdin(stdin_text)
     stdin_payload = parse_hook_stdin(raw_stdin)
-    stdin_cwd = str(stdin_payload.get("cwd", "")).strip() or None
+    raw_cwd = stdin_payload.get("cwd")
+    stdin_cwd = raw_cwd.strip() if isinstance(raw_cwd, str) and raw_cwd.strip() else None
+    if not stdin_cwd:
+        wpaths = stdin_payload.get("workspacePaths")
+        if isinstance(wpaths, list):
+            for wp in wpaths:
+                if isinstance(wp, str) and wp.strip():
+                    stdin_cwd = wp.strip()
+                    break
     base_dir = _resolve_dir(args, fallback=stdin_cwd)
+    fmt = getattr(args, "format", "default")
 
-    ws = load_active_workspace(base_dir, project_slug=args.project)
+    try:
+        ws = load_active_workspace(base_dir, project_slug=args.project)
+    except Exception:
+        if fmt == "antigravity":
+            if args.hook_action == "stop":
+                output_fn(json.dumps({"decision": "stop"}))
+            else:
+                output_fn("{}")
+            return 0
+        raise
     if ws is None:
+        if fmt == "antigravity":
+            if args.hook_action == "stop":
+                output_fn(json.dumps({"decision": "stop"}))
+            else:
+                output_fn("{}")
+            return 0
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
 
     if args.hook_action == "session-start":
         if args.budget < 0:
+            if fmt == "antigravity":
+                output_fn("{}")
+                return 0
             output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
             return 2
+        if fmt == "antigravity":
+            raw_conv = stdin_payload.get("conversationId")
+            conv_id = (
+                str(raw_conv).strip()
+                if raw_conv is not None and not isinstance(raw_conv, bool) and str(raw_conv).strip()
+                else None
+            )
+            inv_num = stdin_payload.get("invocationNum")
+            if conv_id is not None:
+                if conv_id in read_antigravity_sessions(ws):
+                    output_fn("{}")
+                    return 0
+            elif isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num > 1:
+                output_fn("{}")
+                return 0
+            try:
+                res = run_session_start(
+                    ws,
+                    query=args.query or "",
+                    budget=args.budget,
+                    stdin_payload=stdin_payload,
+                )
+            except Exception:
+                output_fn("{}")
+                return 0
+            text = str(res.get("context_block") or "").strip()
+            if conv_id is not None:
+                record_antigravity_session(ws, conv_id)
+            if text:
+                output_fn(json.dumps({"injectSteps": [{"ephemeralMessage": text}]}, ensure_ascii=False))
+            else:
+                output_fn("{}")
+            return 0
         res = run_session_start(
             ws,
             query=args.query or "",
@@ -688,6 +750,13 @@ def _cmd_hook(
         return 0
 
     if args.hook_action == "stop":
+        if fmt == "antigravity":
+            try:
+                run_stop(ws, stdin_payload=stdin_payload)
+            except Exception:
+                pass
+            output_fn(json.dumps({"decision": "stop"}))
+            return 0
         res = run_stop(ws, stdin_payload=stdin_payload)
         if args.json:
             output_fn(json.dumps(res, ensure_ascii=False, indent=2))
@@ -697,6 +766,13 @@ def _cmd_hook(
 
     if args.hook_action == "post-tool":
         all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
+        if fmt == "antigravity":
+            try:
+                run_post_tool(ws, files=all_files, stdin_payload=stdin_payload)
+            except Exception:
+                pass
+            output_fn("{}")
+            return 0
         res = run_post_tool(ws, files=all_files, stdin_payload=stdin_payload)
         if args.json:
             output_fn(json.dumps(res, ensure_ascii=False, indent=2))
@@ -1508,6 +1584,7 @@ def build_parser() -> argparse.ArgumentParser:
     hs.add_argument("--project", default=None)
     hs.add_argument("--budget", type=int, default=1000)
     hs.add_argument("--query", default="")
+    hs.add_argument("--format", choices=["default", "antigravity"], default="default")
     hs.add_argument("--json", action="store_true")
 
     hup = hook_sub.add_parser("user-prompt", help="UserPromptSubmit hook: silent unless a rule or past-context query is detected.")
@@ -1522,6 +1599,7 @@ def build_parser() -> argparse.ArgumentParser:
     hpt.add_argument("--project", default=None)
     hpt.add_argument("--file", action="append", default=[])
     hpt.add_argument("--files", nargs="*", default=[])
+    hpt.add_argument("--format", choices=["default", "antigravity"], default="default")
     hpt.add_argument("--json", action="store_true")
 
     hpc = hook_sub.add_parser("pre-compact", help="PreCompact hook: emit compact preservation checkpoint before context compaction.")
@@ -1533,6 +1611,7 @@ def build_parser() -> argparse.ArgumentParser:
     hst = hook_sub.add_parser("stop", help="Stop hook: noise-free hygiene check (never writes Last-Session cards).")
     _add_common_dir_arg(hst)
     hst.add_argument("--project", default=None)
+    hst.add_argument("--format", choices=["default", "antigravity"], default="default")
     hst.add_argument("--json", action="store_true")
 
     he = hook_sub.add_parser(

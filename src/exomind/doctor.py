@@ -115,6 +115,8 @@ def _scan_locks_and_corruption(ws: ExoMindWorkspace, root_dir: Path) -> dict[str
         root_dir / ".exomind" / "active.json",
         version_file_path(root_dir),
         root_dir / ".claude" / "settings.json",
+        root_dir / ".codex" / "hooks.json",
+        root_dir / ".agents" / "hooks.json",
         root_dir / ".mcp.json",
         root_dir / ".cursor" / "mcp.json",
     ]
@@ -603,6 +605,10 @@ def run_doctor(
                 if not present:
                     continue
                 if ag == "claude" and ".claude/settings.json" in corrupt_paths:
+                    continue
+                if ag == "codex" and ".codex/hooks.json" in corrupt_paths:
+                    continue
+                if ag == "antigravity" and ".agents/hooks.json" in corrupt_paths:
                     continue
                 install_agent_hooks(root_dir, agent=ag, mcp=False)  # type: ignore[arg-type]
                 rewired_agents.append(ag)
