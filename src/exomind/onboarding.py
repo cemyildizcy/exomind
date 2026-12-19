@@ -57,6 +57,21 @@ def slugify_project(name: str) -> str:
     return slug or "default-project"
 
 
+def suggest_os_folder_name(user_name: str) -> str:
+    """Build a personal second-brain folder name in ``<NameSurname>OS`` PascalCase format (e.g. ``CemYildizOS``)."""
+    cleaned = user_name.strip()
+    if not cleaned or cleaned.lower() in {"user", "kullanıcı", "kullanici"}:
+        return "ExoMindOS"
+    ascii_str = cleaned.translate(_TR_ASCII_MAP)
+    tokens = [tok for tok in re.split(r"[^A-Za-z0-9]+", ascii_str) if tok]
+    if not tokens:
+        return "ExoMindOS"
+    pascal = "".join(tok[0].upper() + tok[1:] for tok in tokens)
+    if pascal.upper().endswith("OS") and len(pascal) > 2:
+        return pascal[:-2] + "OS"
+    return f"{pascal}OS"
+
+
 def find_exomind_root(start_dir: Path | str) -> Path | None:
     """Walk upward from ``start_dir`` to find the nearest directory containing ``.exomind/``."""
     current = Path(start_dir).resolve()
@@ -1040,6 +1055,29 @@ def _split_items(raw: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+def _resolve_folder_choice(
+    raw_choice: str,
+    resolved_base: Path,
+    suggested_folder: str,
+) -> tuple[Path, bool]:
+    """Resolve step [3/7] folder choice into ``(target_dir, created_new_folder)``."""
+    cleaned = raw_choice.strip()
+    lower = cleaned.lower()
+    if not cleaned or lower in {"1", "mevcut", "current", "."}:
+        return resolved_base, False
+    if lower in {"2", "yeni", "new", "os"}:
+        target = (resolved_base / suggested_folder).resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        return target, True
+    candidate = Path(cleaned).expanduser()
+    if not candidate.is_absolute():
+        candidate = (resolved_base / candidate).resolve()
+    else:
+        candidate = candidate.resolve()
+    candidate.mkdir(parents=True, exist_ok=True)
+    return candidate, candidate != resolved_base
+
+
 def interactive_onboarding(
     base_dir: Path | str,
     *,
@@ -1052,9 +1090,11 @@ def interactive_onboarding(
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> ExoMindWorkspace:
-    """Run the 6-step interactive `exomind init` onboarding wizard (TR or EN), including optional Obsidian mode."""
-    output_fn("=== ExoMind — Local-First Memory Setup ===")
-    lang_raw = input_fn(f"[1/6] Language / Dil (en/tr) [{default_lang}]: ").strip().lower()
+    """Run the 7-step interactive `exomind init` onboarding wizard (TR or EN) with folder choice and first-launch guide."""
+    resolved_base = Path(base_dir).resolve()
+    output_fn("=== ExoMind — Local-First Memory Setup / Yerel Bellek Kurulum Sihirbazı ===")
+    output_fn(f"Mevcut klasör / Current folder: {resolved_base}")
+    lang_raw = input_fn(f"[1/7] Language / Dil (en/tr) [{default_lang}]: ").strip().lower()
     if not lang_raw:
         lang: Literal["en", "tr"] = default_lang
     else:
@@ -1063,19 +1103,28 @@ def interactive_onboarding(
     if lang == "tr":
         u_def = (default_user or "").strip() or "Kullanıcı"
         a_def = (default_agent or "").strip() or "ExoMind"
-        p_def = (default_project or "").strip() or "Ana Proje"
-        user_name = input_fn(f"[2/6] Adınız [{u_def}]: ").strip() or u_def
+        user_name = input_fn(f"[2/7] Adınız [{u_def}]: ").strip() or u_def
         user_context = input_fn("      Kısa bağlamınız (örn. bölüm, iş, odak): ").strip()
-        agent_name = input_fn(f"[3/6] Ajan adı [{a_def}]: ").strip() or a_def
+
+        suggested_folder = suggest_os_folder_name(user_name)
+        suggested_path = resolved_base / suggested_folder
+        output_fn("[3/7] Kurulum klasörü seçimi:")
+        output_fn(f"      1) Mevcut klasörde kur: {resolved_base}")
+        output_fn(f"      2) Yeni kişisel ikinci beyin klasörü aç ({suggested_folder}): {suggested_path}")
+        folder_raw = input_fn("      Seçiminiz [1/2, varsayılan: 1] (veya özel klasör adı/yolu): ")
+        target_dir, created_new_folder = _resolve_folder_choice(folder_raw, resolved_base, suggested_folder)
+
+        p_def = (default_project or "").strip() or (target_dir.name if created_new_folder else "Ana Proje")
+        agent_name = input_fn(f"[4/7] Ajan adı [{a_def}]: ").strip() or a_def
         agent_role = input_fn("      Ajan rolü [Bilişsel Düşünme Ortağı]: ").strip() or "Bilişsel Düşünme Ortağı"
         agent_tone = input_fn("      Ton [doğrudan, yüksek sinyal, öz]: ").strip() or "doğrudan, yüksek sinyal, öz"
-        project_name = input_fn(f"[4/6] Proje adı [{p_def}]: ").strip() or p_def
+        project_name = input_fn(f"[5/7] Proje / çalışma alanı adı [{p_def}]: ").strip() or p_def
         goals_raw = input_fn("      Ana hedefler (';' ile ayırın): ").strip()
-        rules_raw = input_fn("[5/6] Başlangıç değişmez kuralları (omega=5.0, ';' ile ayırın): ").strip()
+        rules_raw = input_fn("[6/7] Başlangıç değişmez kuralları (omega=5.0, ';' ile ayırın): ").strip()
         obs_hint = "[E/h]" if default_obsidian else "[e/H]"
         obs_raw = (
             input_fn(
-                "[6/6] Obsidian Vault modu açılsın mı? (Zorunlu DEĞİLDİR, tamamen isteğe bağlıdır — "
+                "[7/7] Obsidian Vault modu açılsın mı? (Zorunlu DEĞİLDİR, tamamen isteğe bağlıdır — "
                 f"yalnızca Graph View ve görsel not gezintisi içindir) {obs_hint}: "
             )
             .strip()
@@ -1085,19 +1134,28 @@ def interactive_onboarding(
     else:
         u_def = (default_user or "").strip() or "User"
         a_def = (default_agent or "").strip() or "ExoMind"
-        p_def = (default_project or "").strip() or "Main Project"
-        user_name = input_fn(f"[2/6] Your name [{u_def}]: ").strip() or u_def
+        user_name = input_fn(f"[2/7] Your name [{u_def}]: ").strip() or u_def
         user_context = input_fn("      Short context (e.g. role, focus area): ").strip()
-        agent_name = input_fn(f"[3/6] Agent name [{a_def}]: ").strip() or a_def
+
+        suggested_folder = suggest_os_folder_name(user_name)
+        suggested_path = resolved_base / suggested_folder
+        output_fn("[3/7] Workspace folder location:")
+        output_fn(f"      1) Use current folder: {resolved_base}")
+        output_fn(f"      2) Create new personal second-brain folder ({suggested_folder}): {suggested_path}")
+        folder_raw = input_fn("      Choice [1/2, default: 1] (or custom folder name/path): ")
+        target_dir, created_new_folder = _resolve_folder_choice(folder_raw, resolved_base, suggested_folder)
+
+        p_def = (default_project or "").strip() or (target_dir.name if created_new_folder else "Main Project")
+        agent_name = input_fn(f"[4/7] Agent name [{a_def}]: ").strip() or a_def
         agent_role = input_fn("      Agent role [Cognitive Thinking Partner]: ").strip() or "Cognitive Thinking Partner"
         agent_tone = input_fn("      Tone [direct, concise, high-signal]: ").strip() or "direct, concise, high-signal"
-        project_name = input_fn(f"[4/6] Project name [{p_def}]: ").strip() or p_def
+        project_name = input_fn(f"[5/7] Project / workspace name [{p_def}]: ").strip() or p_def
         goals_raw = input_fn("      Primary goals (separate with ';'): ").strip()
-        rules_raw = input_fn("[5/6] Initial invariant rules (omega=5.0, separate with ';'): ").strip()
+        rules_raw = input_fn("[6/7] Initial invariant rules (omega=5.0, separate with ';'): ").strip()
         obs_hint = "[Y/n]" if default_obsidian else "[y/N]"
         obs_raw = (
             input_fn(
-                "[6/6] Enable Obsidian Vault mode? (NOT mandatory, completely optional — "
+                "[7/7] Enable Obsidian Vault mode? (NOT mandatory, completely optional — "
                 f"for Graph View and visual note browsing) {obs_hint}: "
             )
             .strip()
@@ -1117,17 +1175,28 @@ def interactive_onboarding(
         rules=_split_items(rules_raw),
         obsidian=obsidian,
     )
-    ws = init_exomind_workspace(base_dir, profile, force=force)
+    ws = init_exomind_workspace(target_dir, profile, force=force)
+    root_str = str(ws.project_root.resolve())
+    ws_str = str(ws.workspace_dir.resolve())
+    hook_cmd = f'cd "{root_str}" && exomind hooks install --auto --mcp' if created_new_folder else "exomind hooks install --auto --mcp"
     if lang == "tr":
-        output_fn(f"\n[OK] ExoMind çalışma alanı oluşturuldu: {ws.workspace_dir}")
-        output_fn(
-            "Sonraki adımlar: `exomind hooks install --auto --mcp` ile ajanını bağla, "
-            "`exomind status` veya `exomind doctor` ile durumu kontrol et."
-        )
+        output_fn(f"\n[OK] ExoMind çalışma alanı oluşturuldu: {ws_str}")
+        output_fn(f"     Açacağın ana klasör (kasa / proje kökü): {root_str}")
+        output_fn(f"     Bellek dosyalarının tutulduğu yer:       {ws_str}")
+        output_fn("\nİlk açılış yönergesi:")
+        output_fn(f"  1) Ajanında (Codex, Claude Code, Cursor, Antigravity) her zaman bu klasörü aç: {root_str}")
+        output_fn(f"  2) Ajan kancalarını ve 12 araçlı MCP sunucusunu bağla: `{hook_cmd}`")
+        output_fn("  3) Kurulumu doğrula: `exomind doctor` ve `exomind audit`")
+        if obsidian:
+            output_fn(f"  4) Obsidian kullanacaksan 'Open folder as vault' ile şu klasörü aç: {ws_str}")
     else:
-        output_fn(f"\n[OK] ExoMind workspace initialized at: {ws.workspace_dir}")
-        output_fn(
-            "Next steps: run `exomind hooks install --auto --mcp` to wire your coding agent, "
-            "or `exomind status` / `exomind doctor` to verify."
-        )
+        output_fn(f"\n[OK] ExoMind workspace initialized at: {ws_str}")
+        output_fn(f"     Folder to open (vault / project root): {root_str}")
+        output_fn(f"     Where memory files are stored:         {ws_str}")
+        output_fn("\nFirst-launch guide:")
+        output_fn(f"  1) Always open this folder in your agent (Codex, Claude Code, Cursor, Antigravity): {root_str}")
+        output_fn(f"  2) Wire agent hooks and the 12-tool MCP server: `{hook_cmd}`")
+        output_fn("  3) Verify health and workspace truth: `exomind doctor` and `exomind audit`")
+        if obsidian:
+            output_fn(f"  4) For Obsidian, open this folder via 'Open folder as vault': {ws_str}")
     return ws

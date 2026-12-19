@@ -322,8 +322,17 @@ def test_polish_items_tr_localization_gitignore_importer_hooks_prompts(tmp_path:
     cli_cmd, py_exe, _ = resolve_exomind_command(force_python_module=True)
     assert cli_cmd == f'"{py_exe}" -m exomind'
 
-    # 5. build_setup_prompt includes --non-interactive --import-existing and exomind audit for desktop agents
-    for lang in ("en", "tr"):
-        p = build_setup_prompt("claude", lang=lang)  # type: ignore[arg-type]
-        assert "--non-interactive --import-existing" in p["prompt"]
-        assert "exomind audit" in p["prompt"]
+    # 5. build_setup_prompt runs the setup wizard (does not skip with defaults), offers <Name>OS folder, and audits
+    for agent in ("claude", "codex"):
+        for lang in ("en", "tr"):
+            p = build_setup_prompt(agent, lang=lang)  # type: ignore[arg-type]
+            assert "--import-existing" in p["prompt"]
+            assert "exomind audit" in p["prompt"]
+            if lang == "tr":
+                assert "Kurulum sihirbazını çalıştır" in p["prompt"]
+                assert "<AdSoyad>OS" in p["prompt"]
+                assert "hangi ana klasörü açması gerektiğini" in p["prompt"]
+            else:
+                assert "Run the setup wizard" in p["prompt"]
+                assert "<NameSurname>OS" in p["prompt"]
+                assert "which folder to open" in p["prompt"]

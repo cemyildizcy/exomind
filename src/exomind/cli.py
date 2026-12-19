@@ -225,7 +225,9 @@ def _cmd_init(
     import_existing = bool(getattr(args, "import_existing", False))
 
     def _finish_init(ws: object, lang: str, auto_fallback: bool = False, interactive: bool = False) -> int:
-        import_res = import_existing_rules(ws, base_dir=base_dir) if import_existing else None  # type: ignore[arg-type]
+        ws_root: Path = ws.project_root.resolve()  # type: ignore[attr-defined]
+        ws_dir: Path = ws.workspace_dir.resolve()  # type: ignore[attr-defined]
+        import_res = import_existing_rules(ws, base_dir=ws_root) if import_existing else None  # type: ignore[arg-type]
         if args.json:
             payload = ws.status()  # type: ignore[attr-defined]
             if import_res is not None:
@@ -242,28 +244,32 @@ def _cmd_init(
             if lang == "tr":
                 obs_str = "obsidian=açık" if ws.profile.obsidian else "obsidian=kapalı"  # type: ignore[attr-defined]
                 output_fn(
-                    f"ExoMind çalışma alanı başlatıldı: {ws.workspace_dir} "  # type: ignore[attr-defined]
+                    f"ExoMind çalışma alanı başlatıldı: {ws_dir} "
                     f"({len(ws.profile.rules)} değişmez kural, {obs_str})"  # type: ignore[attr-defined]
                 )
+                output_fn(f"Açacağın ana klasör (kasa / proje kökü): {ws_root}")
+                output_fn(f"Bellek dosyalarının tutulduğu yer:       {ws_dir}")
                 output_fn(
-                    "Sonraki adımlar: `exomind hooks install --auto --mcp` ile ajanını bağla, "
-                    "`exomind status` veya `exomind doctor` ile kontrol et."
+                    "İlk açılış yönergesi: Ajanında bu klasörü aç, `exomind hooks install --auto --mcp` ile bağla, "
+                    "`exomind doctor` ve `exomind audit` ile doğrula."
                 )
             else:
                 obs_str = "obsidian=on" if ws.profile.obsidian else "obsidian=off"  # type: ignore[attr-defined]
                 output_fn(
-                    f"Initialized ExoMind workspace: {ws.workspace_dir} "  # type: ignore[attr-defined]
+                    f"Initialized ExoMind workspace: {ws_dir} "
                     f"({len(ws.profile.rules)} invariant rules, {obs_str})"  # type: ignore[attr-defined]
                 )
+                output_fn(f"Folder to open (vault / project root): {ws_root}")
+                output_fn(f"Where memory files are stored:         {ws_dir}")
                 output_fn(
-                    "Next steps: run `exomind hooks install --auto --mcp` to wire your coding agent, "
-                    "or `exomind status` / `exomind doctor` to verify."
+                    "First-launch guide: open this folder in your agent, run `exomind hooks install --auto --mcp`, "
+                    "then verify with `exomind doctor` and `exomind audit`."
                 )
 
         if import_res is not None:
             output_fn(_format_import_summary_box(import_res))
         else:
-            hint = _format_init_import_hint(base_dir, lang)
+            hint = _format_init_import_hint(ws_root, lang)
             if hint:
                 output_fn(hint)
         return 0

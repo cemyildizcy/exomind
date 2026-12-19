@@ -20,14 +20,19 @@ ExoMind keeps your project rules, decisions, open threads, and session handoffs 
 
 ## Zero-Terminal Quickstart (Paste 1 Prompt to Your Agent)
 
-Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this directly into your agent chat and let it set up ExoMind for you:
+Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this directly into your agent chat and let it walk you through the setup wizard:
 
 ```text
-Install and wire ExoMind v0.6.3 in this repository:
-1. Verify Python 3.11+ and install via `uv tool install exomind` (or `pip install exomind`).
-2. Initialize a local workspace and import existing rules with `exomind init --import-existing` (non-interactive defaults if needed).
-3. Wire native lifecycle hooks and the 12-tool MCP server with `exomind hooks install --auto --mcp`.
-4. Verify everything passes with `exomind doctor` and report the workspace status.
+Install and wire ExoMind v0.6.3 for me:
+1. Verify Python 3.11+ and install via `uv tool install exomind` (or `pip install -U exomind`).
+2. Run the setup wizard — do NOT silently skip it with default values! Ask me step-by-step:
+   - Language (`en` / `tr`), my name, and short context.
+   - Workspace folder: initialize in the current folder OR create a dedicated personal second-brain folder named `<NameSurname>OS` (e.g. `CemYildizOS` / `AliceSmithOS`, ASCII PascalCase + `OS`), confirming the path before creating it.
+   - Agent name, role, tone, project/workspace name, primary goals, initial invariant rules, and whether to enable optional Obsidian Vault mode.
+   Then initialize `<target_folder>` with my real answers (`exomind init --dir "<target_folder>" ... --import-existing --non-interactive`, adding `--obsidian` if requested).
+3. Wire native lifecycle hooks and the 12-tool MCP server in `<target_folder>` with `exomind hooks install --auto --mcp --dir "<target_folder>"`.
+4. Verify everything passes with `exomind doctor --dir "<target_folder>"` and `exomind audit --dir "<target_folder>"`.
+5. At the end, clearly tell me which folder to open in my agent from now on (`<target_folder>`), where ExoMind stores my memory files (`<target_folder>/.exomind/<project>/`), and which folder to open in Obsidian if enabled.
 ```
 
 Prefer to run it yourself? (Works identically in bash, zsh, and Windows PowerShell 5.1+):
