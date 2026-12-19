@@ -72,6 +72,11 @@ def suggest_os_folder_name(user_name: str) -> str:
     return f"{pascal}OS"
 
 
+def default_documents_dir() -> Path:
+    """Return the user's standard Documents directory (``~/Documents``) for clean personal OS vaults."""
+    return (Path.home() / "Documents").resolve()
+
+
 def find_exomind_root(start_dir: Path | str) -> Path | None:
     """Walk upward from ``start_dir`` to find the nearest directory containing ``.exomind/``."""
     current = Path(start_dir).resolve()
@@ -1059,19 +1064,21 @@ def _resolve_folder_choice(
     raw_choice: str,
     resolved_base: Path,
     suggested_folder: str,
+    documents_dir: Path | None = None,
 ) -> tuple[Path, bool]:
     """Resolve step [3/7] folder choice into ``(target_dir, created_new_folder)``."""
     cleaned = raw_choice.strip()
     lower = cleaned.lower()
     if not cleaned or lower in {"1", "mevcut", "current", "."}:
         return resolved_base, False
-    if lower in {"2", "yeni", "new", "os"}:
-        target = (resolved_base / suggested_folder).resolve()
+    docs_root = (documents_dir if documents_dir is not None else default_documents_dir()).resolve()
+    if lower in {"2", "yeni", "new", "os", "documents", "belgeler"}:
+        target = (docs_root / suggested_folder).resolve()
         target.mkdir(parents=True, exist_ok=True)
         return target, True
     candidate = Path(cleaned).expanduser()
     if not candidate.is_absolute():
-        candidate = (resolved_base / candidate).resolve()
+        candidate = (docs_root / candidate).resolve()
     else:
         candidate = candidate.resolve()
     candidate.mkdir(parents=True, exist_ok=True)
@@ -1087,11 +1094,13 @@ def interactive_onboarding(
     default_project: str | None = None,
     default_user: str | None = None,
     default_agent: str | None = None,
+    documents_dir: Path | None = None,
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
 ) -> ExoMindWorkspace:
-    """Run the 7-step interactive `exomind init` onboarding wizard (TR or EN) with folder choice and first-launch guide."""
+    """Run the 7-step interactive `exomind init` onboarding wizard (TR or EN) with Documents/<Name>OS folder choice."""
     resolved_base = Path(base_dir).resolve()
+    docs_root = (documents_dir if documents_dir is not None else default_documents_dir()).resolve()
     output_fn("=== ExoMind — Local-First Memory Setup / Yerel Bellek Kurulum Sihirbazı ===")
     output_fn(f"Mevcut klasör / Current folder: {resolved_base}")
     lang_raw = input_fn(f"[1/7] Language / Dil (en/tr) [{default_lang}]: ").strip().lower()
@@ -1104,23 +1113,31 @@ def interactive_onboarding(
         u_def = (default_user or "").strip() or "Kullanıcı"
         a_def = (default_agent or "").strip() or "ExoMind"
         user_name = input_fn(f"[2/7] Adınız [{u_def}]: ").strip() or u_def
-        user_context = input_fn("      Kısa bağlamınız (örn. bölüm, iş, odak): ").strip()
+        user_context = input_fn(
+            "      Kısa bağlamınız (öneri: bölüm/meslek, odak alanı, ne için kullanacağın): "
+        ).strip()
 
         suggested_folder = suggest_os_folder_name(user_name)
-        suggested_path = resolved_base / suggested_folder
-        output_fn("[3/7] Kurulum klasörü seçimi:")
+        suggested_path = docs_root / suggested_folder
+        output_fn("[3/7] Ana kurulum klasörü seçimi (tüm ExoMind hafızası tek bir düzenli yerde birikir):")
         output_fn(f"      1) Mevcut klasörde kur: {resolved_base}")
-        output_fn(f"      2) Yeni kişisel ikinci beyin klasörü aç ({suggested_folder}): {suggested_path}")
+        output_fn(f"      2) Belgeler (Documents) altında yeni ana klasör aç ({suggested_folder}) [önerilen]: {suggested_path}")
         folder_raw = input_fn("      Seçiminiz [1/2, varsayılan: 1] (veya özel klasör adı/yolu): ")
-        target_dir, created_new_folder = _resolve_folder_choice(folder_raw, resolved_base, suggested_folder)
+        target_dir, created_new_folder = _resolve_folder_choice(
+            folder_raw, resolved_base, suggested_folder, documents_dir=docs_root
+        )
 
         p_def = (default_project or "").strip() or (target_dir.name if created_new_folder else "Ana Proje")
-        agent_name = input_fn(f"[4/7] Ajan adı [{a_def}]: ").strip() or a_def
+        agent_name = input_fn(f"[4/7] Ajan adı (öneri: Oryen, Nova, Atlas) [{a_def}]: ").strip() or a_def
         agent_role = input_fn("      Ajan rolü [Bilişsel Düşünme Ortağı]: ").strip() or "Bilişsel Düşünme Ortağı"
         agent_tone = input_fn("      Ton [doğrudan, yüksek sinyal, öz]: ").strip() or "doğrudan, yüksek sinyal, öz"
-        project_name = input_fn(f"[5/7] Proje / çalışma alanı adı [{p_def}]: ").strip() or p_def
-        goals_raw = input_fn("      Ana hedefler (';' ile ayırın): ").strip()
-        rules_raw = input_fn("[6/7] Başlangıç değişmez kuralları (omega=5.0, ';' ile ayırın): ").strip()
+        project_name = input_fn(f"[5/7] Proje / kasa adı [{p_def}]: ").strip() or p_def
+        goals_raw = input_fn(
+            "      Ana hedefler (';' ile ayırın — örn. Ders ve projeleri takip et; AI alanında uzmanlaş): "
+        ).strip()
+        rules_raw = input_fn(
+            "[6/7] Başlangıç değişmez kuralları (omega=5.0, ';' ile ayırın — örn. Her zaman Türkçe yanıtla; Gereksiz dolgu yazma): "
+        ).strip()
         obs_hint = "[E/h]" if default_obsidian else "[e/H]"
         obs_raw = (
             input_fn(
@@ -1135,23 +1152,31 @@ def interactive_onboarding(
         u_def = (default_user or "").strip() or "User"
         a_def = (default_agent or "").strip() or "ExoMind"
         user_name = input_fn(f"[2/7] Your name [{u_def}]: ").strip() or u_def
-        user_context = input_fn("      Short context (e.g. role, focus area): ").strip()
+        user_context = input_fn(
+            "      Short context (e.g. role/major, focus area, what you want to track): "
+        ).strip()
 
         suggested_folder = suggest_os_folder_name(user_name)
-        suggested_path = resolved_base / suggested_folder
-        output_fn("[3/7] Workspace folder location:")
+        suggested_path = docs_root / suggested_folder
+        output_fn("[3/7] Main workspace folder (keeps all ExoMind memory cleanly in one place):")
         output_fn(f"      1) Use current folder: {resolved_base}")
-        output_fn(f"      2) Create new personal second-brain folder ({suggested_folder}): {suggested_path}")
+        output_fn(f"      2) Create new personal folder in Documents ({suggested_folder}) [recommended]: {suggested_path}")
         folder_raw = input_fn("      Choice [1/2, default: 1] (or custom folder name/path): ")
-        target_dir, created_new_folder = _resolve_folder_choice(folder_raw, resolved_base, suggested_folder)
+        target_dir, created_new_folder = _resolve_folder_choice(
+            folder_raw, resolved_base, suggested_folder, documents_dir=docs_root
+        )
 
         p_def = (default_project or "").strip() or (target_dir.name if created_new_folder else "Main Project")
-        agent_name = input_fn(f"[4/7] Agent name [{a_def}]: ").strip() or a_def
+        agent_name = input_fn(f"[4/7] Agent name (e.g. Oryen, Nova, Atlas) [{a_def}]: ").strip() or a_def
         agent_role = input_fn("      Agent role [Cognitive Thinking Partner]: ").strip() or "Cognitive Thinking Partner"
         agent_tone = input_fn("      Tone [direct, concise, high-signal]: ").strip() or "direct, concise, high-signal"
-        project_name = input_fn(f"[5/7] Project / workspace name [{p_def}]: ").strip() or p_def
-        goals_raw = input_fn("      Primary goals (separate with ';'): ").strip()
-        rules_raw = input_fn("[6/7] Initial invariant rules (omega=5.0, separate with ';'): ").strip()
+        project_name = input_fn(f"[5/7] Project / vault name [{p_def}]: ").strip() or p_def
+        goals_raw = input_fn(
+            "      Primary goals (';'-separated — e.g. Track projects & decisions; Build AI skills): "
+        ).strip()
+        rules_raw = input_fn(
+            "[6/7] Initial invariant rules (omega=5.0, ';'-separated — e.g. Keep answers concise; Always verify before commit): "
+        ).strip()
         obs_hint = "[Y/n]" if default_obsidian else "[y/N]"
         obs_raw = (
             input_fn(
@@ -1181,22 +1206,30 @@ def interactive_onboarding(
     hook_cmd = f'cd "{root_str}" && exomind hooks install --auto --mcp' if created_new_folder else "exomind hooks install --auto --mcp"
     if lang == "tr":
         output_fn(f"\n[OK] ExoMind çalışma alanı oluşturuldu: {ws_str}")
-        output_fn(f"     Açacağın ana klasör (kasa / proje kökü): {root_str}")
+        output_fn(f"     Ana klasörün (yeni sohbet açacağın yer): {root_str}")
         output_fn(f"     Bellek dosyalarının tutulduğu yer:       {ws_str}")
         output_fn("\nİlk açılış yönergesi:")
-        output_fn(f"  1) Ajanında (Codex, Claude Code, Cursor, Antigravity) her zaman bu klasörü aç: {root_str}")
-        output_fn(f"  2) Ajan kancalarını ve 12 araçlı MCP sunucusunu bağla: `{hook_cmd}`")
-        output_fn("  3) Kurulumu doğrula: `exomind doctor` ve `exomind audit`")
+        output_fn(f"  1) Ajan kancalarını ve 12 araçlı MCP sunucusunu bağla: `{hook_cmd}`")
+        output_fn("  2) Sağlık ve doğruluk kontrolü yap: `exomind doctor` ve `exomind audit`")
+        output_fn(
+            f"  3) Şimdi ajanında (Codex, Claude Code, Cursor, Antigravity) bu klasörü açıp YENİ BİR SOHBET başlat:\n"
+            f"     {root_str}\n"
+            "     Tüm ExoMind hafızan bundan sonra düzenli şekilde burada birikecek."
+        )
         if obsidian:
             output_fn(f"  4) Obsidian kullanacaksan 'Open folder as vault' ile şu klasörü aç: {ws_str}")
     else:
         output_fn(f"\n[OK] ExoMind workspace initialized at: {ws_str}")
-        output_fn(f"     Folder to open (vault / project root): {root_str}")
-        output_fn(f"     Where memory files are stored:         {ws_str}")
+        output_fn(f"     Main folder (open a new chat here): {root_str}")
+        output_fn(f"     Where memory files are stored:      {ws_str}")
         output_fn("\nFirst-launch guide:")
-        output_fn(f"  1) Always open this folder in your agent (Codex, Claude Code, Cursor, Antigravity): {root_str}")
-        output_fn(f"  2) Wire agent hooks and the 12-tool MCP server: `{hook_cmd}`")
-        output_fn("  3) Verify health and workspace truth: `exomind doctor` and `exomind audit`")
+        output_fn(f"  1) Wire agent hooks and the 12-tool MCP server: `{hook_cmd}`")
+        output_fn("  2) Verify health and workspace truth: `exomind doctor` and `exomind audit`")
+        output_fn(
+            f"  3) Now open this folder in your agent (Codex, Claude Code, Cursor, Antigravity) and start a NEW CHAT:\n"
+            f"     {root_str}\n"
+            "     All of your ExoMind memory will accumulate cleanly here going forward."
+        )
         if obsidian:
             output_fn(f"  4) For Obsidian, open this folder via 'Open folder as vault': {ws_str}")
     return ws

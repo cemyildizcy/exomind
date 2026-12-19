@@ -137,9 +137,10 @@ def test_interactive_onboarding_english_and_no_subcommand(tmp_path: Path) -> Non
     assert rc == 0
     assert (tmp_path / ".exomind" / "memory-lab" / "Core.md").exists()
     joined_out = "\n".join(out)
-    assert "Folder to open (vault / project root):" in joined_out
+    assert "Main folder (open a new chat here):" in joined_out
     assert "Where memory files are stored:" in joined_out
     assert "First-launch guide:" in joined_out
+    assert "NEW CHAT" in joined_out
 
     out.clear()
     assert exomind_cli_main(["--dir", str(tmp_path)], output_fn=out.append) == 0
@@ -171,6 +172,10 @@ def test_interactive_onboarding_english_and_no_subcommand(tmp_path: Path) -> Non
 
 
 def test_interactive_onboarding_creates_personal_os_folder_tr(tmp_path: Path) -> None:
+    fake_docs = tmp_path / "Documents"
+    fake_docs.mkdir()
+    scratch_cwd = tmp_path / "temp_chat"
+    scratch_cwd.mkdir()
     answers = iter(
         [
             "tr",
@@ -188,17 +193,20 @@ def test_interactive_onboarding_creates_personal_os_folder_tr(tmp_path: Path) ->
     )
     out: list[str] = []
     ws = interactive_onboarding(
-        tmp_path,
+        scratch_cwd,
+        documents_dir=fake_docs,
         input_fn=lambda _prompt: next(answers),
         output_fn=out.append,
     )
-    expected_root = (tmp_path / "AhmetYilmazOS").resolve()
+    expected_root = (fake_docs / "AhmetYilmazOS").resolve()
     assert ws.project_root.resolve() == expected_root
     assert ws.profile.project_name == "AhmetYilmazOS"
     assert (expected_root / ".exomind" / "ahmetyilmazos" / "Core.md").exists()
+    assert not (scratch_cwd / ".exomind").exists()
     joined = "\n".join(out)
     assert "AhmetYilmazOS" in joined
-    assert "Açacağın ana klasör (kasa / proje kökü):" in joined
+    assert "Ana klasörün (yeni sohbet açacağın yer):" in joined
+    assert "YENİ BİR SOHBET" in joined
     assert "İlk açılış yönergesi:" in joined
 
 
