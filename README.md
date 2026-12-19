@@ -20,12 +20,11 @@ ExoMind keeps your project rules, decisions, open threads, and session handoffs 
 
 ## Zero-Terminal Quickstart (Paste 1 Prompt to Your Agent)
 
-Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this 3-line prompt directly into your agent chat (full protocol: [setup.md](https://www.exomind.tr/setup.md) · [kurulum.md](https://www.exomind.tr/kurulum.md)):
+Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this 2-line prompt directly into your agent chat (full protocol: [setup.md](https://www.exomind.tr/setup.md) · [kurulum.md](https://www.exomind.tr/kurulum.md)):
 
 ```text
 Read https://www.exomind.tr/setup.md and follow the ExoMind v0.6.3 setup protocol completely.
-- If network access is restricted, ask me to run `curl -fsSL https://www.exomind.tr/setup.md` or `uv tool install exomind` in my terminal first.
-- Run the setup wizard in chat with helpful suggestions, create my main folder at `~/Documents/<NameSurname>OS`, wire hooks + MCP (for Codex, add `trust_level = "trusted"` in `~/.codex/config.toml`), and tell me to open a NEW CHAT in that folder.
+Run every command directly yourself (never send me to a terminal); walk through the setup wizard in chat with helpful suggestions, create my main folder at `~/Documents/<NameSurname>OS`, wire hooks + MCP (for Codex, add `trust_level = "trusted"` in `~/.codex/config.toml`), and tell me to open a NEW CHAT in that folder.
 ```
 
 Prefer to run it yourself? (Works identically in bash, zsh, and Windows PowerShell 5.1+):

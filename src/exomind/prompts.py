@@ -45,16 +45,6 @@ def build_setup_prompt(
 
     if target in _DESKTOP_LABELS:
         label = _DESKTOP_LABELS[target]
-        codex_net_tr = (
-            " (Codex sandbox ağı kapalıysa komutu kullanıcıya terminalde bir kez çalıştırt.)"
-            if target == "codex"
-            else ""
-        )
-        codex_net_en = (
-            " (If Codex sandbox blocks network access, ask the user to run it once in their terminal.)"
-            if target == "codex"
-            else ""
-        )
         codex_trust_tr = (
             ' ve `~/.codex/config.toml` içinde `<ana_klasor>` yolunu `trust_level = "trusted"` olarak işaretle'
             if target == "codex"
@@ -74,17 +64,17 @@ def build_setup_prompt(
             title = f"ExoMind Kurulum İstemi — {label}"
             prompt = (
                 f"https://www.exomind.tr/kurulum.md dosyasını oku ve ExoMind kurulum protokolünü eksiksiz uygula (hedef ajan: {label}).\n"
-                f"- Ağ erişimin kapalıysa önce kullanıcıya terminalde `curl -fsSL https://www.exomind.tr/kurulum.md` veya `uv tool install exomind` çalıştırt.{codex_net_tr}\n"
-                f"- Kurulum sihirbazını sohbet içinde önerilerle sor, ana klasörü `~/Documents/<AdSoyad>OS` olarak kur, "
-                f"`{hook_cmd} --dir \"<ana_klasor>\"` ile bağla{codex_trust_tr}, `exomind doctor` + `exomind audit` ile doğrula ve sonunda o klasörde YENİ BİR SOHBET açmasını söyle."
+                f"Tüm komutları doğrudan sen çalıştır (kullanıcıyı terminale yönlendirme); sihirbazı sohbet içinde önerilerle sor, "
+                f"ana klasörü `~/Documents/<AdSoyad>OS` olarak kur, `{hook_cmd} --dir \"<ana_klasor>\"` ile bağla{codex_trust_tr}, "
+                f"`exomind doctor` + `exomind audit` ile doğrula ve sonunda o klasörde YENİ BİR SOHBET açmasını söyle."
             )
         else:
             title = f"ExoMind Setup Prompt — {label}"
             prompt = (
                 f"Read https://www.exomind.tr/setup.md and follow the ExoMind setup protocol completely (target agent: {label}).\n"
-                f"- If network access is restricted, ask the user to run `curl -fsSL https://www.exomind.tr/setup.md` or `uv tool install exomind` in their terminal first.{codex_net_en}\n"
-                f"- Run the setup wizard in chat with helpful suggestions, create the main folder at `~/Documents/<NameSurname>OS`, "
-                f"wire with `{hook_cmd} --dir \"<main_folder>\"`{codex_trust_en}, verify with `exomind doctor` + `exomind audit`, and tell the user to open a NEW CHAT in that folder."
+                f"Run every command directly yourself (never send the user to a terminal); walk through the setup wizard in chat with helpful suggestions, "
+                f"create the main folder at `~/Documents/<NameSurname>OS`, wire with `{hook_cmd} --dir \"<main_folder>\"`{codex_trust_en}, "
+                f"verify with `exomind doctor` + `exomind audit`, and tell the user to open a NEW CHAT in that folder."
             )
         return {"agent": target, "lang": lang, "title": title, "prompt": prompt}
 
