@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
@@ -27,6 +30,7 @@ from exomind.updater import get_cached_update_status
 
 AgentTarget = Literal["claude", "codex", "cursor", "opencode", "hermes", "antigravity", "all", "auto"]
 ALL_AGENTS: tuple[str, ...] = ("claude", "codex", "cursor", "opencode", "hermes", "antigravity")
+HARNESS_CHOICES: tuple[str, ...] = ("default", "claude", "codex", "antigravity", "opencode", "hermes")
 
 _MARKER_START = "<!-- exomind:hooks:start -->"
 _MARKER_END = "<!-- exomind:hooks:end -->"
@@ -46,16 +50,186 @@ _RECALL_PROMPT_RE = re.compile(
     r"\bpreviously\b|\blast\s+time\b|what\s+did\s+we\s+decide)",
     re.IGNORECASE,
 )
+_OPTOUT_RE = re.compile(r"\[(?:kaydetme|no-memory)\]", re.IGNORECASE)
+_SYNTHETIC_PROMPT_RE = re.compile(
+    r"(?:<task-notification>|<system-reminder>|<agent-message)",
+    re.IGNORECASE,
+)
+_TRIVIAL_PROMPT_RE = re.compile(
+    r"^(?:sa|as|slm|selam|ok|tamam|evet|hayir|hayır|thanks|thx|yes|no|devam|go)\W*$",
+    re.IGNORECASE,
+)
+_APPLY_PATCH_FILE_RE = re.compile(r"(?m)^\*\*\*\s+(?:Add|Update|Delete)\s+File:\s*(.+?)\s*$")
 _POST_TOOL_FILE_KEYS: tuple[str, ...] = (
     "file_path",
     "path",
     "TargetFile",
+    "AbsolutePath",
+    "Path",
     "filename",
     "target_file",
     "notebook_path",
 )
 _MAX_SESSION_TOUCHED_FILES = 50
+_MAX_DELIVERED_IDS = 100
 _MAX_ANTIGRAVITY_SESSIONS = 100
+_SESSION_STATE_TTL_SECONDS = 7 * 86400
+_CODEX_MAX_CONTEXT_BYTES = 10_000
+
+
+def session_state_dir(ws: ExoMindWorkspace) -> Path:
+    """Return path to per-session lifecycle state directory (`.exomind/<project>/session-state/`)."""
+    return ws.workspace_dir / "session-state"
+
+
+def session_state_path(ws: ExoMindWorkspace, session_id: str) -> Path:
+    """Return deterministic hashed path `.exomind/<project>/session-state/<sha256(session_id)[:24]>.json`."""
+    sid = (session_id or "default").strip() or "default"
+    digest = hashlib.sha256(sid.encode("utf-8", errors="replace")).hexdigest()[:24]
+    return session_state_dir(ws) / f"{digest}.json"
+
+
+def _resolve_session_id(payload: dict[str, Any] | None = None, explicit_sid: str | None = None) -> str:
+    if isinstance(explicit_sid, str) and explicit_sid.strip():
+        return explicit_sid.strip()
+    if payload:
+        for key in ("session_id", "conversationId", "sessionID"):
+            val = payload.get(key)
+            if val is not None and not isinstance(val, bool) and str(val).strip():
+                return str(val).strip()
+    return "default"
+
+
+def _default_session_state(session_id: str = "default") -> dict[str, Any]:
+    return {
+        "session_id": session_id,
+        "started_at": None,
+        "edited_files": [],
+        "dirty_since": None,
+        "last_receipt_at": None,
+        "reminded_at": None,
+        "optout": False,
+        "delivered_ids": [],
+        "last_prompt_hash": None,
+    }
+
+
+def _normalize_session_state(raw: Any, session_id: str) -> dict[str, Any]:
+    base = _default_session_state(session_id)
+    if not isinstance(raw, dict):
+        return base
+
+    def _opt_float(v: Any) -> float | None:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(v)
+        return None
+
+    def _str_list(v: Any, limit: int) -> list[str]:
+        if not isinstance(v, list):
+            return []
+        out: list[str] = []
+        for item in v:
+            if isinstance(item, str) and item.strip() and item.strip() not in out:
+                out.append(item.strip())
+        return out[-limit:]
+
+    sid_val = raw.get("session_id")
+    base["session_id"] = str(sid_val).strip() if isinstance(sid_val, str) and sid_val.strip() else session_id
+    base["started_at"] = _opt_float(raw.get("started_at"))
+    base["edited_files"] = _str_list(raw.get("edited_files"), _MAX_SESSION_TOUCHED_FILES)
+    base["dirty_since"] = _opt_float(raw.get("dirty_since"))
+    base["last_receipt_at"] = _opt_float(raw.get("last_receipt_at"))
+    base["reminded_at"] = _opt_float(raw.get("reminded_at"))
+    base["optout"] = bool(raw.get("optout", False))
+    base["delivered_ids"] = _str_list(raw.get("delivered_ids"), _MAX_DELIVERED_IDS)
+    lph = raw.get("last_prompt_hash")
+    base["last_prompt_hash"] = str(lph).strip() if isinstance(lph, str) and lph.strip() else None
+    return base
+
+
+def read_session_state(ws: ExoMindWorkspace, session_id: str) -> dict[str, Any]:
+    """Read per-session lifecycle state safely (fail-open on missing or corrupt JSON)."""
+    sid = (session_id or "default").strip() or "default"
+    path = session_state_path(ws, sid)
+    if not path.exists():
+        return _default_session_state(sid)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return _default_session_state(sid)
+    return _normalize_session_state(data, sid)
+
+
+def _prune_old_session_states(state_dir: Path, *, exclude: Path | None = None) -> None:
+    try:
+        cutoff = time.time() - _SESSION_STATE_TTL_SECONDS
+        for p in state_dir.glob("*.json"):
+            if exclude is not None and p == exclude:
+                continue
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def write_session_state(ws: ExoMindWorkspace, session_id: str, state: dict[str, Any]) -> dict[str, Any]:
+    """Persist per-session lifecycle state (fail-open on read-only FS, prunes >7d stale files)."""
+    sid = (session_id or "default").strip() or "default"
+    norm = _normalize_session_state(state, sid)
+    path = session_state_path(ws, sid)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(norm, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _prune_old_session_states(path.parent, exclude=path)
+    except Exception:
+        pass
+    return norm
+
+
+def truncate_utf8_bytes(
+    text: str,
+    max_bytes: int = _CODEX_MAX_CONTEXT_BYTES,
+    suffix: str = "\n...[truncated]",
+) -> str:
+    """Truncate text to at most ``max_bytes`` UTF-8 bytes without splitting multi-byte chars."""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    if max_bytes <= 0:
+        return ""
+    suffix_bytes = suffix.encode("utf-8")
+    if len(suffix_bytes) >= max_bytes:
+        return suffix_bytes[:max_bytes].decode("utf-8", errors="ignore")
+    keep_bytes = max_bytes - len(suffix_bytes)
+    truncated = raw[:keep_bytes].decode("utf-8", errors="ignore").rstrip()
+    result = truncated + suffix
+    while len(result.encode("utf-8")) > max_bytes and truncated:
+        truncated = truncated[:-1]
+        result = truncated + suffix
+    return result
+
+
+def extract_antigravity_prompt(payload: dict[str, Any] | None) -> str:
+    """Extract user prompt text from Antigravity PreInvocation / hook payloads."""
+    if not payload:
+        return ""
+    for key in ("prompt", "lastUserInput", "userMessage", "user_prompt", "query"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def hash_prompt_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+
+def is_optout_prompt(text: str) -> bool:
+    """Return True when prompt contains `[kaydetme]` or `[no-memory]`."""
+    return bool(_OPTOUT_RE.search(text))
 
 
 def session_touched_path(ws: ExoMindWorkspace) -> Path:
@@ -463,10 +637,25 @@ def run_session_start(
 
     hygiene_notice: str | None = hygiene_info["notice"] if budget > 0 else None
     update_notice: str | None = update_info.get("notice") if budget > 0 else None
+    compact_notice: str | None = (
+        "[Compacted session: re-injected ExoMind Rules & Active Threads]"
+        if (budget > 0 and str(payload.get("source") or "").strip().lower() == "compact")
+        else None
+    )
+    prior_touched = read_session_touched(ws).get("files", [])
+    prior_touched_notice: str | None = (
+        f"[Notice] Prior session edited {len(prior_touched)} file(s) without session-end receipt."
+        if (budget > 0 and prior_touched)
+        else None
+    )
 
     header_lines = [
         f"<!-- ExoMind Session-Start | project={ws.dialogue_id} | budget={used_tokens}/{budget} -->"
     ]
+    if compact_notice:
+        header_lines.append(compact_notice)
+    if prior_touched_notice:
+        header_lines.append(prior_touched_notice)
     if hygiene_notice:
         header_lines.append(hygiene_notice)
     if update_notice:
@@ -474,14 +663,24 @@ def run_session_start(
 
     header_block = "\n".join(header_lines)
     if sections:
-        sep = "\n\n" if (hygiene_notice or update_notice) else "\n"
+        sep = "\n\n" if len(header_lines) > 1 else "\n"
         context_block = header_block + sep + "\n\n".join(sections)
     else:
         context_block = header_block + "\n"
 
+    explicit_sid = _resolve_session_id(payload) if any(
+        payload.get(k) is not None and not isinstance(payload.get(k), bool) and str(payload.get(k)).strip()
+        for k in ("session_id", "conversationId", "sessionID")
+    ) else None
+    if explicit_sid:
+        sstate = read_session_state(ws, explicit_sid)
+        if sstate.get("started_at") is None:
+            sstate["started_at"] = time.time()
+            write_session_state(ws, explicit_sid, sstate)
+
     return {
         "project": ws.dialogue_id,
-        "session_id": str(payload.get("session_id", "")).strip() or None,
+        "session_id": explicit_sid or (str(payload.get("session_id", "")).strip() or None),
         "budget_total": budget,
         "tokens_used": used_tokens,
         "recalled_count": len(recalled_items),
@@ -530,7 +729,13 @@ def run_session_end(
     if isinstance(tp, str) and tp.strip():
         transcript_info = extract_from_transcript(tp.strip())
 
-    raw_sid = session_id or (str(payload.get("session_id")).strip() if payload.get("session_id") else None)
+    raw_sid: str | None = session_id.strip() if isinstance(session_id, str) and session_id.strip() else None
+    if not raw_sid:
+        for key in ("session_id", "conversationId", "sessionID"):
+            val = payload.get(key)
+            if val is not None and not isinstance(val, bool) and str(val).strip():
+                raw_sid = str(val).strip()
+                break
 
     resolved_summary = (
         (summary.strip() if isinstance(summary, str) else "")
@@ -545,7 +750,9 @@ def run_session_end(
         else:
             raise ValueError("session-end requires a non-empty --summary or a hook stdin JSON payload.")
 
-    touched_files = read_session_touched(ws).get("files", [])
+    touched_state = read_session_touched(ws)
+    touched_files = touched_state.get("files", [])
+    touched_sid = touched_state.get("session_id")
     merged_files = list(
         dict.fromkeys(
             [
@@ -609,6 +816,39 @@ def run_session_end(
     auto_compact = compact_workspace(ws, keep=HYGIENE_LAST_SESSION_MAX_CARDS)
     clear_session_touched(ws)
 
+    # Update per-session receipt timestamp and clear dirty/dedupe state
+    now_ts = time.time()
+    if raw_sid:
+        sstate = read_session_state(ws, raw_sid)
+        sstate["last_receipt_at"] = now_ts
+        sstate["dirty_since"] = None
+        sstate["delivered_ids"] = []
+        write_session_state(ws, raw_sid, sstate)
+    else:
+        target_sids = ["default"]
+        if isinstance(touched_sid, str) and touched_sid.strip():
+            target_sids.append(touched_sid.strip())
+        for tsid in dict.fromkeys(target_sids):
+            sstate = read_session_state(ws, tsid)
+            sstate["last_receipt_at"] = now_ts
+            sstate["dirty_since"] = None
+            sstate["delivered_ids"] = []
+            write_session_state(ws, tsid, sstate)
+        state_dir = session_state_dir(ws)
+        if state_dir.is_dir():
+            for p in state_dir.glob("*.json"):
+                try:
+                    raw_data = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(raw_data, dict) and raw_data.get("dirty_since") is not None:
+                        file_sid = str(raw_data.get("session_id") or "default").strip() or "default"
+                        norm = _normalize_session_state(raw_data, file_sid)
+                        norm["last_receipt_at"] = now_ts
+                        norm["dirty_since"] = None
+                        norm["delivered_ids"] = []
+                        p.write_text(json.dumps(norm, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+
     from exomind.portable import maybe_auto_export
 
     auto_exp = maybe_auto_export(ws)
@@ -635,36 +875,50 @@ def run_user_prompt(
     budget: int = 240,
     stdin_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Lightweight UserPromptSubmit hook: silent unless a rule/correction or past-context question is detected."""
+    """UserPromptSubmit hook: opt-out handling, noise gating, rule reminder, and deduped MCDM recall."""
     if budget < 0:
         raise ValueError(f"budget must be >= 0, got {budget}")
 
     payload = stdin_payload or {}
-    effective_prompt = (
-        prompt.strip()
-        or str(payload.get("prompt") or payload.get("user_prompt") or payload.get("query") or "").strip()
-    )
-    if not effective_prompt:
+    effective_prompt = prompt.strip() or extract_antigravity_prompt(payload)
+    sid = _resolve_session_id(payload)
+
+    def _empty(*, optout: bool = False) -> dict[str, Any]:
         return {
             "project": ws.dialogue_id,
             "triggered": False,
+            "optout": optout,
             "rule_reminder": False,
             "recalled_count": 0,
             "tokens_used": 0,
             "context_block": "",
         }
 
+    if not effective_prompt:
+        return _empty()
+
+    if _OPTOUT_RE.search(effective_prompt):
+        sstate = read_session_state(ws, sid)
+        sstate["optout"] = True
+        sstate["dirty_since"] = None
+        write_session_state(ws, sid, sstate)
+        return _empty(optout=True)
+
+    origin = payload.get("origin")
+    origin_kind = str(origin.get("kind") or "").strip().lower() if isinstance(origin, dict) else ""
+    if _SYNTHETIC_PROMPT_RE.search(effective_prompt) or origin_kind in {
+        "task-notification",
+        "peer",
+        "coordinator",
+    }:
+        return _empty()
+
+    stripped = effective_prompt.strip()
+    if len(stripped) < 8 or _TRIVIAL_PROMPT_RE.match(stripped):
+        return _empty()
+
     rule_matched = bool(_RULE_PROMPT_RE.search(effective_prompt))
     recall_matched = bool(_RECALL_PROMPT_RE.search(effective_prompt))
-    if not rule_matched and not recall_matched:
-        return {
-            "project": ws.dialogue_id,
-            "triggered": False,
-            "rule_reminder": False,
-            "recalled_count": 0,
-            "tokens_used": 0,
-            "context_block": "",
-        }
 
     tok = TiktokenCounter("cl100k_base")
     parts: list[str] = []
@@ -685,28 +939,71 @@ def run_user_prompt(
         parts.append(reminder)
         used_tokens += tok.count_tokens(reminder)
 
-    if recall_matched:
-        rem_budget = max(0, budget - used_tokens)
-        if rem_budget >= 24:
-            dec = ws.recall(effective_prompt, arm_id="arm5", budget_total=rem_budget, max_rule_tokens=0)
-            lines: list[str] = []
-            for c in dec.selected_cards:
-                lines.append(f"- [{c.tier.value}] {c.text}")
-                recalled_items.append({"card_id": c.card_id, "tier": c.tier.value, "text": c.text})
-            for vh in dec.vault_hits[:2]:
-                lines.append(f"- [vault-note] {vh.path} — {vh.title}")
-                recalled_items.append({"path": vh.path, "title": vh.title, "type": "vault-note"})
-            if lines:
-                snippet = _truncate_at_boundary(tok, "\n".join(lines), rem_budget)
-                if snippet:
-                    block = f"### Recalled Context\n{snippet}"
-                    parts.append(block)
-                    used_tokens += tok.count_tokens(block)
+    rem_budget = max(0, budget - used_tokens)
+    if rem_budget >= 24:
+        recall_budget = min(220, rem_budget)
+        dec = ws.recall(effective_prompt, arm_id="arm5", budget_total=recall_budget, max_rule_tokens=0)
+        sstate = read_session_state(ws, sid)
+        delivered = set(sstate.get("delivered_ids", []))
+        b_map = {b.card_id: b for b in dec.ranked_breakdowns}
+
+        fts_ids: set[str] = set()
+        if not recall_matched:
+            try:
+                fts_hits = ws.sqlite_store.search_fts(
+                    ws.dialogue_id,
+                    effective_prompt,
+                    1e12,
+                    10**9,
+                    limit=20,
+                )
+                fts_ids = {c.card_id for c, _ in fts_hits}
+            except Exception:
+                fts_ids = set()
+
+        new_cards = []
+        for c in dec.selected_cards:
+            if c.card_id in delivered:
+                continue
+            b = b_map.get(c.card_id)
+            if recall_matched:
+                new_cards.append(c)
+            elif b is not None and b.score >= 0.35 and (
+                (c.card_id in fts_ids) or (not b.zero_seed_fallback and b.c_graph > 0.0)
+            ):
+                new_cards.append(c)
+
+        new_vault_hits = [vh for vh in dec.vault_hits[:2] if vh.path not in delivered]
+
+        lines: list[str] = []
+        newly_delivered: list[str] = []
+        for c in new_cards:
+            lines.append(f"- [{c.tier.value}] {c.text}")
+            recalled_items.append({"card_id": c.card_id, "tier": c.tier.value, "text": c.text})
+            newly_delivered.append(c.card_id)
+        for vh in new_vault_hits:
+            lines.append(f"- [vault-note] {vh.path} — {vh.title}")
+            recalled_items.append({"path": vh.path, "title": vh.title, "type": "vault-note"})
+            newly_delivered.append(vh.path)
+
+        if lines:
+            snippet = _truncate_at_boundary(tok, "\n".join(lines), rem_budget)
+            if snippet:
+                block = f"### Recalled Context\n{snippet}"
+                parts.append(block)
+                used_tokens += tok.count_tokens(block)
+                merged_delivered = list(sstate.get("delivered_ids", []))
+                for item_id in newly_delivered:
+                    if item_id not in merged_delivered:
+                        merged_delivered.append(item_id)
+                sstate["delivered_ids"] = merged_delivered[-_MAX_DELIVERED_IDS:]
+                write_session_state(ws, sid, sstate)
 
     context_block = "\n\n".join(parts)
     return {
         "project": ws.dialogue_id,
         "triggered": bool(parts),
+        "optout": False,
         "rule_reminder": rule_matched,
         "recalled_count": len(recalled_items),
         "tokens_used": used_tokens,
@@ -720,7 +1017,7 @@ def run_pre_compact(
     budget: int = 600,
     stdin_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """PreCompact hook: emit compact checkpoint preserving active rules, open threads, latest handoff, and touched files."""
+    """PreCompact hook: emit compact checkpoint and reset per-session dedupe list."""
     if budget < 0:
         raise ValueError(f"budget must be >= 0, got {budget}")
 
@@ -776,6 +1073,26 @@ def run_pre_compact(
     if touched_files:
         _try_add("Session Touched Files", "\n".join(f"- {f}" for f in touched_files), 60)
 
+    # Reset delivered_ids so post-compaction recall can re-surface needed cards
+    sid = _resolve_session_id(payload)
+    sstate = read_session_state(ws, sid)
+    if sstate.get("delivered_ids"):
+        sstate["delivered_ids"] = []
+        write_session_state(ws, sid, sstate)
+    if sid == "default":
+        state_dir = session_state_dir(ws)
+        if state_dir.is_dir():
+            for p in state_dir.glob("*.json"):
+                try:
+                    raw_data = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(raw_data, dict) and raw_data.get("delivered_ids"):
+                        file_sid = str(raw_data.get("session_id") or "default").strip() or "default"
+                        norm = _normalize_session_state(raw_data, file_sid)
+                        norm["delivered_ids"] = []
+                        p.write_text(json.dumps(norm, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+
     header = f"<!-- ExoMind Pre-Compact | project={ws.dialogue_id} | budget={used_tokens}/{budget} -->"
     context_block = header + ("\n" + "\n\n".join(sections) if sections else "\n")
 
@@ -789,12 +1106,77 @@ def run_pre_compact(
     }
 
 
+def _should_block_stop(
+    ws: ExoMindWorkspace,
+    payload: dict[str, Any],
+    harness: str,
+) -> tuple[bool, str]:
+    """Evaluate Stop Receipt Gate for ``claude``, ``codex``, and ``antigravity`` with loop guards."""
+    if harness not in {"claude", "codex", "antigravity"}:
+        return False, ""
+    if os.environ.get("EXOMIND_NO_RECEIPT_REMINDER") == "1":
+        return False, ""
+    if payload.get("stop_hook_active") is True:
+        return False, ""
+
+    if harness == "antigravity":
+        if payload.get("fullyIdle") is False:
+            return False, ""
+        err_val = payload.get("error")
+        if isinstance(err_val, str) and err_val.strip():
+            return False, ""
+        if err_val and not isinstance(err_val, str):
+            return False, ""
+        term_reason = payload.get("terminationReason")
+        if term_reason is not None and str(term_reason) not in ("", "model_stop", "NO_TOOL_CALL", "UNSPECIFIED"):
+            return False, ""
+        if payload.get("continuationActive") is True:
+            return False, ""
+        exec_num = payload.get("executionNum")
+        if isinstance(exec_num, int) and not isinstance(exec_num, bool) and exec_num > 1:
+            return False, ""
+
+    sid = _resolve_session_id(payload)
+    sstate = read_session_state(ws, sid)
+    if sstate.get("optout"):
+        return False, ""
+
+    dirty_since = sstate.get("dirty_since")
+    if dirty_since is None:
+        return False, ""
+
+    last_receipt_at = sstate.get("last_receipt_at")
+    if last_receipt_at is not None and float(last_receipt_at) >= float(dirty_since):
+        return False, ""
+
+    reminded_at = sstate.get("reminded_at")
+    if reminded_at is not None and float(reminded_at) >= float(dirty_since):
+        return False, ""
+
+    # Record one-shot lock BEFORE emitting block
+    sstate["reminded_at"] = time.time()
+    write_session_state(ws, sid, sstate)
+
+    edited = list(sstate.get("edited_files") or read_session_touched(ws).get("files", []))
+    files_preview = ", ".join(edited[:5]) if edited else "edited workspace files"
+    if len(edited) > 5:
+        files_preview += f", +{len(edited) - 5} more"
+    reason = (
+        f"ExoMind Stop Gate: Files were edited in this session ({files_preview}) without a recorded "
+        "handoff receipt. Before finishing, run "
+        '`exomind hook session-end --summary "<what changed and why>" --decision "<key decision>" --file <path>` '
+        "(or ignore if this was a trivial non-handoff edit)."
+    )
+    return True, reason
+
+
 def run_stop(
     ws: ExoMindWorkspace,
     *,
     stdin_payload: dict[str, Any] | None = None,
+    harness: str = "default",
 ) -> dict[str, Any]:
-    """Noise-free Stop hook: never writes Last-Session/receipts; only warns if continuity hygiene is over limit."""
+    """Stop hook: hygiene check plus one-shot receipt gate for supported harnesses (never writes Last-Session cards)."""
     payload = stdin_payload or {}
     if payload.get("stop_hook_active") is True:
         return {
@@ -803,16 +1185,74 @@ def run_stop(
             "reason": "stop_hook_active",
             "over_limit": False,
             "notice": "",
+            "decision": "allow",
+            "gate_reason": "",
         }
+
     hygiene = measure_continuity_hygiene(ws)
     over_limit = bool(hygiene.get("over_limit", False))
     notice = str(hygiene.get("notice") or "") if over_limit else ""
+
+    blocked, gate_reason = _should_block_stop(ws, payload, harness)
     return {
         "project": ws.dialogue_id,
         "skipped": False,
         "over_limit": over_limit,
         "notice": notice,
+        "decision": "block" if blocked else "allow",
+        "gate_reason": gate_reason,
     }
+
+
+def _extract_post_tool_candidates(
+    payload: dict[str, Any],
+    files: Sequence[str] = (),
+) -> list[str]:
+    candidates: list[str] = [f for f in files if isinstance(f, str) and f.strip()]
+
+    def _inspect_dict(d: dict[str, Any]) -> None:
+        for key in _POST_TOOL_FILE_KEYS:
+            val = d.get(key)
+            if isinstance(val, str) and val.strip():
+                candidates.append(val.strip())
+        for patch_key in ("command", "patch", "input", "raw_input"):
+            pval = d.get(patch_key)
+            if isinstance(pval, str) and "*** " in pval:
+                for match in _APPLY_PATCH_FILE_RE.findall(pval):
+                    if match.strip():
+                        candidates.append(match.strip())
+
+    def _coerce_dict(val: Any) -> dict[str, Any] | None:
+        if isinstance(val, dict):
+            return val
+        if isinstance(val, str) and val.strip().startswith("{"):
+            try:
+                parsed = json.loads(val)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                return None
+        return None
+
+    def _inspect_value(val: Any) -> None:
+        cdict = _coerce_dict(val)
+        if cdict is not None:
+            _inspect_dict(cdict)
+        elif isinstance(val, str) and "*** " in val:
+            for match in _APPLY_PATCH_FILE_RE.findall(val):
+                if match.strip():
+                    candidates.append(match.strip())
+
+    for container_key in ("tool_input", "toolInput", "tool_args", "arguments"):
+        _inspect_value(payload.get(container_key))
+
+    tool_call = _coerce_dict(payload.get("toolCall"))
+    if tool_call is not None:
+        for sub_key in ("args", "arguments", "input"):
+            _inspect_value(tool_call.get(sub_key))
+
+    _inspect_dict(payload)
+    return candidates
 
 
 def run_post_tool(
@@ -821,33 +1261,52 @@ def run_post_tool(
     files: Sequence[str] = (),
     stdin_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Silent PostToolUse hook: records edited/written file paths into `session-touched.json`."""
+    """PostToolUse hook: records edited/written file paths into `session-touched.json` and per-session state."""
     payload = stdin_payload or {}
-    candidates: list[str] = [f for f in files if isinstance(f, str) and f.strip()]
+    sid = _resolve_session_id(payload)
 
-    for container_key in ("tool_input", "toolInput", "tool_args", "arguments"):
-        tool_input = payload.get(container_key)
-        if isinstance(tool_input, dict):
-            for key in _POST_TOOL_FILE_KEYS:
-                val = tool_input.get(key)
-                if isinstance(val, str) and val.strip():
-                    candidates.append(val.strip())
+    if payload.get("error"):
+        touched = read_session_touched(ws)
+        return {
+            "project": ws.dialogue_id,
+            "session_id": touched.get("session_id") or (sid if sid != "default" else None),
+            "ignored_error": True,
+            "added_count": 0,
+            "files": touched["files"],
+        }
 
-    for key in _POST_TOOL_FILE_KEYS:
-        val = payload.get(key)
-        if isinstance(val, str) and val.strip():
-            candidates.append(val.strip())
+    candidates = _extract_post_tool_candidates(payload, files=files)
+    valid_paths: list[str] = []
+    for raw in candidates:
+        norm = _normalize_touched_file(ws, raw)
+        if norm and norm not in valid_paths:
+            valid_paths.append(norm)
 
-    raw_sid = payload.get("session_id") or payload.get("conversationId")
-    sid = str(raw_sid).strip() if raw_sid else None
+    explicit_sid = sid if sid != "default" else None
     before = len(read_session_touched(ws)["files"])
-    state = record_session_touched(ws, candidates, session_id=sid) if candidates else read_session_touched(ws)
-    added = max(0, len(state["files"]) - before)
+    state_touched = (
+        record_session_touched(ws, valid_paths, session_id=explicit_sid)
+        if valid_paths
+        else read_session_touched(ws)
+    )
+    added = max(0, len(state_touched["files"]) - before)
+
+    if valid_paths:
+        sstate = read_session_state(ws, sid)
+        merged_edited = list(sstate.get("edited_files", []))
+        for vp in valid_paths:
+            if vp not in merged_edited:
+                merged_edited.append(vp)
+        sstate["edited_files"] = merged_edited[-_MAX_SESSION_TOUCHED_FILES:]
+        sstate["dirty_since"] = time.time()
+        write_session_state(ws, sid, sstate)
+
     return {
         "project": ws.dialogue_id,
-        "session_id": state.get("session_id"),
+        "session_id": state_touched.get("session_id"),
+        "ignored_error": False,
         "added_count": added,
-        "files": state["files"],
+        "files": state_touched["files"],
     }
 
 
@@ -1013,12 +1472,16 @@ def _install_claude_hooks(
     _upsert_hooks_json(
         settings_path,
         [
-            ("SessionStart", f"{cli_cmd} hook session-start{proj_flag}", ""),
-            ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag}", ""),
-            ("PostToolUse", f"{cli_cmd} hook post-tool{proj_flag}", "Edit|Write|MultiEdit|NotebookEdit"),
-            ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag}", ""),
-            ("Stop", f"{cli_cmd} hook stop{proj_flag}", ""),
-            ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag}", ""),
+            ("SessionStart", f"{cli_cmd} hook session-start{proj_flag} --harness claude", ""),
+            ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag} --harness claude", ""),
+            (
+                "PostToolUse",
+                f"{cli_cmd} hook post-tool{proj_flag} --harness claude",
+                "Edit|Write|MultiEdit|NotebookEdit",
+            ),
+            ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag} --harness claude", ""),
+            ("Stop", f"{cli_cmd} hook stop{proj_flag} --harness claude", ""),
+            ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag} --harness claude", ""),
         ],
     )
 
@@ -1043,16 +1506,16 @@ def _install_codex_hooks(
     hooks_status = _upsert_hooks_json(
         hooks_path,
         [
-            ("SessionStart", f"{cli_cmd} hook session-start{proj_flag}", ""),
-            ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag}", ""),
+            ("SessionStart", f"{cli_cmd} hook session-start{proj_flag} --harness codex", ""),
+            ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag} --harness codex", ""),
             (
                 "PostToolUse",
-                f"{cli_cmd} hook post-tool{proj_flag}",
+                f"{cli_cmd} hook post-tool{proj_flag} --harness codex",
                 "Edit|Write|apply_patch|MultiEdit|NotebookEdit",
             ),
-            ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag}", ""),
-            ("Stop", f"{cli_cmd} hook stop{proj_flag}", ""),
-            ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag}", ""),
+            ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag} --harness codex", ""),
+            ("Stop", f"{cli_cmd} hook stop{proj_flag} --harness codex", ""),
+            ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag} --harness codex", ""),
         ],
         timeout=5,
     )
@@ -1101,7 +1564,7 @@ def _install_opencode_hooks(
     py_exe_json = json.dumps(py_exe)
     base_args_json = json.dumps(py_args)
     extra_args_json = json.dumps(extra_args)
-    content = f"""// ExoMind OpenCode lifecycle plugin (executable ESM)
+    content = f"""// ExoMind OpenCode lifecycle plugin (executable ESM, OpenCode 1.x + 2.x compatible)
 import {{ execFileSync }} from "node:child_process";
 
 const PYTHON_BIN = {py_exe_json};
@@ -1118,6 +1581,7 @@ function runExoMind(subArgs, cwd, stdinPayload) {{
         input: stdinPayload ? JSON.stringify(stdinPayload) : undefined,
         encoding: "utf8",
         stdio: ["pipe", "pipe", "pipe"],
+        timeout: 5000,
       }}
     );
   }} catch (_err) {{
@@ -1125,25 +1589,189 @@ function runExoMind(subArgs, cwd, stdinPayload) {{
   }}
 }}
 
+function runExoMindJson(subArgs, cwd, stdinPayload) {{
+  const raw = runExoMind(subArgs, cwd, stdinPayload);
+  if (!raw || !raw.trim()) return null;
+  try {{
+    return JSON.parse(raw);
+  }} catch (_err) {{
+    return null;
+  }}
+}}
+
+function extractAdditionalContext(payload) {{
+  const ctx = payload?.hookSpecificOutput?.additionalContext;
+  return typeof ctx === "string" && ctx.trim() ? ctx.trim() : "";
+}}
+
+function extractPromptText(input, output) {{
+  if (typeof input?.prompt === "string" && input.prompt.trim()) return input.prompt.trim();
+  const parts = output?.parts;
+  if (Array.isArray(parts)) {{
+    const texts = parts
+      .filter((p) => p && p.type === "text" && typeof p.text === "string")
+      .map((p) => p.text.trim())
+      .filter(Boolean);
+    if (texts.length) return texts.join(" ");
+  }}
+  const msgContent = output?.message?.content;
+  if (typeof msgContent === "string" && msgContent.trim()) return msgContent.trim();
+  return "";
+}}
+
 export const ExoMindPlugin = async ({{ directory }}) => {{
   const workDir = directory || process.cwd();
+  const childSessions = new Set();
+  const startedSessions = new Set();
+  const pendingSystemInjects = new Map();
+
+  function getSessionId(obj, fallback = "default") {{
+    const sid = obj?.sessionID || obj?.session_id || obj?.properties?.info?.id || obj?.properties?.id || obj?.id;
+    return typeof sid === "string" && sid.trim() ? sid.trim() : fallback;
+  }}
+
+  function isChildSession(obj, sid) {{
+    const parentID = obj?.parentID || obj?.properties?.info?.parentID || obj?.properties?.parentID;
+    if (parentID) {{
+      if (sid) childSessions.add(sid);
+      return true;
+    }}
+    return Boolean(sid && childSessions.has(sid));
+  }}
+
+  function queueSystemInject(sid, text) {{
+    if (!text) return;
+    const prev = pendingSystemInjects.get(sid) || [];
+    prev.push(text);
+    pendingSystemInjects.set(sid, prev);
+  }}
+
   return {{
     event: async ({{ event }}) => {{
       if (!event || !event.type) return;
+      const info = event.properties?.info || event.properties || {{}};
+      const sid = getSessionId(event);
+      if (isChildSession(event, sid) || info.parentID) {{
+        childSessions.add(sid);
+        return;
+      }}
       if (event.type === "session.created") {{
-        runExoMind(["hook", "session-start"], workDir, {{
-          session_id: event.properties?.id || event.sessionID || "",
+        startedSessions.add(sid);
+        const res = runExoMindJson(["hook", "session-start", "--harness", "opencode"], workDir, {{
+          session_id: sid,
           cwd: workDir,
           hook_event_name: "SessionStart",
         }});
-      }} else if (event.type === "session.idle" || event.type === "session.deleted") {{
-        runExoMind(["hook", "session-end"], workDir, {{
-          session_id: event.properties?.id || event.sessionID || "",
+        queueSystemInject(sid, extractAdditionalContext(res));
+      }} else if (event.type === "session.compacted") {{
+        const res = runExoMindJson(["hook", "pre-compact", "--harness", "opencode"], workDir, {{
+          session_id: sid,
+          cwd: workDir,
+          hook_event_name: "PreCompact",
+        }});
+        queueSystemInject(sid, extractAdditionalContext(res));
+      }} else if (event.type === "session.deleted") {{
+        pendingSystemInjects.delete(sid);
+        startedSessions.delete(sid);
+        childSessions.delete(sid);
+        runExoMindJson(["hook", "session-end", "--harness", "opencode"], workDir, {{
+          session_id: sid,
           cwd: workDir,
           hook_event_name: "SessionEnd",
-          summary: event.properties?.title || "OpenCode session checkpoint",
+          summary: info.title || "OpenCode session closed",
         }});
       }}
+    }},
+
+    "chat.message": async (input, output) => {{
+      const sid = getSessionId(input);
+      if (isChildSession(input, sid)) return;
+      const promptText = extractPromptText(input, output);
+      if (!promptText) return;
+      const res = runExoMindJson(["hook", "user-prompt", "--harness", "opencode"], workDir, {{
+        session_id: sid,
+        prompt: promptText,
+        cwd: workDir,
+        hook_event_name: "UserPromptSubmit",
+      }});
+      const ctx = extractAdditionalContext(res);
+      if (ctx) {{
+        if (output && Array.isArray(output.system)) {{
+          output.system.push(ctx);
+        }} else {{
+          queueSystemInject(sid, ctx);
+        }}
+      }}
+    }},
+
+    "experimental.chat.system.transform": async (input, output) => {{
+      const sid = getSessionId(input);
+      if (isChildSession(input, sid)) return;
+      if (!output) return;
+      if (!Array.isArray(output.system)) output.system = [];
+      if (!startedSessions.has(sid)) {{
+        startedSessions.add(sid);
+        const startRes = runExoMindJson(["hook", "session-start", "--harness", "opencode"], workDir, {{
+          session_id: sid,
+          cwd: workDir,
+          hook_event_name: "SessionStart",
+        }});
+        const startCtx = extractAdditionalContext(startRes);
+        if (startCtx) output.system.push(startCtx);
+      }}
+      const queued = pendingSystemInjects.get(sid);
+      if (queued && queued.length) {{
+        for (const chunk of queued) {{
+          output.system.push(chunk);
+        }}
+        pendingSystemInjects.delete(sid);
+      }}
+      const promptText = extractPromptText(input, output);
+      if (promptText) {{
+        const upRes = runExoMindJson(["hook", "user-prompt", "--harness", "opencode"], workDir, {{
+          session_id: sid,
+          prompt: promptText,
+          cwd: workDir,
+          hook_event_name: "UserPromptSubmit",
+        }});
+        const upCtx = extractAdditionalContext(upRes);
+        if (upCtx) output.system.push(upCtx);
+      }}
+    }},
+
+    "experimental.session.compacting": async (input, output) => {{
+      const sid = getSessionId(input);
+      if (isChildSession(input, sid)) return;
+      const res = runExoMindJson(["hook", "pre-compact", "--harness", "opencode"], workDir, {{
+        session_id: sid,
+        cwd: workDir,
+        hook_event_name: "PreCompact",
+      }});
+      const ctx = extractAdditionalContext(res);
+      if (!ctx) return;
+      if (output && Array.isArray(output.context)) {{
+        output.context.push(ctx);
+      }} else if (output && Array.isArray(output.system)) {{
+        output.system.push(ctx);
+      }} else {{
+        queueSystemInject(sid, ctx);
+      }}
+    }},
+
+    "tool.execute.after": async (input, output) => {{
+      const sid = getSessionId(input);
+      if (isChildSession(input, sid)) return;
+      const toolName = String(input?.tool || input?.name || "");
+      if (!/edit|write|patch/i.test(toolName)) return;
+      const toolInput = input?.args || output?.args || input?.input || {{}};
+      runExoMindJson(["hook", "post-tool", "--harness", "opencode"], workDir, {{
+        session_id: sid,
+        tool_name: toolName,
+        tool_input: toolInput,
+        error: output?.error || undefined,
+        cwd: workDir,
+        hook_event_name: "PostToolUse",
+      }});
     }},
   }};
 }};
@@ -1163,12 +1791,12 @@ def _install_hermes_hooks(
     del lang
     yaml_path = base_dir / ".hermes" / "exomind-hooks.yaml"
     yaml_path.parent.mkdir(parents=True, exist_ok=True)
-    start_lit = json.dumps(f"{cli_cmd} hook session-start{proj_flag}")
-    prompt_lit = json.dumps(f"{cli_cmd} hook user-prompt{proj_flag}")
-    post_tool_lit = json.dumps(f"{cli_cmd} hook post-tool{proj_flag}")
-    pre_compact_lit = json.dumps(f"{cli_cmd} hook pre-compact{proj_flag}")
-    stop_lit = json.dumps(f"{cli_cmd} hook stop{proj_flag}")
-    end_lit = json.dumps(f"{cli_cmd} hook session-end{proj_flag}")
+    start_lit = json.dumps(f"{cli_cmd} hook session-start{proj_flag} --harness hermes")
+    prompt_lit = json.dumps(f"{cli_cmd} hook user-prompt{proj_flag} --harness hermes")
+    post_tool_lit = json.dumps(f"{cli_cmd} hook post-tool{proj_flag} --harness hermes")
+    pre_compact_lit = json.dumps(f"{cli_cmd} hook pre-compact{proj_flag} --harness hermes")
+    stop_lit = json.dumps(f"{cli_cmd} hook stop{proj_flag} --harness hermes")
+    end_lit = json.dumps(f"{cli_cmd} hook session-end{proj_flag} --harness hermes")
     content = (
         "name: exomind-memory\n"
         "hooks:\n"
@@ -1218,7 +1846,7 @@ def _install_antigravity_hooks(
         "PreInvocation": [
             {
                 "type": "command",
-                "command": f"{cli_cmd} hook session-start --format antigravity{proj_flag}",
+                "command": f"{cli_cmd} hook session-start{proj_flag} --harness antigravity",
                 "timeout": 5,
             }
         ],
@@ -1228,7 +1856,7 @@ def _install_antigravity_hooks(
                 "hooks": [
                     {
                         "type": "command",
-                        "command": f"{cli_cmd} hook post-tool --format antigravity{proj_flag}",
+                        "command": f"{cli_cmd} hook post-tool{proj_flag} --harness antigravity",
                         "timeout": 5,
                     }
                 ],
@@ -1237,7 +1865,7 @@ def _install_antigravity_hooks(
         "Stop": [
             {
                 "type": "command",
-                "command": f"{cli_cmd} hook stop --format antigravity{proj_flag}",
+                "command": f"{cli_cmd} hook stop{proj_flag} --harness antigravity",
                 "timeout": 5,
             }
         ],

@@ -21,6 +21,14 @@ _AGENT_CHOICES: tuple[str, ...] = (
     "all",
     "auto",
 )
+_HARNESS_CHOICES: tuple[str, ...] = (
+    "default",
+    "claude",
+    "codex",
+    "antigravity",
+    "opencode",
+    "hermes",
+)
 
 
 def _configure_console_utf8() -> None:
@@ -619,9 +627,15 @@ def _cmd_hook(
     *,
     stdin_text: str | None = None,
 ) -> int:
+    import time
+
     from exomind.hooks import (
+        extract_antigravity_prompt,
+        hash_prompt_text,
+        is_optout_prompt,
         parse_hook_stdin,
         read_antigravity_sessions,
+        read_session_state,
         record_antigravity_session,
         run_post_tool,
         run_pre_compact,
@@ -629,6 +643,8 @@ def _cmd_hook(
         run_session_start,
         run_stop,
         run_user_prompt,
+        truncate_utf8_bytes,
+        write_session_state,
     )
     from exomind.onboarding import load_active_workspace
 
@@ -644,165 +660,271 @@ def _cmd_hook(
                     stdin_cwd = wp.strip()
                     break
     base_dir = _resolve_dir(args, fallback=stdin_cwd)
+
+    harness = getattr(args, "harness", "default")
     fmt = getattr(args, "format", "default")
+    if harness == "default" and fmt == "antigravity":
+        harness = "antigravity"
+    json_harnesses = {"claude", "codex", "opencode", "hermes"}
+
+    def _fail_open() -> int:
+        if harness == "antigravity":
+            output_fn(json.dumps({"decision": "stop"} if args.hook_action == "stop" else {}))
+        else:
+            output_fn("{}")
+        return 0
+
+    def _emit_context(pascal_event: str, text: str) -> int:
+        cleaned = text.strip()
+        if harness == "antigravity":
+            if cleaned:
+                output_fn(json.dumps({"injectSteps": [{"ephemeralMessage": cleaned}]}, ensure_ascii=False))
+            else:
+                output_fn("{}")
+            return 0
+        if harness in json_harnesses:
+            if not cleaned:
+                output_fn("{}")
+                return 0
+            if harness == "codex":
+                cleaned = truncate_utf8_bytes(cleaned, 10_000)
+            output_fn(
+                json.dumps(
+                    {
+                        "hookSpecificOutput": {
+                            "hookEventName": pascal_event,
+                            "additionalContext": cleaned,
+                        }
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+        return 0
 
     try:
         ws = load_active_workspace(base_dir, project_slug=args.project)
     except Exception:
-        if fmt == "antigravity":
-            if args.hook_action == "stop":
-                output_fn(json.dumps({"decision": "stop"}))
-            else:
-                output_fn("{}")
-            return 0
+        if harness != "default":
+            return _fail_open()
         raise
     if ws is None:
-        if fmt == "antigravity":
-            if args.hook_action == "stop":
-                output_fn(json.dumps({"decision": "stop"}))
-            else:
-                output_fn("{}")
-            return 0
+        if harness != "default":
+            return _fail_open()
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
 
-    if args.hook_action == "session-start":
-        if args.budget < 0:
-            if fmt == "antigravity":
-                output_fn("{}")
-                return 0
-            output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
-            return 2
-        if fmt == "antigravity":
-            raw_conv = stdin_payload.get("conversationId")
-            conv_id = (
-                str(raw_conv).strip()
-                if raw_conv is not None and not isinstance(raw_conv, bool) and str(raw_conv).strip()
-                else None
-            )
-            inv_num = stdin_payload.get("invocationNum")
-            if conv_id is not None:
-                if conv_id in read_antigravity_sessions(ws):
+    action = args.hook_action
+    try:
+        if action in ("session-start", "pre-invocation"):
+            if args.budget < 0:
+                if harness != "default":
+                    return _fail_open()
+                output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
+                return 2
+            if harness == "antigravity":
+                raw_conv = stdin_payload.get("conversationId")
+                conv_id = (
+                    str(raw_conv).strip()
+                    if raw_conv is not None and not isinstance(raw_conv, bool) and str(raw_conv).strip()
+                    else None
+                )
+                inv_num = stdin_payload.get("invocationNum")
+                ag_prompt = extract_antigravity_prompt(stdin_payload)
+
+                if conv_id is not None:
+                    sstate = read_session_state(ws, conv_id)
+                    already_started = (sstate.get("started_at") is not None) or (
+                        conv_id in read_antigravity_sessions(ws)
+                    )
+                    if not already_started:
+                        if ag_prompt and is_optout_prompt(ag_prompt):
+                            sstate["started_at"] = time.time()
+                            sstate["optout"] = True
+                            sstate["dirty_since"] = None
+                            sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
+                            write_session_state(ws, conv_id, sstate)
+                            record_antigravity_session(ws, conv_id)
+                            output_fn("{}")
+                            return 0
+                        res = run_session_start(
+                            ws,
+                            query=getattr(args, "query", "") or ag_prompt or "",
+                            budget=args.budget,
+                            stdin_payload=stdin_payload,
+                        )
+                        sstate["started_at"] = time.time()
+                        if ag_prompt:
+                            sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
+                        write_session_state(ws, conv_id, sstate)
+                        record_antigravity_session(ws, conv_id)
+                        return _emit_context("SessionStart", str(res.get("context_block") or ""))
+
+                    # Turn 2+ or mid-turn loop
+                    if ag_prompt:
+                        p_hash = hash_prompt_text(ag_prompt)
+                        if p_hash != sstate.get("last_prompt_hash"):
+                            sstate["last_prompt_hash"] = p_hash
+                            write_session_state(ws, conv_id, sstate)
+                            res = run_user_prompt(
+                                ws,
+                                prompt=ag_prompt,
+                                budget=min(args.budget, 240),
+                                stdin_payload=stdin_payload,
+                            )
+                            return _emit_context("UserPromptSubmit", str(res.get("context_block") or ""))
                     output_fn("{}")
                     return 0
-            elif isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num > 1:
-                output_fn("{}")
-                return 0
-            try:
+
+                if isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num > 1:
+                    if ag_prompt:
+                        res = run_user_prompt(
+                            ws,
+                            prompt=ag_prompt,
+                            budget=min(args.budget, 240),
+                            stdin_payload=stdin_payload,
+                        )
+                        return _emit_context("UserPromptSubmit", str(res.get("context_block") or ""))
+                    output_fn("{}")
+                    return 0
+
+                if ag_prompt and is_optout_prompt(ag_prompt):
+                    sstate = read_session_state(ws, "default")
+                    sstate["started_at"] = time.time()
+                    sstate["optout"] = True
+                    sstate["dirty_since"] = None
+                    sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
+                    write_session_state(ws, "default", sstate)
+                    output_fn("{}")
+                    return 0
+
                 res = run_session_start(
                     ws,
-                    query=args.query or "",
+                    query=getattr(args, "query", "") or ag_prompt or "",
                     budget=args.budget,
                     stdin_payload=stdin_payload,
                 )
-            except Exception:
+                return _emit_context("SessionStart", str(res.get("context_block") or ""))
+
+            res = run_session_start(
+                ws,
+                query=getattr(args, "query", "") or "",
+                budget=args.budget,
+                stdin_payload=stdin_payload,
+            )
+            if harness in json_harnesses:
+                return _emit_context("SessionStart", str(res.get("context_block") or ""))
+            if args.json:
+                output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                output_fn(res["context_block"])
+            return 0
+
+        if action == "user-prompt":
+            if args.budget < 0:
+                if harness != "default":
+                    return _fail_open()
+                output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
+                return 2
+            res = run_user_prompt(
+                ws,
+                prompt=args.prompt or "",
+                budget=args.budget,
+                stdin_payload=stdin_payload,
+            )
+            if harness != "default":
+                return _emit_context("UserPromptSubmit", str(res.get("context_block") or ""))
+            if args.json:
+                output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+            elif res["context_block"]:
+                output_fn(res["context_block"])
+            return 0
+
+        if action == "pre-compact":
+            if args.budget < 0:
+                if harness != "default":
+                    return _fail_open()
+                output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
+                return 2
+            res = run_pre_compact(
+                ws,
+                budget=args.budget,
+                stdin_payload=stdin_payload,
+            )
+            if harness != "default":
+                return _emit_context("PreCompact", str(res.get("context_block") or ""))
+            if args.json:
+                output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                output_fn(res["context_block"])
+            return 0
+
+        if action == "stop":
+            res = run_stop(ws, stdin_payload=stdin_payload, harness=harness)
+            if harness == "antigravity":
+                if res.get("decision") == "block":
+                    output_fn(
+                        json.dumps({"decision": "continue", "reason": res["gate_reason"]}, ensure_ascii=False)
+                    )
+                else:
+                    output_fn(json.dumps({"decision": "stop"}))
+                return 0
+            if harness in json_harnesses:
+                if res.get("decision") == "block":
+                    output_fn(
+                        json.dumps({"decision": "block", "reason": res["gate_reason"]}, ensure_ascii=False)
+                    )
+                else:
+                    output_fn("{}")
+                return 0
+            if args.json:
+                output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+            elif res.get("notice"):
+                output_fn(res["notice"])
+            return 0
+
+        if action == "post-tool":
+            all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
+            res = run_post_tool(ws, files=all_files, stdin_payload=stdin_payload)
+            if harness != "default":
                 output_fn("{}")
                 return 0
-            text = str(res.get("context_block") or "").strip()
-            if conv_id is not None:
-                record_antigravity_session(ws, conv_id)
-            if text:
-                output_fn(json.dumps({"injectSteps": [{"ephemeralMessage": text}]}, ensure_ascii=False))
-            else:
-                output_fn("{}")
+            if args.json:
+                output_fn(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
-        res = run_session_start(
-            ws,
-            query=args.query or "",
-            budget=args.budget,
-            stdin_payload=stdin_payload,
-        )
-        if args.json:
-            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
-        else:
-            output_fn(res["context_block"])
-        return 0
 
-    if args.hook_action == "user-prompt":
-        if args.budget < 0:
-            output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
-            return 2
-        res = run_user_prompt(
-            ws,
-            prompt=args.prompt or "",
-            budget=args.budget,
-            stdin_payload=stdin_payload,
-        )
-        if args.json:
-            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
-        elif res["context_block"]:
-            output_fn(res["context_block"])
-        return 0
-
-    if args.hook_action == "pre-compact":
-        if args.budget < 0:
-            output_fn(f"Error: --budget must be >= 0, got {args.budget}.")
-            return 2
-        res = run_pre_compact(
-            ws,
-            budget=args.budget,
-            stdin_payload=stdin_payload,
-        )
-        if args.json:
-            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
-        else:
-            output_fn(res["context_block"])
-        return 0
-
-    if args.hook_action == "stop":
-        if fmt == "antigravity":
-            try:
-                run_stop(ws, stdin_payload=stdin_payload)
-            except Exception:
-                pass
-            output_fn(json.dumps({"decision": "stop"}))
-            return 0
-        res = run_stop(ws, stdin_payload=stdin_payload)
-        if args.json:
-            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
-        elif res.get("notice"):
-            output_fn(res["notice"])
-        return 0
-
-    if args.hook_action == "post-tool":
-        all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
-        if fmt == "antigravity":
-            try:
-                run_post_tool(ws, files=all_files, stdin_payload=stdin_payload)
-            except Exception:
-                pass
-            output_fn("{}")
-            return 0
-        res = run_post_tool(ws, files=all_files, stdin_payload=stdin_payload)
-        if args.json:
-            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0
-
-    if args.hook_action == "session-end":
-        all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
-        res = run_session_end(
-            ws,
-            summary=args.summary,
-            tag=args.tag,
-            rules=args.rule or (),
-            threads=args.thread or (),
-            facts=args.fact or (),
-            decisions=args.decision or (),
-            files=all_files,
-            session_id=args.session_id,
-            stdin_payload=stdin_payload,
-        )
-        if args.json:
-            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
-        elif res.get("skipped"):
-            output_fn(f"[session-end] skipped ({res.get('reason', 'noop')})")
-        else:
-            output_fn(
-                f"[session-end] project={res['project']} | session={res['session_id']} | "
-                f"rules={len(res['rules_stored'])} | facts={len(res['facts_stored'])} | "
-                f"threads={len(res['threads_updated'])} | receipt={res['receipt']['receipt_id']}"
+        if action == "session-end":
+            all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
+            res = run_session_end(
+                ws,
+                summary=args.summary,
+                tag=args.tag,
+                rules=args.rule or (),
+                threads=args.thread or (),
+                facts=args.fact or (),
+                decisions=args.decision or (),
+                files=all_files,
+                session_id=args.session_id,
+                stdin_payload=stdin_payload,
             )
-        return 0
+            if harness != "default":
+                output_fn("{}")
+                return 0
+            if args.json:
+                output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+            elif res.get("skipped"):
+                output_fn(f"[session-end] skipped ({res.get('reason', 'noop')})")
+            else:
+                output_fn(
+                    f"[session-end] project={res['project']} | session={res['session_id']} | "
+                    f"rules={len(res['rules_stored'])} | facts={len(res['facts_stored'])} | "
+                    f"threads={len(res['threads_updated'])} | receipt={res['receipt']['receipt_id']}"
+                )
+            return 0
+    except Exception:
+        if harness != "default":
+            return _fail_open()
+        raise
     return 1
 
 
@@ -1572,7 +1694,7 @@ def build_parser() -> argparse.ArgumentParser:
     prm_p.add_argument("--project", default=None)
     prm_p.add_argument("--json", action="store_true")
 
-    # hook (session-start / user-prompt / post-tool / pre-compact / stop / session-end)
+    # hook (session-start / pre-invocation / user-prompt / post-tool / pre-compact / stop / session-end)
     hook_p = sub.add_parser(
         "hook",
         help="Run automatic agent lifecycle hooks (session-start / user-prompt / post-tool / pre-compact / stop / session-end).",
@@ -1585,33 +1707,49 @@ def build_parser() -> argparse.ArgumentParser:
     hs.add_argument("--budget", type=int, default=1000)
     hs.add_argument("--query", default="")
     hs.add_argument("--format", choices=["default", "antigravity"], default="default")
+    hs.add_argument("--harness", choices=_HARNESS_CHOICES, default="default")
     hs.add_argument("--json", action="store_true")
 
-    hup = hook_sub.add_parser("user-prompt", help="UserPromptSubmit hook: silent unless a rule or past-context query is detected.")
+    hpi = hook_sub.add_parser("pre-invocation", help="Unified PreInvocation hook (Antigravity Turn 1 SessionStart / Turn 2+ UserPromptSubmit).")
+    _add_common_dir_arg(hpi)
+    hpi.add_argument("--project", default=None)
+    hpi.add_argument("--budget", type=int, default=1000)
+    hpi.add_argument("--query", default="")
+    hpi.add_argument("--format", choices=["default", "antigravity"], default="default")
+    hpi.add_argument("--harness", choices=_HARNESS_CHOICES, default="antigravity")
+    hpi.add_argument("--json", action="store_true")
+
+    hup = hook_sub.add_parser("user-prompt", help="UserPromptSubmit hook: threshold-gated MCDM recall and rule detection.")
     _add_common_dir_arg(hup)
     hup.add_argument("--project", default=None)
     hup.add_argument("--prompt", default="")
     hup.add_argument("--budget", type=int, default=240)
+    hup.add_argument("--format", choices=["default", "antigravity"], default="default")
+    hup.add_argument("--harness", choices=_HARNESS_CHOICES, default="default")
     hup.add_argument("--json", action="store_true")
 
-    hpt = hook_sub.add_parser("post-tool", help="PostToolUse hook: record edited/written file paths into session-touched.json.")
+    hpt = hook_sub.add_parser("post-tool", help="PostToolUse hook: record edited/written file paths into session-touched.json and session state.")
     _add_common_dir_arg(hpt)
     hpt.add_argument("--project", default=None)
     hpt.add_argument("--file", action="append", default=[])
     hpt.add_argument("--files", nargs="*", default=[])
     hpt.add_argument("--format", choices=["default", "antigravity"], default="default")
+    hpt.add_argument("--harness", choices=_HARNESS_CHOICES, default="default")
     hpt.add_argument("--json", action="store_true")
 
     hpc = hook_sub.add_parser("pre-compact", help="PreCompact hook: emit compact preservation checkpoint before context compaction.")
     _add_common_dir_arg(hpc)
     hpc.add_argument("--project", default=None)
     hpc.add_argument("--budget", type=int, default=600)
+    hpc.add_argument("--format", choices=["default", "antigravity"], default="default")
+    hpc.add_argument("--harness", choices=_HARNESS_CHOICES, default="default")
     hpc.add_argument("--json", action="store_true")
 
-    hst = hook_sub.add_parser("stop", help="Stop hook: noise-free hygiene check (never writes Last-Session cards).")
+    hst = hook_sub.add_parser("stop", help="Stop hook: hygiene check + one-shot handoff receipt gate (never writes Last-Session cards).")
     _add_common_dir_arg(hst)
     hst.add_argument("--project", default=None)
     hst.add_argument("--format", choices=["default", "antigravity"], default="default")
+    hst.add_argument("--harness", choices=_HARNESS_CHOICES, default="default")
     hst.add_argument("--json", action="store_true")
 
     he = hook_sub.add_parser(
@@ -1629,6 +1767,8 @@ def build_parser() -> argparse.ArgumentParser:
     he.add_argument("--session-id", default=None)
     _add_common_dir_arg(he)
     he.add_argument("--project", default=None)
+    he.add_argument("--format", choices=["default", "antigravity"], default="default")
+    he.add_argument("--harness", choices=_HARNESS_CHOICES, default="default")
     he.add_argument("--json", action="store_true")
 
     # hooks (install / uninstall / detect)

@@ -81,7 +81,7 @@ def test_install_antigravity_hooks_schema_and_key_preservation(tmp_path: Path) -
     pre = exo["PreInvocation"][0]
     assert "matcher" not in pre and "hooks" not in pre
     assert pre["type"] == "command"
-    assert "hook session-start --format antigravity --project agtest" in pre["command"]
+    assert "hook session-start --project agtest --harness antigravity" in pre["command"]
     assert pre["timeout"] == 5
 
     # PostToolUse: grouped array with matcher + hooks
@@ -90,7 +90,7 @@ def test_install_antigravity_hooks_schema_and_key_preservation(tmp_path: Path) -
     assert ptu["matcher"] == "^(?:write_to_file|replace_file_content|multi_replace_file_content|edit_file|write_file)$"
     assert isinstance(ptu["hooks"], list) and len(ptu["hooks"]) == 1
     assert ptu["hooks"][0]["type"] == "command"
-    assert "hook post-tool --format antigravity --project agtest" in ptu["hooks"][0]["command"]
+    assert "hook post-tool --project agtest --harness antigravity" in ptu["hooks"][0]["command"]
     assert ptu["hooks"][0]["timeout"] == 5
 
     # Stop: flat array (no matcher/hooks wrapper)
@@ -98,7 +98,7 @@ def test_install_antigravity_hooks_schema_and_key_preservation(tmp_path: Path) -
     stp = exo["Stop"][0]
     assert "matcher" not in stp and "hooks" not in stp
     assert stp["type"] == "command"
-    assert "hook stop --format antigravity --project agtest" in stp["command"]
+    assert "hook stop --project agtest --harness antigravity" in stp["command"]
     assert stp["timeout"] == 5
 
 
@@ -233,16 +233,27 @@ def test_post_tool_and_stop_antigravity_format(tmp_path: Path) -> None:
     assert json.loads(out_pt[-1]) == {}
     assert read_session_touched(ws)["files"] == ["src/app.py"]
 
-    # stop outputs {"decision": "stop"} and never writes Last-Session.md
+    # First stop after edit without receipt emits one-shot continue reminder, second emits stop; never writes Last-Session.md
     before_ls = ws.last_session_path.read_text(encoding="utf-8")
-    out_st: list[str] = []
-    rc_st = exomind_cli_main(
+    out_st1: list[str] = []
+    rc_st1 = exomind_cli_main(
         ["hook", "stop", "--format", "antigravity", "--dir", str(ws_root)],
-        output_fn=out_st.append,
+        output_fn=out_st1.append,
         stdin_text=json.dumps({"conversationId": "conv-pt"}),
     )
-    assert rc_st == 0
-    assert json.loads(out_st[-1]) == {"decision": "stop"}
+    assert rc_st1 == 0
+    stop_res1 = json.loads(out_st1[-1])
+    assert stop_res1["decision"] == "continue"
+    assert "src/app.py" in stop_res1["reason"]
+
+    out_st2: list[str] = []
+    rc_st2 = exomind_cli_main(
+        ["hook", "stop", "--format", "antigravity", "--dir", str(ws_root)],
+        output_fn=out_st2.append,
+        stdin_text=json.dumps({"conversationId": "conv-pt"}),
+    )
+    assert rc_st2 == 0
+    assert json.loads(out_st2[-1]) == {"decision": "stop"}
     assert ws.last_session_path.read_text(encoding="utf-8") == before_ls
 
     # Missing workspace still returns fail-open JSON for post-tool and stop
