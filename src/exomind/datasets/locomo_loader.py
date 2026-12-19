@@ -38,7 +38,7 @@ def download_locomo(
     path.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "exomind/0.6.3 (TUBITAK-2209A research)"},
+        headers={"User-Agent": "exomind/0.6.4 (TUBITAK-2209A research)"},
     )
     with urllib.request.urlopen(req, timeout=60) as resp:
         data = resp.read()

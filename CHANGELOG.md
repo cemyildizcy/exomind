@@ -4,6 +4,16 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.4] - 2026-12-19
+
+### Added
+- **Cross-Agent Hook Parity (`exomind.hooks`, `exomind.cli`):** Added `beyin-v3` parity across all supported agents, including the one-shot stop receipt gate, per-turn recall with abstention/deduplication, and harness-specific envelopes (including 10 KB Codex truncation and fail-open handling).
+- **Native Antigravity & Codex Lifecycle Hooks (`exomind.hooks`, `exomind.cli`, `exomind.doctor`, `exomind.updater`):** Added native lifecycle hook installation, pre-invocation/turn handling, and doctor verification for Antigravity and Codex.
+- **Interactive Agent Setup Wizard & Vault Defaults (`exomind.onboarding`, `exomind.prompts`, `exomind.cli`):** Added interactive in-chat setup wizard guidance with `<NameSurname>OS` / `~/Documents/<Name>OS` personal vault defaults, Codex `trust_level = "trusted"` guidance, and first-launch new-chat instructions.
+
+### Changed
+- **Zero-Terminal Desktop Prompts (`exomind.prompts`, `README.md`):** Pointed 3-line desktop setup prompts to `exomind.tr/setup.md` and `exomind.tr/kurulum.md` with offline fallback, instructing agents to auto-install missing `uv`, Python 3.12, and `exomind` and run all setup commands directly.
+
 ## [0.6.3] - 2026-12-18
 
 ### Added
