@@ -20,18 +20,12 @@ ExoMind keeps your project rules, decisions, open threads, and session handoffs 
 
 ## Zero-Terminal Quickstart (Paste 1 Prompt to Your Agent)
 
-Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this directly into your agent chat and let it walk you through the setup wizard:
+Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this 3-line prompt directly into your agent chat (full protocol: [setup.md](https://www.exomind.tr/setup.md) · [kurulum.md](https://www.exomind.tr/kurulum.md)):
 
 ```text
-Install and wire ExoMind v0.6.3 cleanly for me:
-1. Verify Python 3.11+ and install ExoMind globally via `uv tool install exomind` (or `pip install -U exomind` — do not trap it inside a temporary chat `.venv`).
-2. Run the setup wizard in chat — NEVER silently skip it with defaults, and NEVER create `.exomind/` inside a disposable/dated chat folder (like `Documents/Codex/2026-...` or `work/...`)! Ask me step-by-step and offer helpful suggestions at each step:
-   - Language (`en` / `tr`), my name, and short context (with examples).
-   - Agent name (e.g. `Oryen` / `Nova` / `Atlas`), role, tone, 2-3 tailored primary goals, 2-3 starter invariant rules (`omega=5.0`), and optional Obsidian Vault mode.
-3. Set my main personal folder cleanly inside Documents as `~/Documents/<NameSurname>OS` (ASCII PascalCase + `OS`, e.g. `~/Documents/CemYildizOS` or `~/Documents/AliceSmithOS`), confirm the path, create it, and initialize once with my real answers:
-   `exomind init --dir "<main_folder>" ... --import-existing --non-interactive` (adding `--obsidian` if requested).
-4. Inside `<main_folder>`, run `exomind hooks install --auto --mcp --dir "<main_folder>"` (if using Codex, also mark `<main_folder>` as `trust_level = "trusted"` in `~/.codex/config.toml`), then verify with `exomind doctor --dir "<main_folder>"` and `exomind audit --dir "<main_folder>"`.
-5. Finish by showing the exact path of `<main_folder>` and `<main_folder>/.exomind/<project>/`, and tell me to close this setup chat, open `<main_folder>` in my agent, and start a NEW CHAT there so all ExoMind memory accumulates cleanly in one place.
+Read https://www.exomind.tr/setup.md and follow the ExoMind v0.6.3 setup protocol completely.
+- If network access is restricted, ask me to run `curl -fsSL https://www.exomind.tr/setup.md` or `uv tool install exomind` in my terminal first.
+- Run the setup wizard in chat with helpful suggestions, create my main folder at `~/Documents/<NameSurname>OS`, wire hooks + MCP (for Codex, add `trust_level = "trusted"` in `~/.codex/config.toml`), and tell me to open a NEW CHAT in that folder.
 ```
 
 Prefer to run it yourself? (Works identically in bash, zsh, and Windows PowerShell 5.1+):

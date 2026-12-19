@@ -322,19 +322,18 @@ def test_polish_items_tr_localization_gitignore_importer_hooks_prompts(tmp_path:
     cli_cmd, py_exe, _ = resolve_exomind_command(force_python_module=True)
     assert cli_cmd == f'"{py_exe}" -m exomind'
 
-    # 5. build_setup_prompt runs the setup wizard with suggestions, places vault in Documents/<Name>OS, and opens new chat
+    # 5. build_setup_prompt points to exomind.tr/kurulum.md or /setup.md, sets Documents/<Name>OS, and opens new chat
     for agent in ("claude", "codex"):
         for lang in ("en", "tr"):
             p = build_setup_prompt(agent, lang=lang)  # type: ignore[arg-type]
-            assert "--import-existing" in p["prompt"]
             assert "exomind audit" in p["prompt"]
             if agent == "codex":
                 assert 'trust_level = "trusted"' in p["prompt"]
             if lang == "tr":
-                assert "Kurulum sihirbazını sohbet içinde çalıştır" in p["prompt"]
+                assert "https://www.exomind.tr/kurulum.md" in p["prompt"]
                 assert "~/Documents/<AdSoyad>OS" in p["prompt"]
                 assert "YENİ BİR SOHBET" in p["prompt"]
             else:
-                assert "Run the setup wizard in chat" in p["prompt"]
+                assert "https://www.exomind.tr/setup.md" in p["prompt"]
                 assert "~/Documents/<NameSurname>OS" in p["prompt"]
                 assert "NEW CHAT" in p["prompt"]

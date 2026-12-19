@@ -46,82 +46,45 @@ def build_setup_prompt(
     if target in _DESKTOP_LABELS:
         label = _DESKTOP_LABELS[target]
         codex_net_tr = (
-            " (Codex sandbox ağ erişimini kısıtlıyorsa bu komutu kullanıcıya terminalde bir kez çalıştırt.)"
+            " (Codex sandbox ağı kapalıysa komutu kullanıcıya terminalde bir kez çalıştırt.)"
             if target == "codex"
             else ""
         )
         codex_net_en = (
-            " (If Codex sandbox blocks network access, ask the user to run this once in their terminal.)"
+            " (If Codex sandbox blocks network access, ask the user to run it once in their terminal.)"
             if target == "codex"
             else ""
         )
         codex_trust_tr = (
-            " Ayrıca `~/.codex/config.toml` içinde `<ana_klasor>` yolunu `trust_level = \"trusted\"` olarak işaretle ki "
-            "Codex o klasörde açılınca 12 ExoMind MCP aracını otomatik yüklesin.\n"
+            ' ve `~/.codex/config.toml` içinde `<ana_klasor>` yolunu `trust_level = "trusted"` olarak işaretle'
             if target == "codex"
             else ""
         )
         codex_trust_en = (
-            " Also mark `<main_folder>` as `trust_level = \"trusted\"` in `~/.codex/config.toml` so "
-            "Codex automatically loads all 12 ExoMind MCP tools when opened there.\n"
+            ' and mark `<main_folder>` as `trust_level = "trusted"` in `~/.codex/config.toml`'
             if target == "codex"
             else ""
+        )
+        hook_cmd = (
+            f"exomind hooks install --agent {target}{proj_flag}"
+            if target == "hermes"
+            else f"exomind hooks install --agent {target} --mcp{proj_flag}"
         )
         if lang == "tr":
             title = f"ExoMind Kurulum İstemi — {label}"
             prompt = (
-                f"{label} için ExoMind yerel ikinci beynini temiz ve düzenli şekilde kur:\n\n"
-                "1. **ExoMind'ı global olarak kur:** Python sürümünün `>= 3.11` olduğunu doğrula (`python --version`) ve "
-                f"`uv tool install exomind` (veya `pip install -U exomind`) ile kur. Geçici sohbet klasörü içine `.venv` açıp hapsetme.{codex_net_tr}\n"
-                "2. **Kurulum sihirbazını sohbet içinde çalıştır — varsayılanlarla ASLA atlama!**\n"
-                "   Geçici/tarihli sohbet klasöründe (`Documents/Codex/2026-...` veya `work/exomind-sihirbaz...` gibi) ASLA `.exomind/` oluşturma. "
-                "Önce kullanıcıya sohbet içinde adım adım sor ve **her adımda kısa, pratik önerilerde bulun**:\n"
-                "   - **Dil:** `tr` veya `en`\n"
-                "   - **Adın ve kısa bağlamın:** (bölüm/meslek, ilgi alanları, ikinci beyni ne için kullanacağı — örneklerle yardımcı ol)\n"
-                "   - **Ajan adı, rolü ve tonu:** (örn. `Oryen` / `Nova` / `Atlas`, rol: `Bilişsel Düşünme Ortağı`, ton: `doğrudan, yüksek sinyal, öz`)\n"
-                "   - **Ana hedeflerin:** (bağlamına göre 2-3 somut hedef öner, onaylat veya düzenle)\n"
-                "   - **Başlangıç değişmez kuralların (`omega=5.0`):** (dil, iletişim tonu, çalışma alışkanlığı gibi 2-3 örnek kural öner)\n"
-                "   - **Obsidian Vault modu:** İsteğe bağlı (zorunlu değil, yalnızca Graph View isteyenler için)\n"
-                "3. **Ana klasörü Dokümanlar (Documents) altında belirle ve tek temiz kurulumu yap:**\n"
-                "   - Kullanıcının adına göre `~/Documents/<AdSoyad>OS` (Türkçe karakterler ASCII + PascalCase + `OS`, örn. `~/Documents/CemYildizOS` veya `~/Documents/OnurOS`) yolunu ana klasör olarak öner ve onaylat (kullanıcı isterse başka ad/yol seçebilir).\n"
-                "   - Klasörü oluştur ve kullanıcının gerçek yanıtlarıyla tek seferde başlat:\n"
-                f"     `exomind init --dir \"<ana_klasor>\" --lang tr --user \"<ad>\" --context \"<baglam>\" --agent \"<ajan>\" --role \"<rol>\" --tone \"<ton>\" --project \"<klasor_adi>\" --goal \"<hedefler>\" --rules \"<kurallar>\" --import-existing --non-interactive{proj_flag}` (Obsidian seçildiyse `--obsidian` ekle).\n"
-                f"4. **Ajan bağlantısını `<ana_klasor>` içinde kur ve doğrula:**\n"
-                f"   - `exomind hooks install --agent {target} --mcp --dir \"<ana_klasor>\"{proj_flag}`\n"
-                f"{codex_trust_tr}"
-                f"   - `exomind doctor --dir \"<ana_klasor>\"{proj_flag}` · `exomind audit --dir \"<ana_klasor>\"{proj_flag}` · `exomind hook session-start --dir \"<ana_klasor>\"{proj_flag}`\n"
-                "5. **Net ilk açılış yönergesiyle bitir:**\n"
-                f"   - Kullanıcıya **ana klasörünün tam yolunu** (`<ana_klasor>`) ve bellek dosyalarının tutulduğu yeri (`<ana_klasor>/.exomind/<proje>/`) açıkça göster.\n"
-                f"   - **Bu kurulum sohbetini kapatıp {label} içinde `<ana_klasor>` klasörünü açarak YENİ BİR SOHBET başlatmasını söyle** — tüm ExoMind hafızası bundan sonra düzenli şekilde yalnızca bu klasörde birikecek.\n"
-                "   - Başka bir ajan (Claude Code, Cursor, Antigravity vb.) bağlamak isterse aynı `<ana_klasor>` içinde bir kez `exomind hooks install --auto --mcp` çalıştırmasının yeterli olduğunu ve Obsidian açtıysa vault yolunu belirt."
+                f"https://www.exomind.tr/kurulum.md dosyasını oku ve ExoMind kurulum protokolünü eksiksiz uygula (hedef ajan: {label}).\n"
+                f"- Ağ erişimin kapalıysa önce kullanıcıya terminalde `curl -fsSL https://www.exomind.tr/kurulum.md` veya `uv tool install exomind` çalıştırt.{codex_net_tr}\n"
+                f"- Kurulum sihirbazını sohbet içinde önerilerle sor, ana klasörü `~/Documents/<AdSoyad>OS` olarak kur, "
+                f"`{hook_cmd} --dir \"<ana_klasor>\"` ile bağla{codex_trust_tr}, `exomind doctor` + `exomind audit` ile doğrula ve sonunda o klasörde YENİ BİR SOHBET açmasını söyle."
             )
         else:
             title = f"ExoMind Setup Prompt — {label}"
             prompt = (
-                f"Set up ExoMind local second brain cleanly for {label}:\n\n"
-                "1. **Install ExoMind globally:** Verify Python `>= 3.11` (`python --version`) and install via "
-                f"`uv tool install exomind` (or `pip install -U exomind`). Do not trap it inside a temporary chat `.venv`.{codex_net_en}\n"
-                "2. **Run the setup wizard in chat — NEVER silently skip it with defaults!**\n"
-                "   NEVER initialize `.exomind/` inside a disposable/dated chat folder (like `Documents/Codex/2026-...` or `work/exomind-wizard...`). "
-                "Ask the user step-by-step in chat and **offer helpful, concrete suggestions at each step**:\n"
-                "   - **Language:** `en` or `tr`\n"
-                "   - **Your name & short context:** (role/major, focus areas, what they want to track — give short examples)\n"
-                "   - **Agent name, role & tone:** (suggest e.g. `Oryen` / `Nova` / `Atlas`, role: `Cognitive Thinking Partner`, tone: `direct, concise, high-signal`)\n"
-                "   - **Primary goals:** (propose 2-3 tailored goals based on their context for approval/edits)\n"
-                "   - **Initial invariant rules (`omega=5.0`):** (suggest 2-3 starter rules like language, tone, or workflow rules)\n"
-                "   - **Obsidian Vault mode:** Optional (not required; only for Graph View)\n"
-                "3. **Set the main folder inside Documents and initialize once cleanly:**\n"
-                "   - Propose `~/Documents/<NameSurname>OS` in ASCII PascalCase based on the user's name (e.g. `~/Documents/CemYildizOS`, `~/Documents/AliceSmithOS`) and confirm the path with the user.\n"
-                "   - Create `<main_folder>` and initialize once with their real answers:\n"
-                f"     `exomind init --dir \"<main_folder>\" --lang en --user \"<name>\" --context \"<context>\" --agent \"<agent>\" --role \"<role>\" --tone \"<tone>\" --project \"<folder_name>\" --goal \"<goals>\" --rules \"<rules>\" --import-existing --non-interactive{proj_flag}` (add `--obsidian` if requested).\n"
-                f"4. **Wire {label} inside `<main_folder>` and verify:**\n"
-                f"   - `exomind hooks install --agent {target} --mcp --dir \"<main_folder>\"{proj_flag}`\n"
-                f"{codex_trust_en}"
-                f"   - `exomind doctor --dir \"<main_folder>\"{proj_flag}` · `exomind audit --dir \"<main_folder>\"{proj_flag}` · `exomind hook session-start --dir \"<main_folder>\"{proj_flag}`\n"
-                "5. **Finish with a crystal-clear first-launch instruction:**\n"
-                "   - Show the exact **main folder path** (`<main_folder>`) and where memory files live (`<main_folder>/.exomind/<project>/`).\n"
-                f"   - **Tell the user to close this setup chat, open `<main_folder>` in {label}, and start a NEW CHAT there** — all ExoMind memory will accumulate cleanly in that single folder.\n"
-                "   - Note that to share the same brain with another agent later, they only need to open `<main_folder>` and run `exomind hooks install --auto --mcp` once (plus Obsidian vault path if enabled)."
+                f"Read https://www.exomind.tr/setup.md and follow the ExoMind setup protocol completely (target agent: {label}).\n"
+                f"- If network access is restricted, ask the user to run `curl -fsSL https://www.exomind.tr/setup.md` or `uv tool install exomind` in their terminal first.{codex_net_en}\n"
+                f"- Run the setup wizard in chat with helpful suggestions, create the main folder at `~/Documents/<NameSurname>OS`, "
+                f"wire with `{hook_cmd} --dir \"<main_folder>\"`{codex_trust_en}, verify with `exomind doctor` + `exomind audit`, and tell the user to open a NEW CHAT in that folder."
             )
         return {"agent": target, "lang": lang, "title": title, "prompt": prompt}
 
