@@ -1692,6 +1692,13 @@ def build_parser() -> argparse.ArgumentParser:
     srv_p.add_argument("--cors-origin", action="append", default=[], metavar="ORIGIN", help="Allowed CORS origin (repeatable, or '*').")
     srv_p.add_argument("--rate-limit", type=int, default=60, help="Per-IP requests per minute (default: 60; 0 disables).")
 
+    # ui
+    ui_p = sub.add_parser("ui", help="Open the local read-mostly web viewer (127.0.0.1 only, per-run token).")
+    _add_common_dir_arg(ui_p)
+    ui_p.add_argument("--project", default=None)
+    ui_p.add_argument("--port", type=int, default=0, help="Bind port on 127.0.0.1 (default: random free port).")
+    ui_p.add_argument("--no-open", action="store_true", help="Do not open the browser automatically.")
+
     # prompt
     prm_p = sub.add_parser(
         "prompt",
@@ -1953,6 +1960,10 @@ def main(
             return _cmd_ingest(args, output_fn=output_fn)
         if args.command == "serve":
             return _cmd_serve(args, output_fn=output_fn)
+        if args.command == "ui":
+            from exomind.viewer import run_viewer_cli
+
+            return run_viewer_cli(args, output_fn=output_fn)
         if args.command == "prompt":
             return _cmd_prompt(args, output_fn=output_fn)
         if args.command == "hook":
