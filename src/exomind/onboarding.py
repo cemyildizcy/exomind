@@ -6,7 +6,7 @@ import json
 import re
 import shutil
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
@@ -22,6 +22,14 @@ from exomind.cognitive.importance import (
     extract_entities_and_roots,
 )
 from exomind.contracts import CausalQuery, DialogueTurn, GateDecision, MemoryCard, MemoryTier
+from exomind.memory_policy import (
+    is_card_expired,
+    is_only_private,
+    lint_rule_text,
+    parse_path_globs,
+    resolve_rule_lane_tokens,
+    strip_private,
+)
 from exomind.storage.markdown_cards import MarkdownCardStore
 from exomind.storage.sqlite_fts import SQLiteFTSStore
 from exomind.tokenization import count_tokens
@@ -108,6 +116,9 @@ class ExoMindProfile:
     created_at_utc: str = field(
         default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     )
+    # v0.7.0+: product rule lane in tokens (None = unlimited). Only written to profile.yaml when set
+    # explicitly, so older ExoMind versions sharing the vault never see an unknown key.
+    rule_lane_tokens: int | None = None
 
     def __post_init__(self) -> None:
         if not self.project_slug:
@@ -117,6 +128,47 @@ class ExoMindProfile:
         else:
             self.jev.setdefault("enabled", False)
             self.jev.setdefault("timeout_s", 5.0)
+
+
+#: Profile keys introduced after v0.6.5. They are omitted from profile.yaml while they hold their default
+#: value and were not present in the loaded file, keeping the vault readable by 0.6.x machines.
+_OPTIONAL_PROFILE_KEYS: dict[str, Any] = {"rule_lane_tokens": None}
+
+
+def profile_from_mapping(raw: dict[str, Any] | None) -> ExoMindProfile:
+    """Build a profile tolerating unknown keys (written by newer/older ExoMind versions on synced vaults).
+
+    Unknown keys are kept verbatim in ``profile._extra_fields`` and written back unchanged on save.
+    """
+    data = dict(raw or {})
+    known = {f.name for f in fields(ExoMindProfile)}
+    kwargs = {k: v for k, v in data.items() if k in known}
+    extras = {k: v for k, v in data.items() if k not in known}
+    profile = ExoMindProfile(**kwargs)
+    profile._extra_fields = extras  # type: ignore[attr-defined]
+    profile._explicit_keys = set(kwargs)  # type: ignore[attr-defined]
+    return profile
+
+
+def profile_to_mapping(profile: ExoMindProfile) -> dict[str, Any]:
+    """Serialize a profile for profile.yaml: known fields (minus untouched optional keys) + preserved extras."""
+    data = asdict(profile)
+    explicit: set[str] = set(getattr(profile, "_explicit_keys", set()))
+    for key, default in _OPTIONAL_PROFILE_KEYS.items():
+        if key in data and data[key] == default and key not in explicit:
+            data.pop(key)
+    for key, val in dict(getattr(profile, "_extra_fields", {}) or {}).items():
+        if key not in data:
+            data[key] = val
+    return data
+
+
+def set_profile_value(profile: ExoMindProfile, key: str, value: Any) -> None:
+    """Explicitly set a profile field and mark it for persistence (even when equal to its default)."""
+    setattr(profile, key, value)
+    explicit: set[str] = set(getattr(profile, "_explicit_keys", set()))
+    explicit.add(key)
+    profile._explicit_keys = explicit  # type: ignore[attr-defined]
 
 
 def _ensure_exomind_gitignore(exomind_root: Path) -> None:
@@ -329,6 +381,22 @@ def _is_card_active(card: MemoryCard) -> bool:
     return True
 
 
+def _is_card_live(card: MemoryCard, *, now_dt: datetime | None = None) -> bool:
+    """Active and not past ``metadata.expires_at`` (expired cards stay in Rules.md/DB until compacted)."""
+    return _is_card_active(card) and not is_card_expired(card, now_dt=now_dt)
+
+
+def _card_plain_text(card: MemoryCard) -> str:
+    """Return the user-authored text of a card without the ``speaker:`` prefix."""
+    if card.tier == MemoryTier.RULE:
+        return _card_raw_rule_text(card)
+    txt = str(card.text).strip()
+    speaker = str(card.metadata.get("speaker", "")).strip()
+    if speaker and txt.lower().startswith(f"{speaker.lower()}:"):
+        return txt.split(":", 1)[1].strip()
+    return txt
+
+
 def _rules_conflict(new_card: MemoryCard, old_card: MemoryCard) -> bool:
     """Return True if ``new_card`` directly contradicts or supersedes ``old_card``."""
     if new_card.card_id == old_card.card_id:
@@ -433,7 +501,7 @@ class ExoMindWorkspace:
 
     def _save_profile(self) -> None:
         self.profile_path.write_text(
-            yaml.safe_dump(asdict(self.profile), allow_unicode=True, sort_keys=False),
+            yaml.safe_dump(profile_to_mapping(self.profile), allow_unicode=True, sort_keys=False),
             encoding="utf-8",
         )
 
@@ -497,11 +565,23 @@ class ExoMindWorkspace:
         auto_supersede: bool = True,
         source: str | None = None,
         now_dt: datetime | None = None,
+        expires_at: str | None = None,
+        paths: Sequence[str] | str | None = None,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> MemoryCard:
-        """Classify and persist a memory entry (or explicit invariant rule) into SQLite + Markdown."""
-        cleaned = text.strip()
+        """Classify and persist a memory entry (or explicit invariant rule) into SQLite + Markdown.
+
+        ``<private>…</private>`` spans are replaced with ``[private]`` before anything is persisted.
+        Auto-classified rules that look like project status (rule-shape lint) are demoted to SEMANTIC
+        (``importance_reason=rule_shape_demoted``); explicit ``force_rule`` keeps the RULE tier but records
+        ``metadata.rule_shape_warning``. ``expires_at`` (UTC ISO) and ``paths`` (globs) are stored in metadata.
+        """
+        if is_only_private(text or "") and (text or "").strip():
+            raise ValueError("Nothing to remember: the text is entirely inside <private> tags.")
+        cleaned = strip_private(text or "").strip()
         if not cleaned:
             raise ValueError("Cannot remember empty text.")
+        path_globs = parse_path_globs(paths)
 
         turn_index, ts_hours = self._next_turn_index_and_ts(now_dt=now_dt)
         turn_id = f"{self.dialogue_id}_t{turn_index}"
@@ -540,6 +620,18 @@ class ExoMindWorkspace:
             tier = cls.tier
             omega = float(cls.omega)
             reason = cls.reason
+            if tier == MemoryTier.RULE and not lint_rule_text(cleaned).ok:
+                # Long project-status text is knowledge, not a behavioural invariant
+                tier = MemoryTier.SEMANTIC
+                omega = OMEGA_SEMANTIC
+                rule_prop = None
+                reason = "rule_shape_demoted"
+
+        lint_warning: list[str] = []
+        if force_rule:
+            lint_res = lint_rule_text(cleaned)
+            if not lint_res.ok:
+                lint_warning = list(lint_res.reasons)
 
         # Exact duplicate active RULE idempotency: touch existing card instead of inserting a duplicate row
         if tier == MemoryTier.RULE:
@@ -565,6 +657,12 @@ class ExoMindWorkspace:
                         if existing_card.metadata.get("source") != clean_src:
                             existing_card.metadata["source"] = clean_src
                             source_changed = True
+                    if expires_at and existing_card.metadata.get("expires_at") != expires_at:
+                        existing_card.metadata["expires_at"] = expires_at
+                        source_changed = True
+                    if path_globs and existing_card.metadata.get("paths") != path_globs:
+                        existing_card.metadata["paths"] = path_globs
+                        source_changed = True
                     self.sqlite_store.upsert_card(existing_card)
                     if source_changed:
                         self.markdown_store.save_card(existing_card)
@@ -596,6 +694,14 @@ class ExoMindWorkspace:
         )
         if isinstance(source, str) and source.strip():
             card.metadata["source"] = source.strip()
+        if expires_at:
+            card.metadata["expires_at"] = expires_at
+        if path_globs:
+            card.metadata["paths"] = path_globs
+        if lint_warning:
+            card.metadata["rule_shape_warning"] = lint_warning
+        if extra_metadata:
+            card.metadata.update(extra_metadata)
 
         # Write-time conflict detection & automatic supersession to prevent split-brain
         superseded_ids: list[str] = []
@@ -779,24 +885,108 @@ class ExoMindWorkspace:
             "text": card.text,
         }
 
+    def lint_rules(self, *, now_dt: datetime | None = None) -> list[dict[str, Any]]:
+        """Return active rules failing the rule-shape lint, each with a ready ``exomind demote <id>`` command."""
+        flagged: list[dict[str, Any]] = []
+        for c in self.list_cards(tier="rule"):
+            raw = _card_raw_rule_text(c)
+            res = lint_rule_text(raw)
+            if res.ok:
+                continue
+            flagged.append(
+                {
+                    "card_id": c.card_id,
+                    "rule_id": c.rule_prop.rule_id if c.rule_prop else None,
+                    "tokens": res.tokens,
+                    "sentences": res.sentences,
+                    "reasons": list(res.reasons),
+                    "expired": is_card_expired(c, now_dt=now_dt),
+                    "text": raw,
+                    "command": f"exomind demote {c.card_id}",
+                }
+            )
+        flagged.sort(key=lambda d: -int(d["tokens"]))
+        return flagged
+
+    def retier_card(
+        self,
+        identifier: str,
+        tier: str,
+        *,
+        now_dt: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Move a card between RULE and SEMANTIC tiers without data loss.
+
+        The old card is soft-archived (``archived_reason=retiered_to:<tier>``, audit line in
+        ``archive/forgotten.md``), a new card with the same text/source/expiry/paths is created in the
+        target tier, and Rules.md/profile.yaml are re-synced so Rules.md <-> SQLite parity holds.
+        """
+        target_raw = (tier or "").strip().lower()
+        if target_raw not in ("rule", "semantic"):
+            raise ValueError(f"Unsupported target tier '{tier}' (use 'rule' or 'semantic').")
+        target = MemoryTier(target_raw)
+        old = self.sqlite_store.get_card_by_id_or_rule_id(identifier)
+        if old is None or old.dialogue_id != self.dialogue_id:
+            raise ValueError(f"Card or rule not found: {identifier}")
+        if not _is_card_active(old):
+            raise ValueError(f"Card {old.card_id} is inactive (superseded or archived); nothing to retier.")
+        if old.tier == target:
+            raise ValueError(f"Card {old.card_id} is already in tier '{target.value}'.")
+
+        text = _card_plain_text(old)
+        speaker = str(old.metadata.get("speaker", "user")) or "user"
+        source = old.metadata.get("source")
+        reason = f"retiered_to:{target.value}"
+        self.forget_card(old.card_id, reason=reason, now_dt=now_dt)
+        new_card = self.remember(
+            text,
+            speaker=speaker,
+            force_rule=target == MemoryTier.RULE,
+            force_semantic=target == MemoryTier.SEMANTIC,
+            source=str(source) if isinstance(source, str) and source.strip() else None,
+            now_dt=now_dt,
+            expires_at=old.metadata.get("expires_at") or None,
+            paths=old.metadata.get("paths") or None,
+            extra_metadata={"retiered_from": old.card_id, "importance_reason": f"retiered_from:{old.tier.value}"},
+        )
+        self.sync_rules_files()
+        return {
+            "old_card_id": old.card_id,
+            "old_tier": old.tier.value,
+            "new_card_id": new_card.card_id,
+            "new_tier": new_card.tier.value,
+            "rule_id": new_card.rule_prop.rule_id if new_card.rule_prop else None,
+            "archived_reason": reason,
+            "text": text,
+            "warnings": list(new_card.metadata.get("rule_shape_warning", [])),
+        }
+
     def recall(
         self,
         query_text: str,
         *,
         arm_id: ArmId = "arm5",
         budget_total: int = 1000,
-        max_rule_tokens: int = 250,
+        max_rule_tokens: int | None = None,
         now_dt: datetime | None = None,
         use_jev: bool | None = None,
+        show_expired: bool = False,
     ) -> GateDecision:
-        """Run hybrid FTS5 + semantic + wall-clock Ebbinghaus + causal PPR MCDM gating over active memories."""
+        """Run hybrid FTS5 + semantic + wall-clock Ebbinghaus + causal PPR MCDM gating over active memories.
+
+        Product rule lane: pinned rules sit in a SEPARATE lane on top of ``budget_total`` so they never
+        starve dynamic cards. ``max_rule_tokens=None`` uses ``profile.rule_lane_tokens`` (default
+        unlimited); ``0`` disables pinned rules. Expired cards are skipped unless ``show_expired``.
+        (Research/benchmark paths call ``pipeline.select_memory`` directly and keep ``B_rule <= 250``.)
+        """
         cleaned_query = query_text.strip()
         if not cleaned_query:
             raise ValueError("Recall query cannot be empty.")
         if budget_total < 0:
             raise ValueError(f"budget_total must be >= 0, got {budget_total}")
-        if max_rule_tokens < 0:
+        if max_rule_tokens is not None and max_rule_tokens < 0:
             raise ValueError(f"max_rule_tokens must be >= 0, got {max_rule_tokens}")
+        rule_lane = resolve_rule_lane_tokens(self.profile) if max_rule_tokens is None else int(max_rule_tokens)
 
         from exomind.vault_index import search_vault_docs
 
@@ -807,7 +997,11 @@ class ExoMindWorkspace:
             query_ts_hours=1e12,
             query_turn_index=10**9,
         )
-        cards = [c for c in all_cards if _is_card_active(c)]
+        cards = [
+            c
+            for c in all_cards
+            if _is_card_active(c) and (show_expired or not is_card_expired(c, now_dt=now_dt))
+        ]
         if not cards:
             return GateDecision(
                 arm_id=arm_id,
@@ -846,7 +1040,33 @@ class ExoMindWorkspace:
             query_turn_index=max_idx + 1,
             limit=50,
         )
-        lexical_scores = {c.card_id: score for c, score in fts_hits if _is_card_active(c)}
+        live_ids = {c.card_id for c in cards}
+        lexical_scores = {c.card_id: score for c, score in fts_hits if c.card_id in live_ids}
+
+        # Separate product rule lane (arm5): every active rule already passed write-time supersession, so pin
+        # them all in priority order (omega desc, newest first) within the configured lane. The research
+        # pipeline's per-entity last-write-wins + B_rule <= 250 packing is NOT applied here; the MCDM pipeline
+        # below runs with max_rule_tokens=0 so the dynamic budget is exactly ``budget_total``.
+        product_pinned: list[MemoryCard] = []
+        if arm_id == "arm5" and rule_lane != 0:
+            rule_pool = sorted(
+                (
+                    c
+                    for c in cards
+                    if c.tier == MemoryTier.RULE and (c.rule_prop is None or c.rule_prop.active)
+                ),
+                key=lambda c: (
+                    -(c.rule_prop.omega if c.rule_prop is not None else c.omega),
+                    -(c.rule_prop.created_ts_hours if c.rule_prop is not None else c.created_ts_hours),
+                    c.card_id,
+                ),
+            )
+            lane_used = 0
+            for c in rule_pool:
+                if rule_lane is not None and lane_used + c.token_count > rule_lane:
+                    continue
+                product_pinned.append(c)
+                lane_used += c.token_count
 
         from exomind.pipeline import create_offline_pipeline
 
@@ -878,10 +1098,13 @@ class ExoMindWorkspace:
                 query,
                 arm_id=arm_id,
                 budget_total=budget_total,
-                max_rule_tokens=min(max_rule_tokens, budget_total),
+                max_rule_tokens=0,
                 reinforce_selected=True,
                 lexical_scores=lexical_scores or None,
             )
+            if arm_id == "arm5":
+                decision.pinned_rules = product_pinned
+                decision.budget_rule_used = sum(c.token_count for c in product_pinned)
 
             from exomind.jev import filter_cards_with_jev, resolve_jev_config
 
@@ -935,6 +1158,11 @@ class ExoMindWorkspace:
             "goals_count": len(self.profile.goals),
             "active_rules": [_card_raw_rule_text(c) for c in cards if c.tier == MemoryTier.RULE],
             "jev": probe_jev_status(self.profile),
+            "rule_lane_tokens": resolve_rule_lane_tokens(self.profile),
+            "expired_cards": sum(1 for c in cards if is_card_expired(c)),
+            "path_scoped_rules": sum(
+                1 for c in cards if c.tier == MemoryTier.RULE and parse_path_globs(c.metadata.get("paths"))
+            ),
         }
 
 
@@ -982,7 +1210,7 @@ def init_exomind_workspace(
         (ws_dir / sub).mkdir(parents=True, exist_ok=True)
 
     (ws_dir / "profile.yaml").write_text(
-        yaml.safe_dump(asdict(profile), allow_unicode=True, sort_keys=False),
+        yaml.safe_dump(profile_to_mapping(profile), allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
     (ws_dir / "Core.md").write_text(_render_core_md(profile), encoding="utf-8")
@@ -1049,7 +1277,7 @@ def load_active_workspace(
     if not profile_path.exists():
         return None
     raw = yaml.safe_load(profile_path.read_text(encoding="utf-8")) or {}
-    profile = ExoMindProfile(**raw)
+    profile = profile_from_mapping(raw if isinstance(raw, dict) else {})
     return ExoMindWorkspace(ws_dir, profile, connect_db=connect_db)
 
 
@@ -1209,7 +1437,7 @@ def interactive_onboarding(
         output_fn(f"     Ana klasörün (yeni sohbet açacağın yer): {root_str}")
         output_fn(f"     Bellek dosyalarının tutulduğu yer:       {ws_str}")
         output_fn("\nİlk açılış yönergesi:")
-        output_fn(f"  1) Ajan kancalarını ve 12 araçlı MCP sunucusunu bağla: `{hook_cmd}`")
+        output_fn(f"  1) Ajan kancalarını ve 13 araçlı MCP sunucusunu bağla: `{hook_cmd}`")
         output_fn("  2) Sağlık ve doğruluk kontrolü yap: `exomind doctor` ve `exomind audit`")
         output_fn(
             f"  3) Şimdi ajanında (Codex, Claude Code, Cursor, Antigravity) bu klasörü açıp YENİ BİR SOHBET başlat:\n"
@@ -1223,7 +1451,7 @@ def interactive_onboarding(
         output_fn(f"     Main folder (open a new chat here): {root_str}")
         output_fn(f"     Where memory files are stored:      {ws_str}")
         output_fn("\nFirst-launch guide:")
-        output_fn(f"  1) Wire agent hooks and the 12-tool MCP server: `{hook_cmd}`")
+        output_fn(f"  1) Wire agent hooks and the 13-tool MCP server: `{hook_cmd}`")
         output_fn("  2) Verify health and workspace truth: `exomind doctor` and `exomind audit`")
         output_fn(
             f"  3) Now open this folder in your agent (Codex, Claude Code, Cursor, Antigravity) and start a NEW CHAT:\n"
