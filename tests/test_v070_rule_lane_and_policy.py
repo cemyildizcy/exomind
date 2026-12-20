@@ -440,6 +440,25 @@ def test_vault_sync_ttl_persists_across_workspace_objects(tmp_path: Path) -> Non
         assert any(h.path.endswith("otlp.md") for h in hits)
 
 
+def test_vault_dir_fingerprint_stable_across_reads_and_ignores_exomind_writes(tmp_path: Path) -> None:
+    """Regression: Windows DirEntry.stat() serves lazily-updated NTFS parent-index mtimes for new folders."""
+    from exomind import vault_index
+
+    ws = _init_ws(tmp_path, lang="en")
+    for i in range(10):
+        sub = tmp_path / f"notes{i}" / "deep"
+        sub.mkdir(parents=True)
+        (sub / f"n{i}.md").write_text(f"# Note {i}\n", encoding="utf-8")
+        fp1 = vault_index.vault_dir_fingerprint(ws.project_root, ws.workspace_dir)
+        vault_index.sync_vault_docs(ws)  # reads every new folder/file
+        assert vault_index.vault_dir_fingerprint(ws.project_root, ws.workspace_dir) == fp1
+
+    fp = vault_index.vault_dir_fingerprint(ws.project_root, ws.workspace_dir)
+    ws.remember("Fingerprint must ignore ExoMind's own writes.", force_rule=True)
+    run_session_end(ws, summary="Wrote receipts, daily log and session state.")
+    assert vault_index.vault_dir_fingerprint(ws.project_root, ws.workspace_dir) == fp
+
+
 # ---------------------------------------------------------------------------
 # 7. Expiring memories
 # ---------------------------------------------------------------------------

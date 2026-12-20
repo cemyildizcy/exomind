@@ -471,7 +471,11 @@ def _extract_snippet(body_preview: str, query_tokens: Sequence[str], max_len: in
 
 
 def vault_dir_fingerprint(project_root: Path, workspace_dir: Path) -> str:
-    """Cheap fingerprint of directory mtimes (same pruning as discovery; files are never stat-ed)."""
+    """Cheap fingerprint of directory mtimes (same pruning as discovery; files are never stat-ed).
+
+    ExoMind's own write locations are excluded: ``.exomind/`` is pruned from the project-root walk like
+    every other ``_EXCLUDED_DIRS`` entry, so SQLite/WAL, session-state, receipts and cards never bump it.
+    """
     digest = hashlib.sha256()
     count = 0
     roots = [Path(workspace_dir) / "knowledge", Path(project_root)]
@@ -495,7 +499,9 @@ def vault_dir_fingerprint(project_root: Path, workspace_dir: Path) -> str:
                 continue
             for e in entries:
                 try:
-                    mt = e.stat(follow_symlinks=False).st_mtime_ns
+                    # Authoritative stat: on Windows DirEntry.stat() returns the parent's NTFS index copy of
+                    # the timestamps, which is updated lazily and flips after the first read of a new folder.
+                    mt = os.stat(e.path, follow_symlinks=False).st_mtime_ns
                 except OSError:
                     continue
                 digest.update(f"{e.path}:{mt}".encode("utf-8", "replace"))
