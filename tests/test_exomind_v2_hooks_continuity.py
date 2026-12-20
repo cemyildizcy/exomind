@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from exomind import __version__
 from exomind.cli import main as exomind_cli_main
 from exomind.continuity import append_journal_entry, record_knowledge_concept, upsert_last_session_card, upsert_thread
@@ -109,14 +111,18 @@ def test_continuity_session_cards_threads_knowledge_and_compact(tmp_path: Path) 
     assert "First session work" in Path(real["archive_path"]).read_text(encoding="utf-8")
 
 
-def test_hooks_session_start_end_receipt_install_and_doctor(tmp_path: Path) -> None:
+def test_hooks_session_start_end_receipt_install_and_doctor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "fake_home")
     _init_project(tmp_path, obsidian=True)
     out: list[str] = []
 
     # 1. Install hooks for all 6 agents + verify idempotency on second run
     assert exomind_cli_main(["hooks", "install", "--agent", "all", "--dir", str(tmp_path), "--json"], output_fn=out.append) == 0
     inst1 = json.loads(out[-1])
-    assert len(inst1["installed"]) == 12  # claude: 2 + codex: 3 + antigravity: 2 + cursor/opencode/hermes: 1 each + hermes-plugin: 2
+    assert len(inst1["installed"]) == 10  # claude: 2 + codex: 3 + antigravity: 2 + cursor/opencode/hermes: 1 each
 
     # Pre-existing user text in AGENTS.md must survive idempotent re-install
     agents_md = tmp_path / "AGENTS.md"
