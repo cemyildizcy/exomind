@@ -96,18 +96,43 @@ def card_from_dict(data: dict[str, Any]) -> MemoryCard:
     )
 
 
-class MarkdownCardStore:
-    """Persists MemoryCard instances as UTF-8 Markdown files with JSON frontmatter."""
+class CardIdCollisionError(ValueError):
+    """Raised when saving a card would overwrite a DIFFERENT card file that has the same card_id."""
 
-    def __init__(self, cards_dir: Path | str) -> None:
+
+def _same_card_identity(a: MemoryCard, b: MemoryCard) -> bool:
+    """Same logical card: identical creation timestamp and tier (text may be hand-edited in place)."""
+    return a.tier == b.tier and abs(float(a.created_ts_hours) - float(b.created_ts_hours)) < 1e-6
+
+
+class MarkdownCardStore:
+    """Persists MemoryCard instances as UTF-8 Markdown files with JSON frontmatter.
+
+    With ``guard_card_ids=True`` (product workspaces), :meth:`save_card` refuses to overwrite an existing
+    file whose card has the same id but a different identity (tier / created_ts_hours), e.g. a legacy
+    ``card_<project>_t<N>`` id minted independently on two machines.
+    """
+
+    def __init__(self, cards_dir: Path | str, *, guard_card_ids: bool = False) -> None:
         self.cards_dir = Path(cards_dir)
         self.cards_dir.mkdir(parents=True, exist_ok=True)
+        self.guard_card_ids = guard_card_ids
 
     def _card_path(self, dialogue_id: str, card_id: str) -> Path:
         return self.cards_dir / _safe_filename(dialogue_id) / f"{_safe_filename(card_id)}.md"
 
     def save_card(self, card: MemoryCard) -> Path:
         path = self._card_path(card.dialogue_id, card.card_id)
+        if self.guard_card_ids and path.exists():
+            try:
+                existing = self.load_path(path)
+            except Exception:
+                existing = None  # unreadable file: allow repair
+            if existing is not None and not _same_card_identity(existing, card):
+                raise CardIdCollisionError(
+                    f"Refusing to overwrite {path.name}: it holds a different card with the same id "
+                    f"({existing.text[:60]!r} vs {card.text[:60]!r}). Run `exomind sync` to re-key it."
+                )
         path.parent.mkdir(parents=True, exist_ok=True)
         meta = card_to_dict(card)
         body = meta.pop("text")

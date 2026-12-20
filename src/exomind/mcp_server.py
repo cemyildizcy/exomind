@@ -18,6 +18,7 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
         "exomind_remember",
         "exomind_supersede",
         "exomind_forget",
+        "exomind_retier",
         "exomind_thread_close",
         "exomind_session_end",
     }
@@ -81,6 +82,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Optional override to enable or disable fail-open Jev screening and reranking.",
                 },
+                "show_expired": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include memories past their expires_at.",
+                },
             },
             "required": ["query"],
         },
@@ -102,8 +108,18 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "Memory text or invariant rule to store."},
-                "rule": {"type": "boolean", "default": False, "description": "Pin explicitly as MemoryTier.RULE (omega=5.0)."},
+                "rule": {"type": "boolean", "default": False, "description": "Pin explicitly as MemoryTier.RULE (omega=5.0). Use only for short durable behavioural constraints; facts and project status go in as plain memories."},
                 "speaker": {"type": "string", "default": "user"},
+                "expires_at": {
+                    "type": "string",
+                    "description": "Optional expiry (YYYY-MM-DD or ISO-8601 UTC); expired memories are hidden from recall.",
+                },
+                "ttl": {"type": "string", "description": "Optional relative expiry such as 12h, 7d or 2w."},
+                "paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Path-scoped rule globs (implies rule=true); injected only when matching files are touched.",
+                },
             },
             "required": ["text"],
         },
@@ -183,6 +199,31 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    },
+    {
+        "name": "exomind_retier",
+        "description": (
+            "Move a memory card between tiers (rule <-> semantic). A new card with the same text/source is created "
+            "first, then the old card is soft-archived with an audit line (recoverable, nothing is deleted) and "
+            "Rules.md <-> SQLite parity is preserved. Promoting to 'rule' applies normal conflict supersession; "
+            "any superseded rules are returned in superseded_card_ids. Use it to demote long project-status "
+            "'rules' into normal knowledge cards."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "Existing card_id or rule_id."},
+                "tier": {"type": "string", "enum": ["semantic", "rule"], "default": "semantic"},
+            },
+            "required": ["id"],
+        },
+        "annotations": {
+            "title": "Retier (Demote/Promote) Card",
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
             "openWorldHint": False,
         },
     },
@@ -384,8 +425,11 @@ class ExoMindMCPServer:
             budget = int(arguments.get("budget", 1000))
             arm = str(arguments.get("arm", "arm5"))
             use_jev = arguments.get("jev") if isinstance(arguments.get("jev"), bool) else None
+            show_expired = bool(arguments.get("show_expired", False))
             ws = self._load_workspace()
-            dec = ws.recall(query, arm_id=arm, budget_total=budget, use_jev=use_jev)  # type: ignore[arg-type]
+            dec = ws.recall(  # type: ignore[arg-type]
+                query, arm_id=arm, budget_total=budget, use_jev=use_jev, show_expired=show_expired
+            )
             b_map = {b.card_id: b for b in dec.ranked_breakdowns}
             result: dict[str, Any] = {
                 "arm_id": dec.arm_id,
@@ -420,11 +464,32 @@ class ExoMindMCPServer:
             return result
 
         if name == "exomind_remember":
+            from exomind.memory_policy import parse_path_globs, resolve_expiry
+
             text = str(arguments.get("text", ""))
-            force_rule = bool(arguments.get("rule", False))
+            raw_paths = arguments.get("paths")
+            path_globs = parse_path_globs(raw_paths if isinstance(raw_paths, (list, str)) else None)
+            force_rule = bool(arguments.get("rule", False)) or bool(path_globs)
             speaker = str(arguments.get("speaker", "user"))
+            exp_raw = arguments.get("expires_at")
+            ttl_raw = arguments.get("ttl")
+            expires_at = resolve_expiry(
+                expires=str(exp_raw) if isinstance(exp_raw, str) and exp_raw.strip() else None,
+                ttl=str(ttl_raw) if isinstance(ttl_raw, str) and ttl_raw.strip() else None,
+            )
             ws = self._load_workspace()
-            card = ws.remember(text, speaker=speaker, force_rule=force_rule, source=self.default_source)
+            card = ws.remember(
+                text,
+                speaker=speaker,
+                force_rule=force_rule,
+                source=self.default_source,
+                expires_at=expires_at,
+                paths=path_globs or None,
+            )
+            warnings = [
+                f"rule-shape lint: {r} (consider exomind_retier to semantic)"
+                for r in card.metadata.get("rule_shape_warning", [])
+            ]
             return {
                 "card_id": card.card_id,
                 "tier": card.tier.value,
@@ -433,6 +498,10 @@ class ExoMindMCPServer:
                 "entities": list(card.entities),
                 "superseded_card_ids": list(card.metadata.get("superseded_card_ids", [])),
                 "source": card.metadata.get("source"),
+                "importance_reason": card.metadata.get("importance_reason"),
+                "expires_at": card.metadata.get("expires_at"),
+                "paths": list(card.metadata.get("paths", [])),
+                "warnings": warnings,
                 "text": card.text,
             }
 
@@ -468,6 +537,12 @@ class ExoMindMCPServer:
             reason = str(arguments.get("reason", "forgotten"))
             ws = self._load_workspace()
             return ws.forget_card(target_id, reason=reason)
+
+        if name == "exomind_retier":
+            target_id = str(arguments.get("id", "")).strip()
+            tier = str(arguments.get("tier", "semantic")).strip().lower() or "semantic"
+            ws = self._load_workspace()
+            return ws.retier_card(target_id, tier)
 
         if name == "exomind_doctor":
             from exomind.doctor import run_doctor

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import time
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING, Sequence
 import yaml
 
 from exomind.contracts import VaultDocHit
+from exomind.memory_policy import strip_private
 from exomind.tokenization import count_tokens
 
 if TYPE_CHECKING:
@@ -142,6 +144,14 @@ _MAX_READ_BYTES = 48_000
 _MAX_INDEXED_BODY_CHARS = 16_000
 _MAX_PREVIEW_CHARS = 2_000
 _VAULT_SYNC_TTL_SECONDS = 15.0
+#: Max staleness when the directory fingerprint is unchanged (in-place edits do not bump dir mtimes).
+_VAULT_FULL_RESCAN_SECONDS = 300.0
+_MAX_FINGERPRINT_DIRS = 5000
+
+
+def _wall_clock() -> float:
+    """Wall-clock seconds (indirection so tests can inject a deterministic clock)."""
+    return time.time()
 
 
 def fold_turkish_ascii(text: str) -> str:
@@ -304,7 +314,8 @@ def sync_vault_docs(ws: ExoMindWorkspace) -> dict[str, int]:
                 raw_bytes = fh.read(_MAX_READ_BYTES)
         except OSError:
             continue
-        raw_text = raw_bytes.decode("utf-8", errors="replace")
+        # User notes may carry <private> spans: never index or preview them
+        raw_text = strip_private(raw_bytes.decode("utf-8", errors="replace"))
         title, headings, indexed_body, body_preview = _parse_markdown_note(
             raw_text, fallback_stem=path.stem
         )
@@ -466,6 +477,95 @@ def _extract_snippet(body_preview: str, query_tokens: Sequence[str], max_len: in
     return snippet
 
 
+def vault_dir_fingerprint(project_root: Path, workspace_dir: Path) -> str:
+    """Cheap fingerprint of directory mtimes (same pruning as discovery; files are never stat-ed).
+
+    ExoMind's own write locations are excluded: ``.exomind/`` is pruned from the project-root walk like
+    every other ``_EXCLUDED_DIRS`` entry, so SQLite/WAL, session-state, receipts and cards never bump it.
+    """
+    digest = hashlib.sha256()
+    count = 0
+    roots = [Path(workspace_dir) / "knowledge", Path(project_root)]
+    for base in roots:
+        if not base.is_dir():
+            continue
+        try:
+            digest.update(f"{base}:{os.stat(base).st_mtime_ns}".encode("utf-8", "replace"))
+        except OSError:
+            continue
+        stack = [base]
+        while stack and count < _MAX_FINGERPRINT_DIRS:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    entries = sorted(
+                        (e for e in it if e.is_dir(follow_symlinks=False) and not _is_excluded_dir(e.name)),
+                        key=lambda e: e.name,
+                    )
+            except OSError:
+                continue
+            for e in entries:
+                try:
+                    # Authoritative stat: on Windows DirEntry.stat() returns the parent's NTFS index copy of
+                    # the timestamps, which is updated lazily and flips after the first read of a new folder.
+                    mt = os.stat(e.path, follow_symlinks=False).st_mtime_ns
+                except OSError:
+                    continue
+                digest.update(f"{e.path}:{mt}".encode("utf-8", "replace"))
+                count += 1
+                stack.append(Path(e.path))
+    return digest.hexdigest()
+
+
+def ensure_vault_synced(ws: ExoMindWorkspace, *, force: bool = False) -> bool:
+    """Sync the vault index only when needed; returns True when a full ``sync_vault_docs`` ran.
+
+    Hooks run as fresh processes, so the TTL is persisted in SQLite (``exomind_meta``) rather than only on
+    the in-memory workspace. Beyond the TTL, an unchanged directory-mtime fingerprint skips the walk for up
+    to ``_VAULT_FULL_RESCAN_SECONDS``.
+    """
+    now_mono = time.monotonic()
+    last_mono = getattr(ws, "_last_vault_sync_mono", None)
+    if not force and last_mono is not None and (now_mono - float(last_mono)) <= _VAULT_SYNC_TTL_SECONDS:
+        return False
+
+    store = ws.sqlite_store
+    k_check = f"vault_checked_at:{ws.dialogue_id}"
+    k_full = f"vault_full_sync_at:{ws.dialogue_id}"
+    k_fp = f"vault_dir_fp:{ws.dialogue_id}"
+    now_wall = _wall_clock()
+
+    def _as_float(raw: str | None) -> float | None:
+        try:
+            return float(raw) if raw is not None else None
+        except ValueError:
+            return None
+
+    if not force:
+        checked = _as_float(store.get_meta(k_check))
+        if checked is not None and 0 <= (now_wall - checked) <= _VAULT_SYNC_TTL_SECONDS:
+            ws._last_vault_sync_mono = now_mono
+            return False
+
+    fp = vault_dir_fingerprint(ws.project_root, ws.workspace_dir)
+    if not force:
+        full_at = _as_float(store.get_meta(k_full))
+        if (
+            store.get_meta(k_fp) == fp
+            and full_at is not None
+            and 0 <= (now_wall - full_at) <= _VAULT_FULL_RESCAN_SECONDS
+        ):
+            store.set_meta({k_check: f"{now_wall:.3f}"})
+            ws._last_vault_sync_mono = now_mono
+            return False
+
+    sync_vault_docs(ws)
+    done = _wall_clock()
+    store.set_meta({k_check: f"{done:.3f}", k_full: f"{done:.3f}", k_fp: fp})
+    ws._last_vault_sync_mono = time.monotonic()
+    return True
+
+
 def search_vault_docs(
     ws: ExoMindWorkspace,
     query_text: str,
@@ -475,11 +575,7 @@ def search_vault_docs(
     if limit <= 0 or not query_text or not query_text.strip():
         return []
 
-    now_mono = time.monotonic()
-    last_sync = getattr(ws, "_last_vault_sync_mono", None)
-    if last_sync is None or (now_mono - float(last_sync)) > _VAULT_SYNC_TTL_SECONDS:
-        sync_vault_docs(ws)
-        ws._last_vault_sync_mono = time.monotonic()
+    ensure_vault_synced(ws)
 
     tokens = _tokenize_vault_query(query_text)
     fts_query = _build_vault_fts_query(tokens)

@@ -1,4 +1,4 @@
-"""Comprehensive v0.6.0 test suite: portable export/redaction, mobile inbox ingest, 12-tool MCP, HTTP bridge + OAuth 2.1, and setup prompts."""
+"""Comprehensive v0.6.0 test suite: portable export/redaction, mobile inbox ingest, 13-tool MCP, HTTP bridge + OAuth 2.1, and setup prompts."""
 
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def live_http_server(tmp_path: Path):
 
 
 def test_v06_version_and_lazy_exports() -> None:
-    assert __version__ == "0.6.5"
+    assert __version__ == "0.7.0"
     assert callable(redact_secrets)
     assert callable(export_context_bundle)
     assert callable(ingest_inbox)
@@ -288,13 +288,13 @@ def test_ingest_inbox_routing_idempotency_and_clear(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. 12-Tool MCP Server + Thread Safety + Remote & Read-Only Guards
+# 3. 13-Tool MCP Server + Thread Safety + Remote & Read-Only Guards
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_12_tools_context_session_end_and_remote_guards(tmp_path: Path) -> None:
+def test_mcp_13_tools_context_session_end_and_remote_guards(tmp_path: Path) -> None:
     _init_ws(tmp_path)
-    assert len(MCP_TOOLS) == 12
+    assert len(MCP_TOOLS) == 13
 
     srv = ExoMindMCPServer(base_dir=tmp_path, remote_mode=True)
     # exomind_context
@@ -388,7 +388,7 @@ def test_http_health_openapi_rest_auth_and_remote_source(live_http_server) -> No
     health = json.loads(body)
     assert health["status"] == "ok"
     assert health["name"] == "exomind"
-    assert health["version"] == "0.6.5"
+    assert health["version"] == "0.7.0"
 
     # GET /openapi.json (public, dynamic servers, x-openai-isConsequential: false)
     st, _, body = _http_request(port, "GET", "/openapi.json")
@@ -503,7 +503,7 @@ def test_http_streamable_mcp_single_batch_notification_and_405(live_http_server)
     )
     assert st == 200
     data = json.loads(body)
-    assert len(data["result"]["tools"]) == 12
+    assert len(data["result"]["tools"]) == 13
 
     # Batch array (ping + notification + status) -> 200 OK array of 2
     batch = [

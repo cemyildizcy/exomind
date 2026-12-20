@@ -62,18 +62,11 @@ def _ref_exists(ref: str, project_root: Path, workspace_dir: Path) -> bool:
 
 
 def _parse_rules_md_readonly(rules_path: Path) -> list[str]:
+    from exomind.memory_policy import parse_rules_md_bullets
+
     if not rules_path.exists():
         return []
-    rules: list[str] = []
-    for line in rules_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        s = line.strip()
-        if s.startswith("## ") and ("superseded" in s.lower() or "geçersiz" in s.lower()):
-            break
-        if s.startswith("- "):
-            item = s[2:].strip()
-            if item:
-                rules.append(item)
-    return rules
+    return parse_rules_md_bullets(rules_path.read_text(encoding="utf-8", errors="replace"))
 
 
 def _read_active_db_rules_readonly(sqlite_path: Path, dialogue_id: str) -> tuple[list[str] | None, str | None]:
@@ -93,12 +86,41 @@ def _read_active_db_rules_readonly(sqlite_path: Path, dialogue_id: str) -> tuple
         for row in rows:
             card = card_from_dict(json.loads(row["card_json"]))
             if _is_card_active(card):
-                raw = _card_raw_rule_text(card)
+                from exomind.memory_policy import normalize_rule_text
+
+                raw = normalize_rule_text(_card_raw_rule_text(card))
                 if raw:
                     texts.append(raw)
         return texts, None
     except Exception as exc:
         return None, str(exc)
+
+
+def _read_expired_cards_readonly(sqlite_path: Path, dialogue_id: str) -> list[dict[str, Any]]:
+    """List active cards past ``metadata.expires_at`` via read-only SQLite (`?mode=ro`)."""
+    from exomind.memory_policy import is_card_expired
+
+    if not sqlite_path.exists():
+        return []
+    has_wal = Path(str(sqlite_path) + "-wal").exists()
+    uri = f"{sqlite_path.resolve().as_uri()}?mode=ro" + ("" if has_wal else "&immutable=1")
+    out: list[dict[str, Any]] = []
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=5.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT card_json FROM cards WHERE dialogue_id = ? AND card_json LIKE '%expires_at%'",
+                (dialogue_id,),
+            ).fetchall()
+        for row in rows:
+            card = card_from_dict(json.loads(row["card_json"]))
+            if _is_card_active(card) and is_card_expired(card):
+                out.append(
+                    {"card_id": card.card_id, "tier": card.tier.value, "expires_at": card.metadata.get("expires_at")}
+                )
+    except Exception:
+        return []
+    return out
 
 
 def _extract_receipt_files(receipt_path: Path) -> list[str]:
@@ -427,6 +449,19 @@ def run_audit(
                                 recommendation="Commit or review uncommitted changes.",
                             )
                         )
+
+    for exp in _read_expired_cards_readonly(ws.sqlite_path, ws.dialogue_id):
+        findings.append(
+            AuditFinding(
+                code="EXPIRED_MEMORY",
+                severity="info",
+                source="memory.sqlite",
+                location=exp["card_id"],
+                message=f"Card {exp['card_id']} ({exp['tier']}) expired at {exp['expires_at']} and is hidden from recall.",
+                target=exp["card_id"],
+                recommendation="Run `exomind compact --expired` to archive expired cards.",
+            )
+        )
 
     errors_cnt = sum(1 for f in findings if f.severity == "error")
     warnings_cnt = sum(1 for f in findings if f.severity == "warning")

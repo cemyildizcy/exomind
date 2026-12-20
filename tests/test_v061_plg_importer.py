@@ -17,7 +17,7 @@ from exomind.cli import main as exomind_cli_main
 
 
 def test_version_and_exports_v061() -> None:
-    assert __version__ == "0.6.5"
+    assert __version__ == "0.7.0"
     assert callable(discover_instruction_files)
     assert callable(import_existing_rules)
 
@@ -73,7 +73,8 @@ def test_discover_and_import_claude_cursor_and_mdc_with_hook_exclusion(tmp_path:
     assert res["context_cards_indexed"] == 3
     assert res["skipped_duplicates"] == 0
     assert res["raw_file_tokens"] > 0
-    assert res["rule_tokens_used"] <= 250
+    assert res["rule_token_cap"] is None  # product rule lane defaults to unlimited (v0.7.0)
+    assert res["rule_tokens_used"] > 0
 
     # Verify ExoMind's own hook block was NEVER imported
     all_texts = " ".join(c.text for c in ws.list_cards())
@@ -139,7 +140,8 @@ def test_import_dry_run_and_cli_summary_box(tmp_path: Path) -> None:
 
 
 def test_import_explicit_files_and_rule_cap_demotion(tmp_path: Path) -> None:
-    """`--files` scopes import explicitly, and rules beyond the 250-token rule cap demote cleanly to SEMANTIC."""
+    """`--files` scopes import explicitly; the default rule lane is unlimited, and an explicitly configured
+    `rule_lane_tokens` cap demotes overflow rules cleanly to SEMANTIC."""
     # 15 long constraint rules (~25 tokens each = ~375 tokens > 250 cap)
     many_rules = "\n".join(
         f"- Always enforce deterministic schema validation contract number {i} across all distributed microservices and gateway nodes."
@@ -152,6 +154,19 @@ def test_import_explicit_files_and_rule_cap_demotion(tmp_path: Path) -> None:
         tmp_path,
         ExoMindProfile(language="en", user_name="Cem", project_name="Cap Test"),
     )
+    # Default product lane is unlimited: a dry run pins every constraint as a rule
+    from exomind.importer import import_existing_rules
+
+    dry = import_existing_rules(ws, base_dir=tmp_path, files=[custom], dry_run=True)
+    assert dry["rule_token_cap"] is None
+    assert dry["rules_pinned"] == 15
+    assert dry["rule_cap_demoted"] == 0
+
+    # Explicit per-workspace lane (persisted to profile.yaml) restores the legacy 250-token behaviour
+    from exomind.onboarding import set_profile_value
+
+    set_profile_value(ws.profile, "rule_lane_tokens", 250)
+    ws._save_profile()
     out: list[str] = []
     rc = exomind_cli_main(
         ["import", "--dir", str(tmp_path), "--files", str(custom), "--json"],
@@ -230,8 +245,8 @@ def test_shareable_status_card_and_unchanged_json(tmp_path: Path) -> None:
     assert "Demo Brain (demo-brain)" in card
     assert "rule=1, semantic=1, episodic=0" in card
     assert "1 open" in card
-    assert "1,000 tok / <=250 rule lane" in card
-    assert "12 MCP tools" in card
+    assert "1,000 tok + rule lane (unlimited)" in card
+    assert "13 MCP tools" in card
 
     out_json: list[str] = []
     assert exomind_cli_main(["status", "--dir", str(tmp_path), "--json"], output_fn=out_json.append) == 0

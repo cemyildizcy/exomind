@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal, Sequence
 
 from exomind.tokenization import TiktokenCounter
+from exomind.contracts import MemoryCard, MemoryTier
 from exomind.continuity import (
     HYGIENE_LAST_SESSION_MAX_CARDS,
     _normalize_session_id,
@@ -22,11 +23,25 @@ from exomind.continuity import (
     append_daily_log,
     compact_workspace,
     measure_continuity_hygiene,
+    parse_threads,
     record_receipt,
     upsert_last_session_card,
     upsert_thread,
 )
-from exomind.onboarding import ExoMindWorkspace, load_active_workspace
+from exomind.memory_policy import (
+    HOOK_CONTEXT_CHAR_CEILING,
+    card_path_globs,
+    extract_prompt_paths,
+    is_card_expired,
+    path_matches_any,
+    resolve_rule_lane_tokens,
+    is_only_private,
+    is_rule_meta_comment,
+    parse_rule_meta_comment,
+    strip_private,
+    strip_private_payload,
+)
+from exomind.onboarding import ExoMindWorkspace, _card_raw_rule_text, _is_card_active, load_active_workspace
 from exomind.updater import get_cached_update_status
 
 AgentTarget = Literal["claude", "codex", "cursor", "opencode", "hermes", "antigravity", "all", "auto"]
@@ -41,11 +56,15 @@ _SUPERSEDED_SECTION_RE = re.compile(
     r"\n+##\s+(?:Superseded Rules|Geçersiz Kılınan Kurallar)\b.*\Z", re.DOTALL
 )
 
+# Only imperative, durable behavioural directives trigger the save-rule notice (not every "always"/"asla").
 _RULE_PROMPT_RE = re.compile(
-    r"(?:bundan\s+sonra|bunu\s+böyle\s+yapma|\basla\b|\bher\s+zaman\b|"
-    r"\bfrom\s+now\s+on\b|\bnever\b|\balways\b|\bstop\s+doing\b)",
+    r"(?:\bbundan\s+(?:sonra|böyle)\b|\bbunu\s+(?:böyle|bir\s+daha)\s+yapma\b|\bbir\s+daha\s+(?:asla\s+)?\S+(?:ma|me)\b|"
+    r"\bartık\s+(?:hep|her\s+zaman|asla)\b|\bhep\s+böyle\s+yap\b|"
+    r"\bfrom\s+now\s+on\b|\bgoing\s+forward\b|\bstop\s+doing\b|\bdon['’]?t\s+ever\b|\bdo\s+not\s+ever\b|"
+    r"\bnever\s+again\b|\bnever\s+do\s+(?:this|that)\b|\balways\s+do\s+(?:this|it\s+this\s+way)\b)",
     re.IGNORECASE,
 )
+_RULE_PROMPT_MAX_CHARS = 300
 _RECALL_PROMPT_RE = re.compile(
     r"(?:daha\s+önce|\bgeçen\b|ne\s+karar|nerede\s+kalmıştık|"
     r"\bpreviously\b|\blast\s+time\b|what\s+did\s+we\s+decide)",
@@ -154,6 +173,7 @@ def _default_session_state(session_id: str = "default") -> dict[str, Any]:
         "delivered_ids": [],
         "last_prompt_hash": None,
         "antigravity_checkpoints": 0,
+        "scoped_rules_delivered": [],
     }
 
 
@@ -189,6 +209,7 @@ def _normalize_session_state(raw: Any, session_id: str) -> dict[str, Any]:
     base["last_prompt_hash"] = str(lph).strip() if isinstance(lph, str) and lph.strip() else None
     ag_cp = raw.get("antigravity_checkpoints")
     base["antigravity_checkpoints"] = int(ag_cp) if isinstance(ag_cp, int) and not isinstance(ag_cp, bool) and ag_cp >= 0 else 0
+    base["scoped_rules_delivered"] = _str_list(raw.get("scoped_rules_delivered"), _MAX_DELIVERED_IDS)
     return base
 
 
@@ -496,7 +517,8 @@ def _strip_md_for_prompt(text: str, *, strip_superseded: bool = False) -> str:
         cleaned = _SUPERSEDED_SECTION_RE.sub("", cleaned).strip()
     cleaned = _LINKS_TAIL_RE.sub("", cleaned).strip()
     # Drop redundant top-level H1 heading because session-start adds `### <Section Title>`
-    lines = cleaned.splitlines()
+    # Drop ExoMind's own Rules.md metadata comments (`<!-- exomind: expires_at=...; paths=... -->`)
+    lines = [ln for ln in cleaned.splitlines() if not is_rule_meta_comment(ln)]
     if lines and lines[0].startswith("# "):
         lines = lines[1:]
     return "\n".join(lines).strip()
@@ -641,90 +663,363 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
     return {"summary": chosen, "files": touched_files[:20]}
 
 
+RULES_SECTION_TITLE = "Invariant Rules (M_rule, omega=5.0)"
+_RULE_INDEX_MAX_CHARS = 600
+_MIN_SECTION_CHARS = 120
+_LAST_INJECTION_FILE = "last-injection.json"
+
+
+def _rule_priority_key(card: MemoryCard) -> tuple[float, float, str]:
+    """Highest omega first, then newest first (Rules.md itself is rendered oldest-first)."""
+    rp = card.rule_prop
+    omega = float(rp.omega) if rp is not None else float(card.omega)
+    created = float(rp.created_ts_hours) if rp is not None else float(card.created_ts_hours)
+    return (-omega, -created, card.card_id)
+
+
+def collect_live_rules(
+    ws: ExoMindWorkspace, *, now_dt: datetime | None = None
+) -> tuple[list[MemoryCard], list[MemoryCard]]:
+    """Return ``(global_rules, path_scoped_rules)``: active, unexpired RULE cards in priority order."""
+    try:
+        cards = ws.sqlite_store.get_causal_cards(
+            dialogue_id=ws.dialogue_id,
+            query_ts_hours=1e12,
+            query_turn_index=10**9,
+            tiers=[MemoryTier.RULE],
+            active_rules_only=True,
+        )
+    except Exception:
+        return [], []
+    seen: set[str] = set()
+    live: list[MemoryCard] = []
+    for c in sorted(cards, key=_rule_priority_key):
+        if not _is_card_active(c) or is_card_expired(c, now_dt=now_dt):
+            continue
+        key = re.sub(r"\s+", " ", _card_raw_rule_text(c)).strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        live.append(c)
+    scoped = [c for c in live if card_path_globs(c)]
+    global_rules = [c for c in live if not card_path_globs(c)]
+    return global_rules, scoped
+
+
+def _reconcile_from_markdown(ws: ExoMindWorkspace) -> dict[str, Any] | None:
+    """Fail-open, mtime-gated Markdown -> SQLite reconcile (git-synced vaults: memory.sqlite is per machine)."""
+    try:
+        from exomind.doctor import reconcile_markdown_if_changed
+
+        return reconcile_markdown_if_changed(ws)
+    except Exception as exc:  # pragma: no cover - never block a hook
+        return {"skipped": f"error:{type(exc).__name__}"}
+
+
+def _db_rule_row_count(ws: ExoMindWorkspace) -> int:
+    """Number of RULE rows (any state) in SQLite; ``-1`` when the DB cannot be read."""
+    try:
+        return len(
+            ws.sqlite_store.get_causal_cards(
+                dialogue_id=ws.dialogue_id, query_ts_hours=1e12, query_turn_index=10**9, tiers=[MemoryTier.RULE]
+            )
+        )
+    except Exception:
+        return -1
+
+
+def _rules_md_bullets(ws: ExoMindWorkspace, *, now_dt: datetime | None = None) -> list[str]:
+    """Fallback for an empty/unreadable SQLite: active, unexpired, unscoped `- ` bullets from Rules.md.
+
+    Expiry and path scopes come from the ``<!-- exomind: ... -->`` comment written under each bullet.
+    """
+    if not ws.rules_path.exists():
+        return []
+    raw = _FRONTMATTER_RE.sub("", ws.rules_path.read_text(encoding="utf-8", errors="replace"))
+    raw = _SUPERSEDED_SECTION_RE.sub("", raw)
+    items: list[str] = []
+    pending: str | None = None
+
+    def _flush(meta: dict[str, Any] | None) -> None:
+        nonlocal pending
+        if pending is None:
+            return
+        if meta is not None:
+            exp = meta.get("expires_at")
+            stub = MemoryCard(card_id="md", dialogue_id="", tier=MemoryTier.RULE, text="", token_count=0,
+                              created_ts_hours=0.0, last_access_ts_hours=0.0, metadata={"expires_at": exp})
+            if (exp and is_card_expired(stub, now_dt=now_dt)) or meta.get("paths"):
+                pending = None
+                return
+        items.append(pending)
+        pending = None
+
+    for line in raw.splitlines():
+        meta = parse_rule_meta_comment(line)
+        if meta is not None:
+            _flush(meta)
+            continue
+        s = line.strip()
+        if s.startswith("- "):
+            _flush(None)
+            pending = s[2:].strip() or None
+    _flush(None)
+    return [i for i in reversed(items) if i]
+
+
+def _rule_index_label(text: str, max_words: int = 7) -> str:
+    words = text.split()
+    label = " ".join(words[:max_words])
+    return label + ("…" if len(words) > max_words else "")
+
+
+def render_rule_lane(
+    tok: TiktokenCounter,
+    rule_texts: Sequence[str],
+    *,
+    char_budget: int,
+    token_lane: int | None = None,
+    title: str = RULES_SECTION_TITLE,
+) -> dict[str, Any]:
+    """Render rules in full (priority order) within ``char_budget`` chars and optional ``token_lane``.
+
+    Overflow rules collapse into one compact index line plus ``[+N more rules: exomind list --tier rule]``.
+    """
+    lines = [f"- {re.sub(r'\s+', ' ', t).strip()}" for t in rule_texts if t and t.strip()]
+    empty = {"block": "", "total": len(lines), "full": 0, "indexed": 0, "tokens": 0, "truncated": False}
+    if not lines:
+        return empty
+    header = f"### {title}\n"
+    if char_budget <= len(header) + 40:
+        # No room for even one rule: still emit the overflow pointer so the lane never vanishes silently
+        more_only = f"[+{len(lines)} more rules: exomind list --tier rule]"
+        return {
+            "block": more_only,
+            "total": len(lines),
+            "full": 0,
+            "indexed": len(lines),
+            "tokens": tok.count_tokens(more_only),
+            "truncated": True,
+        }
+
+    def _fits(chosen: list[str], reserve: int) -> bool:
+        body = "\n".join(chosen)
+        if len(header) + len(body) + reserve > char_budget:
+            return False
+        return token_lane is None or tok.count_tokens(body) <= token_lane
+
+    if _fits(lines, 0):
+        block = header + "\n".join(lines)
+        return {
+            "block": block,
+            "total": len(lines),
+            "full": len(lines),
+            "indexed": 0,
+            "tokens": tok.count_tokens(block),
+            "truncated": False,
+        }
+
+    reserve = min(_RULE_INDEX_MAX_CHARS, max(80, char_budget // 6)) + 60
+    full: list[str] = []
+    for ln in lines:
+        if _fits([*full, ln], reserve):
+            full.append(ln)
+        else:
+            break
+    rest = lines[len(full):]
+    more = f"[+{len(rest)} more rules: exomind list --tier rule]"
+    index_room = max(0, char_budget - len(header) - len("\n".join(full)) - len(more) - 16)
+    labels: list[str] = []
+    used = 0
+    for ln in rest:
+        lbl = _rule_index_label(ln[2:])
+        add = len(lbl) + (3 if labels else 0)
+        if used + add > min(index_room, _RULE_INDEX_MAX_CHARS):
+            break
+        labels.append(lbl)
+        used += add
+    tail: list[str] = []
+    if labels:
+        tail.append("- Index: " + " · ".join(labels))
+    tail.append(more)
+    block = header + "\n".join([*full, *tail])
+    return {
+        "block": block,
+        "total": len(lines),
+        "full": len(full),
+        "indexed": len(rest),
+        "tokens": tok.count_tokens(block),
+        "truncated": True,
+    }
+
+
+def _truncate_with_marker(
+    tok: TiktokenCounter, text: str, max_tokens: int, *, hint: str = ""
+) -> tuple[str, int]:
+    """Token-truncate at a boundary and append a visible ``[+N more lines truncated: hint]`` marker.
+
+    Returns ``(snippet, omitted_lines)``; ``omitted_lines == 0`` means nothing was cut.
+    """
+    if max_tokens <= 0 or not text:
+        return "", (len(text.splitlines()) if text else 0)
+    if tok.count_tokens(text) <= max_tokens:
+        return text, 0
+    marker_probe = f"\n[+999 more lines truncated{': ' + hint if hint else ''}]"
+    body_budget = max(1, max_tokens - tok.count_tokens(marker_probe))
+    snippet = _truncate_at_boundary(tok, text, body_budget)
+    total_lines = len(text.splitlines())
+    kept_lines = len(snippet.splitlines()) if snippet else 0
+    omitted = max(1, total_lines - kept_lines)
+    unit = "line" if omitted == 1 else "lines"
+    marker = f"[+{omitted} more {unit} truncated{': ' + hint if hint else ''}]"
+    return ((snippet + "\n" + marker) if snippet else marker), omitted
+
+
+def _truncate_chars_with_marker(text: str, max_chars: int, *, hint: str = "") -> tuple[str, int]:
+    """Character-ceiling variant of :func:`_truncate_with_marker` (snaps to a line/word boundary)."""
+    if len(text) <= max_chars:
+        return text, 0
+    marker_room = 48 + len(hint)
+    keep = max(0, max_chars - marker_room)
+    cut = text[:keep]
+    nl = cut.rfind("\n")
+    if nl >= int(keep * 0.5):
+        cut = cut[:nl]
+    else:
+        ws_cut = cut.rfind(" ")
+        if ws_cut >= int(keep * 0.4):
+            cut = cut[:ws_cut]
+    cut = cut.rstrip()
+    omitted = max(1, len(text.splitlines()) - len(cut.splitlines()))
+    unit = "line" if omitted == 1 else "lines"
+    marker = f"[+{omitted} more {unit} truncated{': ' + hint if hint else ''}]"
+    return ((cut + "\n" + marker) if cut else marker), omitted
+
+
+def render_open_threads_compact(ws: ExoMindWorkspace, *, state_chars: int = 110) -> tuple[str, int]:
+    """Render open threads as one compact line each (title + state), newest first."""
+    if not ws.threads_path.exists():
+        return "", 0
+    items = [t for t in parse_threads(ws.threads_path.read_text(encoding="utf-8", errors="replace")) if t.section == "open"]
+    if not items:
+        return "", 0
+    items.sort(key=lambda t: (t.updated or ""), reverse=True)
+    lines: list[str] = []
+    for t in items:
+        state = re.sub(r"\s+", " ", t.state or t.next_step or "").strip()
+        if len(state) > state_chars:
+            state = state[: state_chars - 1].rstrip() + "…"
+        date_part = f" ({t.updated})" if t.updated else ""
+        lines.append(f"- **{t.title}**{date_part}" + (f": {state}" if state else ""))
+    return "\n".join(lines), len(items)
+
+
+def _write_last_injection(ws: ExoMindWorkspace, report: dict[str, Any]) -> None:
+    try:
+        _atomic_write_text(
+            session_state_dir(ws) / _LAST_INJECTION_FILE,
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+        )
+    except Exception:
+        pass
+
+
+def read_last_injection(ws: ExoMindWorkspace) -> dict[str, Any] | None:
+    """Return the last session-start/pre-compact injection report (rules shown, truncated sections)."""
+    path = session_state_dir(ws) / _LAST_INJECTION_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+class _ContextAssembler:
+    """Assemble hook context: header + uncapped rule lane + token-budgeted dynamic sections under a char ceiling."""
+
+    def __init__(self, tok: TiktokenCounter, *, budget: int, char_ceiling: int, header_chars: int) -> None:
+        self.tok = tok
+        self.budget = budget
+        self.char_ceiling = char_ceiling
+        self.sections: list[str] = []
+        self.used_tokens = 0
+        self.rule_tokens = 0
+        self.chars = header_chars + 2
+        self.truncated: list[dict[str, Any]] = []
+
+    def remaining_chars(self) -> int:
+        return self.char_ceiling - self.chars - 2
+
+    def add_rules(self, lane: dict[str, Any]) -> None:
+        if lane["block"]:
+            self.sections.append(lane["block"])
+            self.rule_tokens = int(lane["tokens"])
+            self.chars += len(lane["block"]) + 2
+        if lane["truncated"]:
+            self.truncated.append(
+                {"section": "rules", "reason": "char_ceiling_or_rule_lane", "omitted": int(lane["indexed"])}
+            )
+
+    def add(self, key: str, title: str, body: str, max_section_tokens: int, *, hint: str = "") -> None:
+        cleaned = body.strip()
+        if not cleaned:
+            return
+        remaining = self.budget - self.used_tokens
+        if remaining <= 16:
+            self.truncated.append({"section": key, "reason": "token_budget", "omitted": len(cleaned.splitlines())})
+            return
+        cap = min(remaining, max_section_tokens)
+        header = f"### {title}\n"
+        body_budget = max(0, cap - self.tok.count_tokens(header))
+        if body_budget <= 0:
+            return
+        snippet, omitted = _truncate_with_marker(self.tok, cleaned, body_budget, hint=hint)
+        reason = "token_budget" if omitted else ""
+        room = self.remaining_chars() - len(header)
+        if room < _MIN_SECTION_CHARS:
+            self.truncated.append({"section": key, "reason": "char_ceiling", "omitted": len(cleaned.splitlines())})
+            return
+        if len(snippet) > room:
+            snippet, extra = _truncate_chars_with_marker(snippet, room, hint=hint)
+            omitted = max(omitted, extra)
+            reason = "char_ceiling"
+        if not snippet:
+            return
+        block = header + snippet
+        self.sections.append(block)
+        self.used_tokens += self.tok.count_tokens(block)
+        self.chars += len(block) + 2
+        if omitted:
+            self.truncated.append({"section": key, "reason": reason, "omitted": omitted})
+
+
 def run_session_start(
     ws: ExoMindWorkspace,
     *,
     query: str = "",
     budget: int = 1000,
     stdin_payload: dict[str, Any] | None = None,
+    char_ceiling: int | None = None,
 ) -> dict[str, Any]:
-    """Emit a token-budgeted context injection block (Rules + Core + latest Last-Session + Threads + MCDM recall)."""
+    """Emit the session-start context block.
+
+    The active rule lane (unscoped, unexpired RULE cards, highest-priority/newest first) is emitted IN FULL
+    on top of the dynamic ``budget`` (Core, latest handoff, open threads, MCDM recall share ``budget``).
+    ``profile.rule_lane_tokens`` (default ``None`` = unlimited) optionally caps the lane. The whole output
+    stays under ``char_ceiling`` (default :data:`HOOK_CONTEXT_CHAR_CEILING`); overflow rules collapse into a
+    compact index line and cut sections carry a visible ``[+N more … truncated]`` marker.
+    ``budget=0`` disables injection entirely.
+    """
     if budget < 0:
         raise ValueError(f"budget must be >= 0, got {budget}")
 
     payload = stdin_payload or {}
-    effective_query = query.strip() or str(payload.get("query") or payload.get("prompt") or "").strip()
+    effective_query = strip_private(
+        query.strip() or str(payload.get("query") or payload.get("prompt") or "").strip()
+    )
+    ceiling = int(char_ceiling) if char_ceiling is not None else HOOK_CONTEXT_CHAR_CEILING
 
     tok = TiktokenCounter("cl100k_base")
-    sections: list[str] = []
-    used_tokens = 0
-
-    def _try_add(title: str, body: str, max_section_tokens: int) -> None:
-        nonlocal used_tokens
-        cleaned = body.strip()
-        if not cleaned:
-            return
-        remaining = budget - used_tokens
-        if remaining <= 16:
-            return
-        cap = min(remaining, max_section_tokens)
-        header = f"### {title}\n"
-        header_toks = tok.count_tokens(header)
-        body_budget = max(0, cap - header_toks)
-        if body_budget <= 0:
-            return
-        snippet = _truncate_at_boundary(tok, cleaned, body_budget)
-        if not snippet:
-            return
-        block = header + snippet
-        sections.append(block)
-        used_tokens += tok.count_tokens(block)
-
-    # 1. Hard-pinned Invariant Rules (B_rule <= 250) — active rules only (zero superseded/frontmatter bloat)
-    if ws.rules_path.exists():
-        rules_body = _strip_md_for_prompt(
-            ws.rules_path.read_text(encoding="utf-8"), strip_superseded=True
-        )
-        _try_add("Invariant Rules (M_rule, omega=5.0)", rules_body, 250)
-
-    # 2. Core Identity Anchor (frontmatter & Obsidian links stripped so nothing truncates mid-word)
-    if ws.core_path.exists():
-        core_body = _strip_md_for_prompt(ws.core_path.read_text(encoding="utf-8"))
-        _try_add("Core Identity", core_body, 220)
-
-    # 3. Latest Last-Session Handoff Card
-    if ws.last_session_path.exists():
-        _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8"))
-        if cards:
-            _try_add("Latest Session Handoff", cards[0][1], 220)
-
-    # 4. Active Open Threads (strip frontmatter and Closed Threads section)
-    if ws.threads_path.exists():
-        threads_txt = _strip_md_for_prompt(ws.threads_path.read_text(encoding="utf-8"))
-        open_part = threads_txt.split("## Closed Threads", 1)[0].strip()
-        if "### " in open_part:
-            _try_add("Active Threads", open_part, 180)
-
-    # 5. Top MCDM-recalled dynamic facts in remaining budget
-    rem_budget = max(0, budget - used_tokens)
-    recalled_items: list[dict[str, Any]] = []
-    if rem_budget >= 32:
-        recall_q = effective_query or ws.profile.project_name
-        dec = ws.recall(recall_q, arm_id="arm5", budget_total=rem_budget, max_rule_tokens=0)
-        b_map = {b.card_id: b for b in dec.ranked_breakdowns}
-        mem_lines: list[str] = []
-        for c in dec.selected_cards:
-            b = b_map.get(c.card_id)
-            if b:
-                mem_lines.append(
-                    f"- [{c.tier.value} | score={b.score:.2f} "
-                    f"eta=({b.eta_sem:.2f},{b.eta_temp:.2f},{b.eta_graph:.2f})] {c.text}"
-                )
-            else:
-                mem_lines.append(f"- [{c.tier.value}] {c.text}")
-            recalled_items.append({"card_id": c.card_id, "tier": c.tier.value, "text": c.text})
-        if mem_lines:
-            _try_add("Top MCDM-Recalled Memory", "\n".join(mem_lines), rem_budget)
 
     # Passive advisory signals (header-only; never steal from M_rule or Core Identity budgets)
     hygiene_info = measure_continuity_hygiene(ws)
@@ -743,18 +1038,73 @@ def run_session_start(
         if (budget > 0 and prior_touched)
         else None
     )
+    notice_lines = [n for n in (compact_notice, prior_touched_notice, hygiene_notice, update_notice) if n]
+    header_reserve = 140 + sum(len(n) + 1 for n in notice_lines)
 
+    asm = _ContextAssembler(tok, budget=budget, char_ceiling=ceiling, header_chars=header_reserve)
+    lane_info: dict[str, Any] = {"total": 0, "full": 0, "indexed": 0, "tokens": 0, "truncated": False}
+    scoped_count = 0
+    recalled_items: list[dict[str, Any]] = []
+    reconciled = _reconcile_from_markdown(ws) if budget > 0 else None
+
+    if budget > 0:
+        # 1. Rule lane (uncapped by default, additive on top of the dynamic budget)
+        global_rules, scoped_rules = collect_live_rules(ws)
+        scoped_count = len(scoped_rules)
+        rule_texts = [_card_raw_rule_text(c) for c in global_rules]
+        if not rule_texts and _db_rule_row_count(ws) <= 0:
+            rule_texts = _rules_md_bullets(ws)
+        lane_info = render_rule_lane(
+            tok,
+            rule_texts,
+            char_budget=asm.remaining_chars(),
+            token_lane=resolve_rule_lane_tokens(ws.profile),
+        )
+        asm.add_rules(lane_info)
+
+        # 2. Core Identity Anchor (frontmatter & Obsidian links stripped so nothing truncates mid-word)
+        if ws.core_path.exists():
+            core_body = _strip_md_for_prompt(ws.core_path.read_text(encoding="utf-8"))
+            asm.add("core", "Core Identity", core_body, 220, hint="read Core.md")
+
+        # 3. Latest Last-Session Handoff Card
+        if ws.last_session_path.exists():
+            _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8"))
+            if cards:
+                asm.add("handoff", "Latest Session Handoff", cards[0][1], 220, hint="read Last-Session.md")
+
+        # 4. Active Open Threads: one compact line each, newest first
+        threads_body, _n_open = render_open_threads_compact(ws)
+        if threads_body:
+            asm.add("threads", "Active Threads", threads_body, 320, hint="exomind threads")
+
+        # 5. Top MCDM-recalled dynamic facts in remaining budget
+        rem_budget = max(0, budget - asm.used_tokens)
+        if rem_budget >= 32 and asm.remaining_chars() >= _MIN_SECTION_CHARS + 40:
+            recall_q = effective_query or ws.profile.project_name
+            dec = ws.recall(recall_q, arm_id="arm5", budget_total=rem_budget, max_rule_tokens=0)
+            b_map = {b.card_id: b for b in dec.ranked_breakdowns}
+            mem_lines: list[str] = []
+            for c in dec.selected_cards:
+                b = b_map.get(c.card_id)
+                if b:
+                    mem_lines.append(
+                        f"- [{c.tier.value} | score={b.score:.2f} "
+                        f"eta=({b.eta_sem:.2f},{b.eta_temp:.2f},{b.eta_graph:.2f})] {c.text}"
+                    )
+                else:
+                    mem_lines.append(f"- [{c.tier.value}] {c.text}")
+                recalled_items.append({"card_id": c.card_id, "tier": c.tier.value, "text": c.text})
+            if mem_lines:
+                asm.add("recall", "Top MCDM-Recalled Memory", "\n".join(mem_lines), rem_budget, hint="exomind recall")
+
+    sections = asm.sections
+    used_tokens = asm.used_tokens
+    rules_label = f" | rules={lane_info['full']}/{lane_info['total']}" if lane_info["total"] else ""
     header_lines = [
-        f"<!-- ExoMind Session-Start | project={ws.dialogue_id} | budget={used_tokens}/{budget} -->"
+        f"<!-- ExoMind Session-Start | project={ws.dialogue_id} | budget={used_tokens}/{budget}{rules_label} -->"
     ]
-    if compact_notice:
-        header_lines.append(compact_notice)
-    if prior_touched_notice:
-        header_lines.append(prior_touched_notice)
-    if hygiene_notice:
-        header_lines.append(hygiene_notice)
-    if update_notice:
-        header_lines.append(update_notice)
+    header_lines.extend(notice_lines)
 
     header_block = "\n".join(header_lines)
     if sections:
@@ -762,6 +1112,10 @@ def run_session_start(
         context_block = header_block + sep + "\n\n".join(sections)
     else:
         context_block = header_block + "\n"
+    if len(context_block) > ceiling:
+        # Defensive: should not happen (assembler reserves header room), but never exceed the ceiling
+        context_block, _ = _truncate_chars_with_marker(context_block, ceiling, hint="exomind status")
+        asm.truncated.append({"section": "context", "reason": "char_ceiling", "omitted": 1})
 
     explicit_sid = _resolve_session_id(payload) if any(
         payload.get(k) is not None and not isinstance(payload.get(k), bool) and str(payload.get(k)).strip()
@@ -773,11 +1127,38 @@ def run_session_start(
             sstate["started_at"] = time.time()
             write_session_state(ws, explicit_sid, sstate)
 
+    rules_report = {
+        "total": int(lane_info["total"]),
+        "shown_in_full": int(lane_info["full"]),
+        "indexed": int(lane_info["indexed"]),
+        "tokens": int(lane_info["tokens"]),
+        "path_scoped_deferred": scoped_count,
+        "lane_tokens": resolve_rule_lane_tokens(ws.profile),
+    }
+    if budget > 0:
+        _write_last_injection(
+            ws,
+            {
+                "hook": "session-start",
+                "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "chars": len(context_block),
+                "char_ceiling": ceiling,
+                "rules": rules_report,
+                "truncated_sections": asm.truncated,
+            },
+        )
+
     return {
         "project": ws.dialogue_id,
         "session_id": explicit_sid or (str(payload.get("session_id", "")).strip() or None),
         "budget_total": budget,
         "tokens_used": used_tokens,
+        "rule_tokens": asm.rule_tokens,
+        "rules": rules_report,
+        "markdown_reconcile": reconciled,
+        "truncated_sections": asm.truncated,
+        "char_ceiling": ceiling,
+        "context_chars": len(context_block),
         "recalled_count": len(recalled_items),
         "hygiene_notice": hygiene_notice,
         "hygiene": {
@@ -811,18 +1192,23 @@ def run_session_end(
     Supports Claude Code / Codex / Cursor hook JSON payloads via ``stdin_payload`` including
     ``session_id``, ``transcript_path``, ``last_assistant_message``, and ``stop_hook_active``.
     """
-    payload = stdin_payload or {}
+    payload = strip_private_payload(stdin_payload or {})
     if payload.get("stop_hook_active") is True:
         return {
             "project": ws.dialogue_id,
             "skipped": True,
             "reason": "stop_hook_active",
         }
+    summary = strip_private(summary) if isinstance(summary, str) else summary
+    rules = [strip_private(r) for r in rules]
+    threads = [strip_private(t) for t in threads]
+    facts = [strip_private(f) for f in facts]
+    decisions = [strip_private(d) for d in decisions]
 
     transcript_info: dict[str, Any] = {"summary": "", "files": []}
     tp = payload.get("transcript_path")
     if isinstance(tp, str) and tp.strip():
-        transcript_info = extract_from_transcript(tp.strip())
+        transcript_info = strip_private_payload(extract_from_transcript(tp.strip()))
 
     raw_sid: str | None = session_id.strip() if isinstance(session_id, str) and session_id.strip() else None
     if not raw_sid:
@@ -859,14 +1245,17 @@ def run_session_end(
     )
 
     stored_rules: list[str] = []
+    rule_warnings: list[dict[str, Any]] = []
     for r in rules:
-        if r.strip():
+        if r.strip() and not is_only_private(r):
             card = ws.remember(r.strip(), speaker="user", force_rule=True, source=source)
             stored_rules.append(card.card_id)
+            if card.metadata.get("rule_shape_warning"):
+                rule_warnings.append({"card_id": card.card_id, "reasons": list(card.metadata["rule_shape_warning"])})
 
     stored_facts: list[str] = []
     for f in facts:
-        if f.strip():
+        if f.strip() and not is_only_private(f):
             card = ws.remember(f.strip(), speaker="user", force_rule=False, source=source)
             stored_facts.append(card.card_id)
 
@@ -918,6 +1307,7 @@ def run_session_end(
         sstate["last_receipt_at"] = now_ts
         sstate["dirty_since"] = None
         sstate["delivered_ids"] = []
+        sstate["scoped_rules_delivered"] = []
         write_session_state(ws, raw_sid, sstate)
     else:
         target_sids = ["default"]
@@ -957,10 +1347,59 @@ def run_session_end(
         "auto_compact": auto_compact,
         "threads_updated": updated_threads,
         "rules_stored": stored_rules,
+        "rule_warnings": rule_warnings,
         "facts_stored": stored_facts,
         "receipt": receipt,
         "auto_export": auto_exp,
     }
+
+
+def _scoped_rules_for_paths(
+    ws: ExoMindWorkspace,
+    rel_paths: Sequence[str],
+    *,
+    already: Sequence[str] = (),
+) -> list[tuple[MemoryCard, list[str]]]:
+    """Return undelivered path-scoped rules whose ``paths`` globs match any of ``rel_paths``."""
+    if not rel_paths:
+        return []
+    _global, scoped = collect_live_rules(ws)
+    done = set(already)
+    hits: list[tuple[MemoryCard, list[str]]] = []
+    for c in scoped:
+        if c.card_id in done:
+            continue
+        globs = card_path_globs(c)
+        matched = [rp for rp in rel_paths if path_matches_any(rp, globs)]
+        if matched:
+            hits.append((c, matched))
+    return hits
+
+
+def _render_scoped_rules(hits: Sequence[tuple[MemoryCard, list[str]]]) -> str:
+    lines = ["### Path-Scoped Rules (M_rule)"]
+    for c, matched in hits:
+        globs = ", ".join(card_path_globs(c))
+        lines.append(f"- {_card_raw_rule_text(c)} (paths: {globs}; matched: {', '.join(matched[:3])})")
+    return "\n".join(lines)
+
+
+def deliver_scoped_rules(
+    ws: ExoMindWorkspace, session_id: str, rel_paths: Sequence[str]
+) -> tuple[str, list[str]]:
+    """Inject matching path-scoped rules once per session; returns ``(block, delivered_card_ids)``."""
+    sstate = read_session_state(ws, session_id)
+    hits = _scoped_rules_for_paths(ws, rel_paths, already=sstate.get("scoped_rules_delivered", []))
+    if not hits:
+        return "", []
+    ids = [c.card_id for c, _ in hits]
+    merged = list(sstate.get("scoped_rules_delivered", []))
+    for cid in ids:
+        if cid not in merged:
+            merged.append(cid)
+    sstate["scoped_rules_delivered"] = merged[-_MAX_DELIVERED_IDS:]
+    write_session_state(ws, session_id, sstate)
+    return _render_scoped_rules(hits), ids
 
 
 def run_user_prompt(
@@ -969,14 +1408,16 @@ def run_user_prompt(
     prompt: str = "",
     budget: int = 240,
     stdin_payload: dict[str, Any] | None = None,
+    char_ceiling: int | None = None,
 ) -> dict[str, Any]:
-    """UserPromptSubmit hook: opt-out handling, noise gating, rule reminder, and deduped MCDM recall."""
+    """UserPromptSubmit hook: opt-out, noise gating, durable-rule notice, path-scoped rules, cheap-gated recall."""
     if budget < 0:
         raise ValueError(f"budget must be >= 0, got {budget}")
 
     payload = stdin_payload or {}
-    effective_prompt = prompt.strip() or extract_antigravity_prompt(payload)
+    effective_prompt = strip_private(prompt.strip() or extract_antigravity_prompt(payload))
     sid = _resolve_session_id(payload)
+    ceiling = int(char_ceiling) if char_ceiling is not None else HOOK_CONTEXT_CHAR_CEILING
 
     def _empty(*, optout: bool = False) -> dict[str, Any]:
         return {
@@ -985,7 +1426,9 @@ def run_user_prompt(
             "optout": optout,
             "rule_reminder": False,
             "recalled_count": 0,
+            "scoped_rules": [],
             "tokens_used": 0,
+            "truncated_sections": [],
             "context_block": "",
         }
 
@@ -1012,36 +1455,54 @@ def run_user_prompt(
     if len(stripped) < 8 or _TRIVIAL_PROMPT_RE.match(stripped):
         return _empty()
 
-    rule_matched = bool(_RULE_PROMPT_RE.search(effective_prompt))
+    rule_matched = len(stripped) <= _RULE_PROMPT_MAX_CHARS and bool(_RULE_PROMPT_RE.search(effective_prompt))
     recall_matched = bool(_RECALL_PROMPT_RE.search(effective_prompt))
 
     tok = TiktokenCounter("cl100k_base")
     parts: list[str] = []
     used_tokens = 0
     recalled_items: list[dict[str, Any]] = []
+    truncated: list[dict[str, Any]] = []
 
     if rule_matched:
         if ws.profile.language == "tr":
             reminder = (
-                '[ExoMind] Kalıcı kural/düzeltme algılandı: '
-                'hemen `exomind remember --rule "<kural>"` ile kaydet.'
+                "[ExoMind] Kalıcı davranış kuralı algılandı. Yalnızca kalıcı davranış kısıtlarını "
+                '`exomind remember --rule "<kısa kural>"` ile kaydet; olgu, durum ve proje bilgisini '
+                'düz `exomind remember "<bilgi>"` ile kaydet.'
             )
         else:
             reminder = (
-                '[ExoMind] Permanent rule/correction detected: '
-                'save immediately with `exomind remember --rule "<rule>"`.'
+                "[ExoMind] Durable directive detected. Save only lasting behavioural constraints with "
+                '`exomind remember --rule "<short rule>"`; save facts, status and project knowledge with '
+                'plain `exomind remember "<fact>"`.'
             )
         parts.append(reminder)
         used_tokens += tok.count_tokens(reminder)
 
+    # Path-scoped rules for files the prompt names explicitly (once per session)
+    scoped_ids: list[str] = []
+    prompt_paths: list[str] = []
+    for raw in extract_prompt_paths(effective_prompt):
+        norm = _normalize_touched_file(ws, raw)
+        if norm and norm not in prompt_paths:
+            prompt_paths.append(norm)
+    if prompt_paths:
+        try:
+            scoped_block, scoped_ids = deliver_scoped_rules(ws, sid, prompt_paths)
+        except Exception:
+            scoped_block, scoped_ids = "", []
+        if scoped_block:
+            parts.append(scoped_block)
+            used_tokens += tok.count_tokens(scoped_block)
+
     rem_budget = max(0, budget - used_tokens)
     if rem_budget >= 24:
         recall_budget = min(220, rem_budget)
-        dec = ws.recall(effective_prompt, arm_id="arm5", budget_total=recall_budget, max_rule_tokens=0)
         sstate = read_session_state(ws, sid)
         delivered = set(sstate.get("delivered_ids", []))
-        b_map = {b.card_id: b for b in dec.ranked_breakdowns}
 
+        # Cheap gate first: FTS5 card hits (+ vault FTS) decide whether the full MCDM recall is worth running
         fts_ids: set[str] = set()
         if not recall_matched:
             try:
@@ -1052,23 +1513,35 @@ def run_user_prompt(
                     10**9,
                     limit=20,
                 )
-                fts_ids = {c.card_id for c, _ in fts_hits}
+                fts_ids = {c.card_id for c, _ in fts_hits if not is_card_expired(c)}
             except Exception:
                 fts_ids = set()
 
-        new_cards = []
-        for c in dec.selected_cards:
-            if c.card_id in delivered:
-                continue
-            b = b_map.get(c.card_id)
-            if recall_matched:
-                new_cards.append(c)
-            elif b is not None and b.score >= 0.35 and (
-                (c.card_id in fts_ids) or (not b.zero_seed_fallback and b.c_graph > 0.0)
-            ):
-                new_cards.append(c)
+        new_cards: list[MemoryCard] = []
+        vault_hits: list[Any] = []
+        if recall_matched or fts_ids:
+            dec = ws.recall(effective_prompt, arm_id="arm5", budget_total=recall_budget, max_rule_tokens=0)
+            b_map = {b.card_id: b for b in dec.ranked_breakdowns}
+            for c in dec.selected_cards:
+                if c.card_id in delivered:
+                    continue
+                b = b_map.get(c.card_id)
+                if recall_matched:
+                    new_cards.append(c)
+                elif b is not None and b.score >= 0.35 and (
+                    (c.card_id in fts_ids) or (not b.zero_seed_fallback and b.c_graph > 0.0)
+                ):
+                    new_cards.append(c)
+            vault_hits = list(dec.vault_hits)
+        else:
+            try:
+                from exomind.vault_index import search_vault_docs
 
-        new_vault_hits = [vh for vh in dec.vault_hits[:2] if vh.path not in delivered]
+                vault_hits = search_vault_docs(ws, effective_prompt, limit=2)
+            except Exception:
+                vault_hits = []
+
+        new_vault_hits = [vh for vh in vault_hits[:2] if vh.path not in delivered]
 
         lines: list[str] = []
         newly_delivered: list[str] = []
@@ -1082,11 +1555,14 @@ def run_user_prompt(
             newly_delivered.append(vh.path)
 
         if lines:
-            snippet = _truncate_at_boundary(tok, "\n".join(lines), rem_budget)
+            snippet, omitted = _truncate_with_marker(tok, "\n".join(lines), rem_budget, hint="exomind recall")
+            if omitted:
+                truncated.append({"section": "recall", "reason": "token_budget", "omitted": omitted})
             if snippet:
                 block = f"### Recalled Context\n{snippet}"
                 parts.append(block)
                 used_tokens += tok.count_tokens(block)
+                sstate = read_session_state(ws, sid)
                 merged_delivered = list(sstate.get("delivered_ids", []))
                 for item_id in newly_delivered:
                     if item_id not in merged_delivered:
@@ -1095,13 +1571,18 @@ def run_user_prompt(
                 write_session_state(ws, sid, sstate)
 
     context_block = "\n\n".join(parts)
+    if len(context_block) > ceiling:
+        context_block, omitted = _truncate_chars_with_marker(context_block, ceiling, hint="exomind recall")
+        truncated.append({"section": "context", "reason": "char_ceiling", "omitted": omitted})
     return {
         "project": ws.dialogue_id,
         "triggered": bool(parts),
         "optout": False,
         "rule_reminder": rule_matched,
         "recalled_count": len(recalled_items),
+        "scoped_rules": scoped_ids,
         "tokens_used": used_tokens,
+        "truncated_sections": truncated,
         "context_block": context_block,
     }
 
@@ -1111,91 +1592,112 @@ def run_pre_compact(
     *,
     budget: int = 600,
     stdin_payload: dict[str, Any] | None = None,
+    char_ceiling: int | None = None,
 ) -> dict[str, Any]:
-    """PreCompact hook: emit compact checkpoint and reset per-session dedupe list."""
+    """PreCompact hook: emit compact checkpoint (full rule lane + budgeted threads/handoff/files) and reset dedupe."""
     if budget < 0:
         raise ValueError(f"budget must be >= 0, got {budget}")
 
     payload = stdin_payload or {}
     tok = TiktokenCounter("cl100k_base")
-    sections: list[str] = []
-    used_tokens = 0
+    ceiling = int(char_ceiling) if char_ceiling is not None else HOOK_CONTEXT_CHAR_CEILING
+    asm = _ContextAssembler(tok, budget=budget, char_ceiling=ceiling, header_chars=120)
+    lane_info: dict[str, Any] = {"total": 0, "full": 0, "indexed": 0, "tokens": 0, "truncated": False}
 
-    def _try_add(title: str, body: str, max_section_tokens: int) -> None:
-        nonlocal used_tokens
-        cleaned = body.strip()
-        if not cleaned:
-            return
-        remaining = budget - used_tokens
-        if remaining <= 12:
-            return
-        cap = min(remaining, max_section_tokens)
-        header = f"### {title}\n"
-        header_toks = tok.count_tokens(header)
-        body_budget = max(0, cap - header_toks)
-        if body_budget <= 0:
-            return
-        snippet = _truncate_at_boundary(tok, cleaned, body_budget)
-        if not snippet:
-            return
-        block = header + snippet
-        sections.append(block)
-        used_tokens += tok.count_tokens(block)
-
-    # 1. Active M_rule (<= 250 tok)
-    if ws.rules_path.exists():
-        rules_body = _strip_md_for_prompt(
-            ws.rules_path.read_text(encoding="utf-8"), strip_superseded=True
-        )
-        _try_add("Invariant Rules (M_rule)", rules_body, 250)
-
-    # 2. Active Open Threads (<= 160 tok)
-    if ws.threads_path.exists():
-        threads_txt = _strip_md_for_prompt(ws.threads_path.read_text(encoding="utf-8"))
-        open_part = threads_txt.split("## Closed Threads", 1)[0].strip()
-        if "### " in open_part:
-            _try_add("Open Threads", open_part, 160)
-
-    # 3. Latest Last-Session card (<= 140 tok)
-    if ws.last_session_path.exists():
-        _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8"))
-        if cards:
-            _try_add("Latest Session Handoff", cards[0][1], 140)
-
-    # 4. Session touched files (<= 60 tok)
     touched = read_session_touched(ws)
     touched_files = list(touched.get("files", []))
-    if touched_files:
-        _try_add("Session Touched Files", "\n".join(f"- {f}" for f in touched_files), 60)
+    if budget > 0:
+        _reconcile_from_markdown(ws)
+        # 1. Active M_rule — full lane on top of the dynamic budget
+        global_rules, scoped_rules = collect_live_rules(ws)
+        rule_texts = [_card_raw_rule_text(c) for c in global_rules]
+        if not rule_texts and _db_rule_row_count(ws) <= 0:
+            rule_texts = _rules_md_bullets(ws)
+        lane_info = render_rule_lane(
+            tok,
+            rule_texts,
+            char_budget=asm.remaining_chars(),
+            token_lane=resolve_rule_lane_tokens(ws.profile),
+            title="Invariant Rules (M_rule)",
+        )
+        asm.add_rules(lane_info)
 
-    # Reset delivered_ids so post-compaction recall can re-surface needed cards
+        # 2. Active Open Threads (compact)
+        threads_body, _n_open = render_open_threads_compact(ws)
+        if threads_body:
+            asm.add("threads", "Open Threads", threads_body, 240, hint="exomind threads")
+
+        # 3. Latest Last-Session card (<= 140 tok)
+        if ws.last_session_path.exists():
+            _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8"))
+            if cards:
+                asm.add("handoff", "Latest Session Handoff", cards[0][1], 140, hint="read Last-Session.md")
+
+        # 4. Session touched files (<= 60 tok)
+        if touched_files:
+            asm.add(
+                "touched_files",
+                "Session Touched Files",
+                "\n".join(f"- {f}" for f in touched_files),
+                60,
+                hint="exomind hook session-end --file",
+            )
+
+    # Reset delivered_ids (and path-scoped rule deliveries) so post-compaction context can re-surface
     sid = _resolve_session_id(payload)
     sstate = read_session_state(ws, sid)
-    if sstate.get("delivered_ids"):
+    if sstate.get("delivered_ids") or sstate.get("scoped_rules_delivered"):
         sstate["delivered_ids"] = []
+        sstate["scoped_rules_delivered"] = []
         write_session_state(ws, sid, sstate)
     if sid == "default":
         state_dir = session_state_dir(ws)
         if state_dir.is_dir():
             for p in state_dir.glob("*.json"):
+                if p.name == _LAST_INJECTION_FILE:
+                    continue
                 try:
                     raw_data = json.loads(p.read_text(encoding="utf-8"))
-                    if isinstance(raw_data, dict) and raw_data.get("delivered_ids"):
+                    if isinstance(raw_data, dict) and (
+                        raw_data.get("delivered_ids") or raw_data.get("scoped_rules_delivered")
+                    ):
                         file_sid = str(raw_data.get("session_id") or "default").strip() or "default"
                         norm = _normalize_session_state(raw_data, file_sid)
                         norm["delivered_ids"] = []
+                        norm["scoped_rules_delivered"] = []
                         _atomic_write_text(p, json.dumps(norm, ensure_ascii=False, indent=2) + "\n")
                 except Exception:
                     pass
 
+    used_tokens = asm.used_tokens
+    sections = asm.sections
     header = f"<!-- ExoMind Pre-Compact | project={ws.dialogue_id} | budget={used_tokens}/{budget} -->"
     context_block = header + ("\n" + "\n\n".join(sections) if sections else "\n")
+    if budget > 0:
+        _write_last_injection(
+            ws,
+            {
+                "hook": "pre-compact",
+                "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "chars": len(context_block),
+                "char_ceiling": ceiling,
+                "rules": {
+                    "total": int(lane_info["total"]),
+                    "shown_in_full": int(lane_info["full"]),
+                    "indexed": int(lane_info["indexed"]),
+                    "tokens": int(lane_info["tokens"]),
+                },
+                "truncated_sections": asm.truncated,
+            },
+        )
 
     return {
         "project": ws.dialogue_id,
         "session_id": str(payload.get("session_id", "")).strip() or touched.get("session_id"),
         "budget_total": budget,
         "tokens_used": used_tokens,
+        "rule_tokens": asm.rule_tokens,
+        "truncated_sections": asm.truncated,
         "touched_files": touched_files,
         "context_block": context_block,
     }
@@ -1274,7 +1776,7 @@ def run_stop(
     harness: str = "default",
 ) -> dict[str, Any]:
     """Stop hook: hygiene check plus one-shot receipt gate for supported harnesses (never writes Last-Session cards)."""
-    payload = stdin_payload or {}
+    payload = strip_private_payload(stdin_payload or {})
     if payload.get("stop_hook_active") is True:
         return {
             "project": ws.dialogue_id,
@@ -1358,8 +1860,8 @@ def run_post_tool(
     files: Sequence[str] = (),
     stdin_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """PostToolUse hook: records edited/written file paths into `session-touched.json` and per-session state."""
-    payload = stdin_payload or {}
+    """PostToolUse hook: records edited/written file paths and injects matching path-scoped rules once per session."""
+    payload = strip_private_payload(stdin_payload or {})
     sid = _resolve_session_id(payload)
 
     if payload.get("error"):
@@ -1370,6 +1872,8 @@ def run_post_tool(
             "ignored_error": True,
             "added_count": 0,
             "files": touched["files"],
+            "scoped_rules": [],
+            "context_block": "",
         }
 
     candidates = _extract_post_tool_candidates(payload, files=files)
@@ -1398,12 +1902,21 @@ def run_post_tool(
         sstate["dirty_since"] = time.time()
         write_session_state(ws, sid, sstate)
 
+    scoped_block, scoped_ids = ("", [])
+    if valid_paths:
+        try:
+            scoped_block, scoped_ids = deliver_scoped_rules(ws, sid, valid_paths)
+        except Exception:
+            scoped_block, scoped_ids = ("", [])
+
     return {
         "project": ws.dialogue_id,
         "session_id": state_touched.get("session_id"),
         "ignored_error": False,
         "added_count": added,
         "files": state_touched["files"],
+        "scoped_rules": scoped_ids,
+        "context_block": scoped_block,
     }
 
 
@@ -1479,8 +1992,13 @@ def _upsert_hooks_json(
     events: Sequence[tuple[str, str, str]],
     *,
     timeout: int | None = None,
+    extra_handler_fields: dict[str, dict[str, Any]] | None = None,
 ) -> str:
-    """Idempotently upsert ExoMind hook entries into a Claude/Codex ``hooks`` JSON file."""
+    """Idempotently upsert ExoMind hook entries into a Claude/Codex ``hooks`` JSON file.
+
+    ``extra_handler_fields`` maps an event name to extra keys merged into ExoMind's handler for that
+    event (e.g. Codex ``additionalContextLimit``); harnesses that do not know a key ignore it.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     existed = path.exists()
     data = _load_json_dict(path)
@@ -1508,11 +2026,13 @@ def _upsert_hooks_json(
                     h["command"] = cmd
                     if timeout is not None:
                         h["timeout"] = timeout
+                    h.update((extra_handler_fields or {}).get(event_name, {}))
                     entry["matcher"] = matcher
                     return
         handler: dict[str, Any] = {"type": "command", "command": cmd}
         if timeout is not None:
             handler["timeout"] = timeout
+        handler.update((extra_handler_fields or {}).get(event_name, {}))
         entries.append({"matcher": matcher, "hooks": [handler]})
 
     for event_name, cmd, matcher in events:
@@ -1621,6 +2141,12 @@ def _install_codex_hooks(
             ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag} --harness codex", ""),
         ],
         timeout=5,
+        # Codex clips hook context at ~2,500 tokens by default; 0 = deliver in full. ExoMind already
+        # bounds its own output (memory_policy.HARNESS_CONTEXT_CHAR_CEILINGS["codex"]).
+        extra_handler_fields={
+            ev: {"additionalContextLimit": 0}
+            for ev in ("SessionStart", "UserPromptSubmit", "PostToolUse", "PreCompact")
+        },
     )
 
     config_toml = base_dir / ".codex" / "config.toml"

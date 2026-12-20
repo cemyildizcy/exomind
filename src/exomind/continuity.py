@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import fnmatch
 import hashlib
 import json
 import re
@@ -11,6 +12,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
+from exomind.memory_policy import strip_private, tr_ascii_fold, tr_casefold
 from exomind.onboarding import ExoMindWorkspace, slugify_project
 
 HYGIENE_LAST_SESSION_MAX_CARDS = 5
@@ -276,6 +278,10 @@ def upsert_last_session_card(
 ) -> dict[str, Any]:
     """Insert or update in-place ONLY this session's card in Last-Session.md without clobbering prior fields or other sessions."""
     dt = _now(now_dt)
+    summary = strip_private(summary or "")
+    next_step = strip_private(next_step or "")
+    decisions = [strip_private(d) for d in decisions]
+    open_items = [strip_private(o) for o in open_items]
     ts_str = dt.strftime("%Y-%m-%d %H:%M")
     explicit_sid = bool(session_id and session_id.strip())
     sid_norm = _normalize_session_id(session_id, f"{ws.dialogue_id}|{ts_str}|{summary}", summary=summary)
@@ -342,6 +348,104 @@ def upsert_last_session_card(
     }
 
 
+THREAD_FUZZY_MATCH_RATIO = 0.85
+
+
+def thread_key(title: str) -> str:
+    """Normalized thread identity: Turkish-aware lower (İ/I/ı/i unified) + NFC + casefold + collapsed spaces."""
+    return tr_casefold(title)
+
+
+_THREAD_HISTORY_CHARS = 160
+
+
+def _section_header_match(text: str, section: Literal["open", "closed"]) -> re.Match[str] | None:
+    """Locate the section heading exactly like :func:`parse_threads` does (any ``## `` heading containing it)."""
+    needle = "open threads" if section == "open" else "closed threads"
+    for m in re.finditer(r"(?m)^##\s+(?!#).*$", text):
+        if needle in m.group(0).lower():
+            return m
+    return None
+
+
+def _section_bounds(text: str, section: Literal["open", "closed"]) -> tuple[int, int] | None:
+    hdr = _section_header_match(text, section)
+    if hdr is None:
+        return None
+    nxt = re.search(r"(?m)^##\s+(?!#)", text[hdr.end():])
+    end = hdr.end() + nxt.start() if nxt else len(text)
+    return hdr.end(), end
+
+
+def _thread_block_span(text: str, title: str, section: Literal["open", "closed"]) -> tuple[int, int] | None:
+    bounds = _section_bounds(text, section)
+    if bounds is None:
+        return None
+    pattern = re.compile(rf"(?ms)^###\s+{re.escape(title)}\s*$.*?(?=^##\s+|^###\s+|\Z)")
+    m = pattern.search(text, bounds[0], bounds[1])
+    return (m.start(), m.end()) if m else None
+
+
+def _insert_into_section(text: str, section: Literal["open", "closed"], block: str) -> str:
+    header = "## Closed Threads" if section == "closed" else "## Open Threads"
+    hdr = _section_header_match(text, section)
+    if hdr is None:
+        if section == "open":
+            closed = _section_header_match(text, "closed")
+            if closed is not None:
+                return text[: closed.start()].rstrip() + f"\n\n{header}\n\n{block}\n\n" + text[closed.start():]
+        return text.rstrip() + f"\n\n{header}\n\n{block}\n"
+    return text[: hdr.end()] + f"\n\n{block}\n" + text[hdr.end():]
+
+
+def _tidy_threads_text(text: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", text).rstrip() + "\n"
+
+
+def _short_history(text: str) -> str:
+    flat = re.sub(r"\s+", " ", text or "").strip()
+    if len(flat) > _THREAD_HISTORY_CHARS:
+        flat = flat[: _THREAD_HISTORY_CHARS - 1].rstrip() + "…"
+    return flat
+
+
+def find_thread(
+    items: Sequence[ThreadItem],
+    title: str,
+    *,
+    sections: Sequence[str] = ("open", "closed"),
+    fuzzy: bool = True,
+) -> tuple[ThreadItem | None, str | None]:
+    """Find a thread by normalized title (exact) or, among OPEN threads, by fuzzy ratio >= 0.85.
+
+    Fuzzy hits are only ever used as *suggestions* (``similar_to``); callers must not overwrite them.
+    """
+    key = thread_key(title)
+    if not key:
+        return None, None
+    for sec in sections:
+        for t in items:
+            if t.section == sec and thread_key(t.title) == key:
+                return t, "exact"
+    if fuzzy and "open" in sections:
+        best: tuple[float, ThreadItem] | None = None
+        key = tr_ascii_fold(key)
+        key_numbers = re.findall(r"\d+", key)
+        for t in items:
+            if t.section != "open":
+                continue
+            cand = tr_ascii_fold(t.title)
+            # Numbers are identity ("Sprint 6" != "Sprint 7"); very short titles never fuzzy-match
+            if re.findall(r"\d+", cand) != key_numbers or min(len(cand), len(key)) < 6:
+                continue
+            ratio = difflib.SequenceMatcher(None, key, cand).ratio()
+            if ratio >= THREAD_FUZZY_MATCH_RATIO and (best is None or ratio > best[0]):
+                best = (ratio, t)
+        if best is not None:
+            return best[1], "fuzzy"
+    return None, None
+
+
 def upsert_thread(
     ws: ExoMindWorkspace,
     title: str,
@@ -352,9 +456,15 @@ def upsert_thread(
     next_step: str = "",
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Update an existing thread in-place in Threads.md or insert/move it under Open/Closed Threads."""
+    """Update a thread in place on an EXACT normalized title match (Turkish-aware), reopen it if closed,
+    or insert a new one. Near-duplicate titles never overwrite another thread: the new thread is inserted
+    and the closest open title is reported as ``similar_to``. Updates keep the previous State (and, on
+    reopen, the previous Resolution) as one short history line.
+    """
     dt = _now(now_dt)
-    clean_title = title.strip()
+    clean_title = strip_private(title).strip()
+    body = strip_private(body or "")
+    next_step = strip_private(next_step or "")
     if not clean_title:
         raise ValueError("Thread title cannot be empty.")
 
@@ -365,44 +475,56 @@ def upsert_thread(
     )
     existing = re.sub(r"\n*_(?:Henüz açık konu yok\.|No open threads yet\.)_\s*", "\n\n", existing)
 
-    entry_lines = [f"### {clean_title}"]
+    target_section: Literal["open", "closed"] = "closed" if status.lower() == "closed" else "open"
+    items = parse_threads(existing, now_dt=dt)
+    exact, _how = find_thread(items, clean_title, fuzzy=False)
+    similar: ThreadItem | None = None
+    if exact is None:
+        cand, how = find_thread(items, clean_title, sections=("open",), fuzzy=True)
+        similar = cand if how == "fuzzy" else None
+    match = exact
+    use_title = match.title if match is not None else clean_title
+    use_owner = owner.strip() or (match.owner if match is not None else "")
+
+    entry_lines = [f"### {use_title}"]
     meta_bits = [f"status={status}", f"updated={dt.strftime('%Y-%m-%d')}"]
-    if owner.strip():
-        meta_bits.append(f"owner={owner.strip()}")
+    if use_owner:
+        meta_bits.append(f"owner={use_owner}")
     entry_lines.append(f"- **Meta:** {', '.join(meta_bits)}")
     if body.strip():
         entry_lines.append(f"- **State:** {body.strip()}")
     if next_step.strip():
         entry_lines.append(f"- **Next:** {next_step.strip()}")
+    if match is not None:
+        prev_state = (match.state or "").strip()
+        if prev_state and prev_state != body.strip():
+            entry_lines.append(f"- **Previous:** {_short_history(prev_state)} (until {match.updated or 'undated'})")
+        if match.section == "closed" and target_section == "open" and (match.resolution or "").strip():
+            entry_lines.append(f"- **Previous resolution:** {_short_history(match.resolution)}")
     new_block = "\n".join(entry_lines)
 
-    pattern = re.compile(
-        rf"(?ms)^###\s+{re.escape(clean_title)}\s*$.*?(?=^##\s+|^###\s+|\Z)"
-    )
-    section_header = "## Closed Threads" if status.lower() == "closed" else "## Open Threads"
-
-    if pattern.search(existing):
-        if status.lower() == "closed":
-            # Move thread from Open Threads to Closed Threads cleanly
-            stripped = pattern.sub("", existing, count=1)
-            stripped = re.sub(r"\n{3,}", "\n\n", stripped).rstrip()
-            if section_header in stripped:
-                replaced = stripped.replace(section_header, f"{section_header}\n\n{new_block}", 1)
+    if match is not None:
+        span = _thread_block_span(existing, match.title, match.section)
+        if span is not None:
+            if match.section == target_section:
+                replaced = existing[: span[0]] + new_block + "\n\n" + existing[span[1]:]
+                action = "updated"
             else:
-                replaced = stripped + f"\n\n{section_header}\n\n{new_block}"
-        else:
-            replaced = pattern.sub(lambda _m: new_block + "\n\n", existing, count=1)
-        replaced = re.sub(r"\n{3,}", "\n\n", replaced).rstrip() + "\n"
-        ws.threads_path.write_text(replaced, encoding="utf-8")
-        return {"title": clean_title, "status": status, "action": "updated"}
+                removed = existing[: span[0]] + existing[span[1]:]
+                replaced = _insert_into_section(_tidy_threads_text(removed), target_section, new_block)
+                action = "reopened" if target_section == "open" else "updated"
+            ws.threads_path.write_text(_tidy_threads_text(replaced), encoding="utf-8")
+            return {"title": use_title, "status": status, "action": action, "matched": "exact", "similar_to": None}
 
-    if section_header in existing:
-        replaced = existing.replace(section_header, f"{section_header}\n\n{new_block}\n", 1)
-    else:
-        replaced = existing.rstrip() + f"\n\n{section_header}\n\n{new_block}"
-    replaced = re.sub(r"\n{3,}", "\n\n", replaced).rstrip() + "\n"
-    ws.threads_path.write_text(replaced, encoding="utf-8")
-    return {"title": clean_title, "status": status, "action": "inserted"}
+    replaced = _insert_into_section(existing, target_section, new_block)
+    ws.threads_path.write_text(_tidy_threads_text(replaced), encoding="utf-8")
+    return {
+        "title": clean_title,
+        "status": status,
+        "action": "inserted",
+        "matched": None,
+        "similar_to": similar.title if similar is not None else None,
+    }
 
 
 def parse_threads(text: str, *, now_dt: datetime | None = None) -> list[ThreadItem]:
@@ -513,7 +635,7 @@ def close_thread(
 
     dt = _now(now_dt)
     today_str = dt.strftime("%Y-%m-%d")
-    clean_note = note.strip()
+    clean_note = strip_private(note or "").strip()
 
     if not ws.threads_path.exists():
         raise ValueError(f"Threads.md not found; no open thread matching '{clean_query}'.")
@@ -523,9 +645,10 @@ def close_thread(
     open_threads = [t for t in all_threads if t.section == "open"]
     closed_threads = [t for t in all_threads if t.section == "closed"]
 
-    matched_open = next((t for t in open_threads if t.title.lower() == clean_query.lower()), None)
+    query_key = thread_key(clean_query)
+    matched_open = next((t for t in open_threads if thread_key(t.title) == query_key), None)
     if matched_open is None:
-        matched_closed = next((t for t in closed_threads if t.title.lower() == clean_query.lower()), None)
+        matched_closed = next((t for t in closed_threads if thread_key(t.title) == query_key), None)
         if matched_closed is not None:
             if clean_note and clean_note != matched_closed.resolution:
                 # Update resolution note in-place on the already closed thread
@@ -538,10 +661,11 @@ def close_thread(
                     entry_lines.append(f"- **State:** {matched_closed.state}")
                 entry_lines.append(f"- **Resolution:** {clean_note}")
                 new_block = "\n".join(entry_lines)
-                pattern = re.compile(
-                    rf"(?ms)^###\s+{re.escape(matched_closed.title)}\s*$.*?(?=^##\s+|^###\s+|\Z)"
-                )
-                updated_text = pattern.sub(lambda _m: new_block + "\n\n", existing, count=1)
+                cspan = _thread_block_span(existing, matched_closed.title, "closed")
+                if cspan is None:
+                    updated_text = existing
+                else:
+                    updated_text = existing[: cspan[0]] + new_block + "\n\n" + existing[cspan[1]:]
                 updated_text = re.sub(r"\n{3,}", "\n\n", updated_text).rstrip() + "\n"
                 ws.threads_path.write_text(updated_text, encoding="utf-8")
                 return {
@@ -566,7 +690,8 @@ def close_thread(
             }
 
         open_titles = [t.title for t in open_threads]
-        suggestions = difflib.get_close_matches(clean_query, open_titles, n=3, cutoff=0.3)
+        by_key = {thread_key(t): t for t in open_titles}
+        suggestions = [by_key[k] for k in difflib.get_close_matches(query_key, list(by_key), n=3, cutoff=0.3)]
         if suggestions:
             hint = f" Closest open threads: {', '.join(repr(s) for s in suggestions)}."
         elif open_titles:
@@ -586,17 +711,10 @@ def close_thread(
         entry_lines.append(f"- **Resolution:** {clean_note}")
     new_block = "\n".join(entry_lines)
 
-    pattern = re.compile(
-        rf"(?ms)^###\s+{re.escape(matched_open.title)}\s*$.*?(?=^##\s+|^###\s+|\Z)"
-    )
-    stripped = pattern.sub("", existing, count=1)
+    ospan = _thread_block_span(existing, matched_open.title, "open")
+    stripped = existing if ospan is None else existing[: ospan[0]] + existing[ospan[1]:]
     stripped = re.sub(r"\n{3,}", "\n\n", stripped).rstrip()
-    section_header = "## Closed Threads"
-    if section_header in stripped:
-        replaced = stripped.replace(section_header, f"{section_header}\n\n{new_block}", 1)
-    else:
-        replaced = stripped + f"\n\n{section_header}\n\n{new_block}"
-    replaced = re.sub(r"\n{3,}", "\n\n", replaced).rstrip() + "\n"
+    replaced = _tidy_threads_text(_insert_into_section(stripped, "closed", new_block))
     ws.threads_path.write_text(replaced, encoding="utf-8")
 
     return {
@@ -608,6 +726,52 @@ def close_thread(
         "state": matched_open.state,
         "resolution": clean_note,
         "resolution_updated": bool(clean_note),
+    }
+
+
+def close_threads_bulk(
+    ws: ExoMindWorkspace,
+    *,
+    stale_days: int | None = None,
+    match: str | None = None,
+    note: str = "",
+    dry_run: bool = False,
+    now_dt: datetime | None = None,
+) -> dict[str, Any]:
+    """Close every open thread older than ``stale_days`` and/or whose title matches glob ``match``.
+
+    Matching is Turkish-aware and case-insensitive. Undated threads never count as stale.
+    """
+    if stale_days is None and not (match or "").strip():
+        raise ValueError("Provide --stale-days N and/or --match <glob>.")
+    if stale_days is not None and stale_days < 0:
+        raise ValueError(f"--stale-days must be >= 0, got {stale_days}.")
+    dt = _now(now_dt)
+    text = ws.threads_path.read_text(encoding="utf-8") if ws.threads_path.exists() else ""
+    open_items = [t for t in parse_threads(text, now_dt=dt) if t.section == "open"]
+    pattern_key = thread_key(match) if match and match.strip() else None
+    selected: list[ThreadItem] = []
+    for t in open_items:
+        if stale_days is not None and (t.age_days is None or t.age_days < stale_days):
+            continue
+        if pattern_key is not None and not fnmatch.fnmatchcase(thread_key(t.title), pattern_key):
+            continue
+        selected.append(t)
+    resolution = note.strip() or (f"Auto-closed: no update for >= {stale_days} days." if stale_days is not None else "")
+    closed: list[str] = []
+    if not dry_run:
+        for t in selected:
+            close_thread(ws, t.title, note=resolution, now_dt=dt)
+            closed.append(t.title)
+    return {
+        "dry_run": dry_run,
+        "stale_days": stale_days,
+        "match": match,
+        "matched": [{"title": t.title, "updated": t.updated, "age_days": t.age_days} for t in selected],
+        "matched_count": len(selected),
+        "closed": closed,
+        "closed_count": len(closed),
+        "resolution": resolution,
     }
 
 
@@ -635,12 +799,16 @@ def measure_continuity_hygiene(ws: ExoMindWorkspace) -> dict[str, Any]:
     if threads_over:
         over_limit.append("Threads.md")
 
+    ls_fix = "Last-Session.md: `exomind compact` (non-destructive archive, nothing deleted)"
+    threads_fix = (
+        "Threads.md: `exomind thread close --stale-days 14 --dry-run` (then without --dry-run) "
+        'or `exomind thread close "<title>"`, then `exomind compact` to archive Closed Threads'
+    )
     notice: str | None = None
     if ls_over and threads_over:
         notice = (
             f"Memory hygiene: Last-Session.md has {ls_card_count} cards ({ls_chars:,} chars); "
-            f"Threads.md is {threads_chars:,} chars ({open_threads_count} open) — "
-            "run `exomind compact` or `exomind thread close`."
+            f"Threads.md is {threads_chars:,} chars ({open_threads_count} open) — fix {ls_fix}; {threads_fix}."
         )
     elif ls_over:
         notice = (
@@ -649,8 +817,7 @@ def measure_continuity_hygiene(ws: ExoMindWorkspace) -> dict[str, Any]:
         )
     elif threads_over:
         notice = (
-            f"Memory hygiene: Threads.md is {threads_chars:,} chars ({open_threads_count} open) — "
-            "run `exomind thread close` to archive completed threads."
+            f"Memory hygiene: Threads.md is {threads_chars:,} chars ({open_threads_count} open) — fix {threads_fix}."
         )
 
     return {
@@ -677,6 +844,10 @@ def append_daily_log(
 ) -> Path:
     """Append a structured timestamped session entry to `daily/YYYY-MM-DD.md`."""
     dt = _now(now_dt)
+    summary = strip_private(summary or "")
+    rules = [strip_private(r) for r in rules]
+    facts = [strip_private(f) for f in facts]
+    threads = [strip_private(t) for t in threads]
     ws.daily_dir.mkdir(parents=True, exist_ok=True)
     day_path = ws.daily_dir / f"{dt.strftime('%Y-%m-%d')}.md"
     if not day_path.exists():
@@ -709,6 +880,7 @@ def append_journal_entry(
 ) -> Path:
     """Append a dated milestone line to `Journal.md`."""
     dt = _now(now_dt)
+    entry = strip_private(entry or "")
     if not ws.journal_path.exists():
         ws.journal_path.write_text("# Milestone Journal\n\n", encoding="utf-8")
     with ws.journal_path.open("a", encoding="utf-8") as fh:
@@ -726,6 +898,7 @@ def record_knowledge_concept(
 ) -> Path:
     """Create or update a source-linked concept note under `knowledge/concepts/` and link it in `knowledge/index.md`."""
     dt = _now(now_dt)
+    summary = strip_private(summary or "")
     ws.knowledge_concepts_dir.mkdir(parents=True, exist_ok=True)
     slug = slugify_project(concept_name)
     concept_path = ws.knowledge_concepts_dir / f"{slug}.md"
@@ -759,8 +932,10 @@ def record_receipt(
     session_id: str | None = None,
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Write a source-linked work receipt into `receipts/` and return its metadata."""
+    """Write a source-linked work receipt into `receipts/` and return its metadata (``<private>`` stripped)."""
     dt = _now(now_dt)
+    summary = strip_private(summary or "")
+    decisions = [strip_private(d) for d in decisions]
     ws.receipts_dir.mkdir(parents=True, exist_ok=True)
     ts_iso = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     topic_slug = _readable_topic_slug(summary, fallback="session", max_len=36)
@@ -813,10 +988,16 @@ def compact_workspace(
     keep: int = HYGIENE_LAST_SESSION_MAX_CARDS,
     max_chars: int | None = HYGIENE_LAST_SESSION_MAX_CHARS,
     archive_closed_threads: bool = True,
+    closed_older_than_days: int | None = None,
+    archive_expired: bool = False,
     dry_run: bool = False,
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Non-destructively archive older Last-Session.md cards and closed Threads.md items into `archive/`."""
+    """Non-destructively archive older Last-Session.md cards and closed Threads.md items into `archive/`.
+
+    ``closed_older_than_days`` keeps recently closed threads in place (only older ones are archived);
+    ``archive_expired`` also soft-archives memory cards past their ``expires_at`` (reason ``expired``).
+    """
     if keep < 1:
         raise ValueError(f"keep must be >= 1, got {keep}")
 
@@ -864,6 +1045,7 @@ def compact_workspace(
     threads_arch_path = ws.archive_dir / f"Threads-{month_tag}.md"
     threads_archive_out: str | None = None
 
+    kept_closed: list[str] = []
     if archive_closed_threads and ws.threads_path.exists():
         threads_text = ws.threads_path.read_text(encoding="utf-8")
         closed_hdr_match = re.search(r"(?m)^##\s+Closed Threads\b.*$", threads_text)
@@ -879,6 +1061,20 @@ def compact_workspace(
                 tail_after_closed = ""
 
             closed_items, preserved_pointers = _parse_closed_threads_for_archive(closed_body)
+            if closed_older_than_days is not None:
+                cutoff = dt.date()
+                young: list[str] = []
+                old: list[str] = []
+                for blk in closed_items:
+                    m_upd = re.search(r"updated=(\d{4}-\d{2}-\d{2})", blk)
+                    age: int | None = None
+                    if m_upd:
+                        try:
+                            age = (cutoff - date.fromisoformat(m_upd.group(1))).days
+                        except ValueError:
+                            age = None
+                    (old if (age is None or age >= closed_older_than_days) else young).append(blk)
+                closed_items, kept_closed = old, young
             closed_count = len(closed_items)
             if closed_count > 0:
                 threads_archive_out = str(threads_arch_path)
@@ -894,6 +1090,8 @@ def compact_workspace(
                             fh.write(item_blk.rstrip() + "\n\n")
 
                     closed_replacement_lines: list[str] = []
+                    for blk in kept_closed:
+                        closed_replacement_lines.append(blk.rstrip() + "\n")
                     if preserved_pointers:
                         closed_replacement_lines.extend(p.rstrip() for p in preserved_pointers)
                     closed_replacement_lines.append(
@@ -904,11 +1102,30 @@ def compact_workspace(
                         rebuilt += "\n\n" + tail_after_closed.strip()
                     ws.threads_path.write_text(rebuilt.rstrip() + "\n", encoding="utf-8")
 
+    expired_ids: list[str] = []
+    if archive_expired:
+        from exomind.memory_policy import is_card_expired
+        from exomind.onboarding import _is_card_active
+
+        try:
+            all_cards = ws.sqlite_store.get_causal_cards(
+                dialogue_id=ws.dialogue_id, query_ts_hours=1e12, query_turn_index=10**9
+            )
+        except Exception:
+            all_cards = []
+        for c in all_cards:
+            if _is_card_active(c) and is_card_expired(c, now_dt=dt):
+                expired_ids.append(c.card_id)
+                if not dry_run:
+                    ws.forget_card(c.card_id, reason="expired", now_dt=dt)
+
     return {
         "archived_count": archived_count,
         "kept_count": kept_count,
         "dry_run": dry_run,
         "archive_path": ls_archive_out,
         "archived_closed_threads": closed_count,
+        "kept_closed_threads": len(kept_closed),
         "threads_archive_path": threads_archive_out,
+        "archived_expired_cards": expired_ids,
     }

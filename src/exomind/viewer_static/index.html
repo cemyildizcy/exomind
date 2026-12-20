@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>ExoMind Viewer</title>
+<link rel="stylesheet" href="/viewer.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <span class="name">ExoMind</span>
+    <span class="meta" id="hdr-meta">connecting…</span>
+  </div>
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" id="tab-overview" aria-controls="view-overview" data-view="overview" aria-selected="true">Overview <kbd>1</kbd></button>
+    <button role="tab" id="tab-rules" aria-controls="view-rules" data-view="rules" aria-selected="false" tabindex="-1">Rules <kbd>2</kbd></button>
+    <button role="tab" id="tab-cards" aria-controls="view-cards" data-view="cards" aria-selected="false" tabindex="-1">Cards <kbd>3</kbd></button>
+    <button role="tab" id="tab-threads" aria-controls="view-threads" data-view="threads" aria-selected="false" tabindex="-1">Threads <kbd>4</kbd></button>
+    <button role="tab" id="tab-sessions" aria-controls="view-sessions" data-view="sessions" aria-selected="false" tabindex="-1">Last Session <kbd>5</kbd></button>
+  </nav>
+  <button class="ghost" id="btn-refresh" title="Reload data (r)">Refresh <kbd>r</kbd></button>
+</header>
+
+<main id="main" tabindex="-1">
+  <div id="banner" class="banner" role="alert" hidden></div>
+
+  <section id="view-overview" role="tabpanel" aria-labelledby="tab-overview" class="view">
+    <div class="stats" id="ov-stats"></div>
+    <h2>Hygiene</h2>
+    <ul class="warnings" id="ov-warnings"></ul>
+    <h2>Workspace</h2>
+    <dl class="kv" id="ov-kv"></dl>
+    <div class="row-actions">
+      <button id="btn-doctor">Run full doctor</button>
+      <span class="hint">Runs `exomind doctor` checks (read-only, may take a few seconds).</span>
+    </div>
+    <div id="ov-doctor"></div>
+  </section>
+
+  <section id="view-rules" role="tabpanel" aria-labelledby="tab-rules" class="view" hidden>
+    <p class="summary" id="rules-summary"></p>
+    <div class="budget" id="rules-budget" aria-hidden="true"><span></span></div>
+    <ol class="list" id="rules-list"></ol>
+  </section>
+
+  <section id="view-cards" role="tabpanel" aria-labelledby="tab-cards" class="view" hidden>
+    <form class="toolbar" id="cards-form" role="search">
+      <label class="sr" for="cards-q">Search cards</label>
+      <input id="cards-q" type="search" placeholder="Filter cards…  (/ to focus)" autocomplete="off" spellcheck="false">
+      <label class="sr" for="cards-tier">Tier</label>
+      <select id="cards-tier">
+        <option value="">All tiers</option>
+        <option value="rule">rule</option>
+        <option value="semantic">semantic</option>
+        <option value="episodic">episodic</option>
+      </select>
+      <label class="check"><input type="checkbox" id="cards-inactive"> inactive</label>
+      <button type="submit" id="btn-recall" title="Run ExoMind recall (MCDM ranking). Note: recall reinforces retrieval counts of selected cards.">Recall</button>
+      <button type="button" class="ghost" id="btn-clear-recall" hidden>Back to list</button>
+    </form>
+    <p class="summary" id="cards-summary"></p>
+    <ol class="list" id="cards-list"></ol>
+  </section>
+
+  <section id="view-threads" role="tabpanel" aria-labelledby="tab-threads" class="view" hidden>
+    <h2>Open <span class="count" id="threads-open-count"></span></h2>
+    <ol class="list" id="threads-open"></ol>
+    <details>
+      <summary><h2>Closed <span class="count" id="threads-closed-count"></span></h2></summary>
+      <ol class="list" id="threads-closed"></ol>
+    </details>
+  </section>
+
+  <section id="view-sessions" role="tabpanel" aria-labelledby="tab-sessions" class="view" hidden>
+    <p class="summary" id="sessions-summary"></p>
+    <ol class="list" id="sessions-list"></ol>
+  </section>
+</main>
+
+<dialog id="dlg" aria-labelledby="dlg-title">
+  <form method="dialog" id="dlg-form">
+    <h3 id="dlg-title"></h3>
+    <p id="dlg-body"></p>
+    <blockquote id="dlg-quote"></blockquote>
+    <label id="dlg-input-wrap" hidden>
+      <span id="dlg-input-label"></span>
+      <textarea id="dlg-input" rows="4" spellcheck="false"></textarea>
+    </label>
+    <menu>
+      <button value="cancel" class="ghost" id="dlg-cancel">Cancel <kbd>Esc</kbd></button>
+      <button value="ok" id="dlg-ok" class="danger">Confirm</button>
+    </menu>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/viewer.js"></script>
+</body>
+</html>

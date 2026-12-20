@@ -124,6 +124,16 @@ class SQLiteFTSStore:
                 )
                 """
             )
+            # v0.7.0+: tiny key/value table (vault sync TTL across hook processes). Additive and ignored by
+            # older ExoMind versions sharing the same memory.sqlite.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS exomind_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_vault_docs_dlg
@@ -145,6 +155,29 @@ class SQLiteFTSStore:
                 """
             )
             conn.commit()
+
+    def get_meta(self, key: str) -> str | None:
+        """Read a value from the ``exomind_meta`` key/value table (``None`` when absent)."""
+        try:
+            with closing(self._connect()) as conn:
+                row = conn.execute("SELECT value FROM exomind_meta WHERE key = ?", (key,)).fetchone()
+        except sqlite3.Error:
+            return None
+        return str(row["value"]) if row is not None else None
+
+    def set_meta(self, values: dict[str, str]) -> None:
+        """Upsert one or more ``exomind_meta`` entries in a single transaction (fail-open on locked DB)."""
+        if not values:
+            return
+        try:
+            with closing(self._connect()) as conn:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO exomind_meta (key, value) VALUES (?, ?)",
+                    [(k, str(v)) for k, v in values.items()],
+                )
+                conn.commit()
+        except sqlite3.Error:
+            pass
 
     def upsert_card(self, card: MemoryCard, turn_index: int | None = None) -> int:
         resolved_turn_idx = infer_card_turn_index(card, explicit_turn_index=turn_index)

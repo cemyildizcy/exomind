@@ -15,6 +15,7 @@ from exomind.contracts import MemoryTier
 from exomind.tokenization import TiktokenCounter
 from exomind.continuity import _split_session_cards, upsert_thread
 from exomind.hooks import _strip_md_for_prompt, _truncate_at_boundary
+from exomind.memory_policy import is_only_private, resolve_rule_lane_tokens, strip_private
 from exomind.onboarding import ExoMindWorkspace
 
 _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -134,7 +135,9 @@ def export_context_bundle(
             ws.rules_path.read_text(encoding="utf-8", errors="replace"),
             strip_superseded=True,
         )
-        _add_section("rules", rules_body, 0.25, 250)
+        # Rules get priority: the configured product lane (profile.rule_lane_tokens, None = unlimited)
+        lane = resolve_rule_lane_tokens(ws.profile)
+        _add_section("rules", rules_body, 0.0, budget if lane is None else lane)
 
     # 2. Core Identity (Core.md)
     if ws.core_path.exists():
@@ -329,7 +332,8 @@ def ingest_inbox(
     if not path.is_file():
         raise FileNotFoundError(f"Inbox file not found: {inbox_path}")
 
-    raw_text = path.read_text(encoding="utf-8-sig", errors="replace")
+    # <private> spans (possibly multi-line) never reach cards, threads, or the ingest ledger
+    raw_text = strip_private(path.read_text(encoding="utf-8-sig", errors="replace"))
     parsed_items: list[str] = []
     for line in raw_text.splitlines():
         stripped = line.lstrip("\ufeff").strip()
@@ -340,7 +344,7 @@ def ingest_inbox(
         if _HR_RE.match(stripped) or _HTML_COMMENT_RE.match(stripped):
             continue
         item = _BULLET_PREFIX_RE.sub("", stripped).strip()
-        if item:
+        if item and not is_only_private(item):
             parsed_items.append(item)
 
     store_path = ws.workspace_dir / "ingested-hashes.json"

@@ -7,7 +7,7 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e)](https://github.com/cemyildizcy/exomind/blob/master/LICENSE)
 
-ExoMind keeps your project rules, decisions, open threads, and session handoffs locally in plain UTF-8 Markdown and SQLite FTS5—no cloud lock-in, no Docker, no external vector DB, and no `$19–$399/mo` memory subscription. Wire it into desktop coding agents via 6 lifecycle hooks + a 12-tool `stdio` MCP server, and bridge the exact same vault to your phone with `exomind serve` (Streamable HTTP MCP + OAuth 2.1 + OpenAPI 3.1) or zero-server `exomind export` / `exomind ingest`.
+ExoMind keeps your project rules, decisions, open threads, and session handoffs locally in plain UTF-8 Markdown and SQLite FTS5—no cloud lock-in, no Docker, no external vector DB, and no `$19–$399/mo` memory subscription. Wire it into desktop coding agents via 6 lifecycle hooks + a 13-tool `stdio` MCP server, and bridge the exact same vault to your phone with `exomind serve` (Streamable HTTP MCP + OAuth 2.1 + OpenAPI 3.1) or zero-server `exomind export` / `exomind ingest`.
 
 - **Website:** [https://www.exomind.tr](https://www.exomind.tr) · **Docs:** [https://www.exomind.tr/docs](https://www.exomind.tr/docs)
 - **Changelog:** [CHANGELOG.md](https://github.com/cemyildizcy/exomind/blob/master/CHANGELOG.md) · **Benchmarks:** [BENCHMARK_REPORT.md](https://github.com/cemyildizcy/exomind/blob/master/BENCHMARK_REPORT.md) · **Paper (PDF):** [paper/main.pdf](https://github.com/cemyildizcy/exomind/blob/master/paper/main.pdf)
@@ -23,7 +23,7 @@ ExoMind keeps your project rules, decisions, open threads, and session handoffs 
 Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this 2-line prompt directly into your agent chat (full protocol: [setup.md](https://www.exomind.tr/setup.md) · [kurulum.md](https://www.exomind.tr/kurulum.md)):
 
 ```text
-Read https://www.exomind.tr/setup.md and follow the ExoMind v0.6.5 setup protocol completely.
+Read https://www.exomind.tr/setup.md and follow the ExoMind v0.7.0 setup protocol completely.
 Install anything missing (`uv`, Python 3.12, `exomind`) and run every command directly yourself (never send me to a terminal); walk through the setup wizard in chat with helpful suggestions, create my main folder at `~/Documents/<NameSurname>OS`, wire hooks + MCP (for Codex, add `trust_level = "trusted"` in `~/.codex/config.toml`), and tell me to open a NEW CHAT in that folder.
 ```
 
@@ -58,12 +58,12 @@ exomind prompt --agent gemini-mobile --lang en
 
 ## Why ExoMind?
 
-| Capability | Flat `CLAUDE.md` / `.cursorrules` | Mem0 / Supermemory / Basic Memory Cloud | Zep / Graphiti | **ExoMind `v0.6.5`** |
+| Capability | Flat `CLAUDE.md` / `.cursorrules` | Mem0 / Supermemory / Basic Memory Cloud | Zep / Graphiti | **ExoMind `v0.7.0`** |
 | --- | --- | --- | --- | --- |
 | **Price & Storage** | `$0`, local text file | `$10–$399/mo` cloud SaaS or paywalled mobile sync | Heavy Neo4j/FalkorDB + LLM extraction cost | **`$0` MIT, `<50 MB`, plain Markdown + SQLite (`git diff`-able)** |
-| **Rule Persistence** | Entire file dumped every turn; rules buried after compaction | Top-k vector search can drop or contradict constraints | Graph extraction without strict rule-lane budget | **Deterministic rule lane (`B_rule <= 250`, `CR = 0.000`, auto-supersession)** |
+| **Rule Persistence** | Entire file dumped every turn; rules buried after compaction | Top-k vector search can drop or contradict constraints | Graph extraction without strict rule-lane budget | **Deterministic rule lane (every active rule injected in full, configurable `rule_lane_tokens`; `B_rule <= 250` benchmark invariant, `CR = 0.000`, auto-supersession)** |
 | **Retrieval Speed & Compression** | None (unbounded context bloat) | Network round-trip + LLM extraction latency | Multi-hop DB + LLM latency per write | **`19.8 ms` local FTS5 + causal PPR + Ebbinghaus decay (`94.77%` LoCoMo compression)** |
-| **Desktop Coding Agents** | Manual copy-paste per tool | SDK wiring or separate proxy | API/SDK integration | **1-command 6 hooks + 12-tool `stdio` MCP (`exomind hooks install --auto --mcp`)** |
+| **Desktop Coding Agents** | Manual copy-paste per tool | SDK wiring or separate proxy | API/SDK integration | **1-command 6 hooks + 13-tool `stdio` MCP (`exomind hooks install --auto --mcp`)** |
 | **Native Mobile Apps** | Trapped on laptop | Paywalled (`$19+/mo`) or broken browser extensions | Enterprise B2B focus, no consumer mobile bridge | **Built-in stdlib `exomind serve` (OAuth 2.1 MCP + OpenAPI 3.1) + zero-server `export`/`ingest`** |
 
 ---
@@ -106,7 +106,7 @@ exomind serve --public-url https://memory.yourdomain.com --generate-token
 
 ---
 
-## Core CLI & 12-Tool MCP Reference
+## Core CLI & 13-Tool MCP Reference
 
 All commands work from the repo root or any nested subdirectory (upward `.exomind/` discovery) and via `python -m exomind`.
 
@@ -124,6 +124,14 @@ exomind import --files CLAUDE.md .cursorrules --json
 # Pin invariant rules (omega = 5.0; auto-supersedes conflicting rules) & store memories
 exomind remember "Always use PostgreSQL in production." --rule
 exomind remember "Stripe webhook idempotency keys use a 72-hour TTL."
+exomind remember "Use pathlib instead of os.path." --paths "src/**/*.py"   # path-scoped rule (v0.7.0)
+exomind remember "Staging DB is read-only this week." --ttl 7d            # or --expires 2027-01-15
+exomind remember "Deploy key: <private>sk-...</private> rotates monthly"  # <private> spans become [private]
+
+# Keep the rule lane clean: rules are short durable constraints, status/knowledge goes to normal cards
+exomind rules lint
+exomind demote <card_id>                  # alias for: exomind retier <card_id> --to semantic
+exomind retier <card_id> --to rule
 
 # Recall ranked memories within a strict token budget
 exomind recall "Which database should we use in production?" --budget 1000
@@ -135,6 +143,7 @@ exomind forget <card_id>
 # Tracked work threads & session continuity
 exomind threads
 exomind thread close "Billing" --note "Webhook retries shipped and verified"
+exomind thread close --stale-days 14 --dry-run     # or --match "LOBİ*" (Turkish-aware matching)
 exomind hook session-end --summary "Shipped billing retries" --decision "72h TTL" --file src/billing.py
 
 # Desktop-to-mobile bridge, portable export, mobile inbox ingest & setup prompts
@@ -148,22 +157,32 @@ exomind sync
 exomind audit
 exomind doctor --fix
 exomind compact --keep 5
+exomind compact --closed-days 30 --expired
 exomind update --check
 exomind rollback --list
 ```
 
-### Exposed MCP Tools (12 — `stdio` & Streamable HTTP)
+### Rule Lane & Hook Output (`v0.7.0`)
+
+- Session-start and pre-compact inject **every** active rule in full, highest-priority/newest first, **on top of** the dynamic budget (Core, latest handoff, open threads and recall keep their own `1,000` / `600` tokens).
+- To cap the lane, set `rule_lane_tokens: 400` in `.exomind/<project>/profile.yaml` (omit or `null` = unlimited). ExoMind never writes this key on its own, but **ExoMind <= 0.6.5 cannot load a profile that contains it** (`TypeError` on unknown keys): upgrade every machine that syncs the vault to `0.7.0` before setting it. `exomind doctor` warns while such keys are present.
+- Total hook output stays under `9,500` characters (Claude Code replaces longer hook strings with a file preview). Overflow rules collapse into one compact index line plus `[+N more rules: exomind list --tier rule]`; any cut section shows `[+N more lines truncated: …]` and is reported by `exomind status`.
+- Path-scoped rules (`--paths`) are skipped at session start and injected once per session when a matching file is edited or named in a prompt.
+- `B_rule <= 250` stays the **benchmark/paper invariant** (`gating/`, `pipeline.py`, `scripts/`); only the product lane is configurable.
+
+### Exposed MCP Tools (13 — `stdio` & Streamable HTTP)
 
 | Tool | Purpose |
 | --- | --- |
 | `exomind_context` | **New in `v0.6.0`:** Compiled, secret-redacted workspace bundle (rules, core, goals, threads, recent sessions, top cards) in 1 call |
 | `exomind_session_end` | **New in `v0.6.0`:** Record structured session handoff, rules, threads, decisions, and work receipt |
 | `exomind_recall` | Budgeted hybrid FTS5 + semantic + temporal decay + causal PPR recall |
-| `exomind_remember` | Store a memory card or pin an invariant rule (`force_rule=true`) |
+| `exomind_remember` | Store a memory card or pin an invariant rule (`rule=true`); optional `expires_at` / `ttl` / `paths` |
 | `exomind_status` | Inspect active workspace stats, rule counts, and tier breakdown |
 | `exomind_list` | Filter active or superseded cards by tier |
 | `exomind_supersede` | Replace an outdated rule or memory while preserving audit history |
 | `exomind_forget` | Soft-archive a memory card |
+| `exomind_retier` | **New in `v0.7.0`:** Move a card between `rule` and `semantic` tiers (keeps Rules.md <-> SQLite parity) |
 | `exomind_threads` | List open, closed, or all tracked work threads |
 | `exomind_thread_close` | Close a tracked thread with a resolution note |
 | `exomind_audit` | Strictly read-only (`?mode=ro`) truth audit for drift, stale threads, and missing file refs |
@@ -197,7 +216,7 @@ Evaluated on an 80% `dialogue_id`-disjoint hold-out split (`N = 464` dialogues, 
 | **FTS5 + Causal PPR Latency** | **`19.8 ms`** mean (`19.83 ms`) | Overall 80% hold-out ablation (`N = 464`, `3,257` queries, cached embeddings, `B = 1000`) |
 | **Retrieval Gain vs. Semantic-Only** | **`+0.1876` MRR** (`0.8584` vs. `0.6708`) | Full Cognitive MCDM (Arm 4) vs. Semantic-Only (Arm 2), Wilcoxon `p_holm = 3.08e-55`, `r_rb = +0.896` |
 | **Long-Horizon Token Compression** | **`94.77%` TCR** | LoCoMo long-horizon dialogues at `B = 1000` (`46.28%` pooled overall TCR at `B = 500` with `0.8567` MRR) |
-| **Deterministic Rule-Lane Protection** | **`CR = 0.000`** (`ω = 5.0`) | Hard-pinned `RULE` lane (`B_rule <= 250`), write-time supersession, `0` budget/leakage violations across `116,553` logged rows |
+| **Deterministic Rule-Lane Protection** | **`CR = 0.000`** (`ω = 5.0`) | Hard-pinned `RULE` lane (`B_rule <= 250` benchmark/paper invariant), write-time supersession, `0` budget/leakage violations across `116,553` logged rows. The product hook lane is separate and configurable (`rule_lane_tokens`, default unlimited). |
 | **Honest Limit — Frozen 7B–8B Local LLMs** | `62.64%` (`llama3:8b`) / `71.25%` (`qwen2.5:7b`) external CR | End-to-end `tr_rules` (`N = 40`, `-5.90 pp` pooled vs. Arm 4, `p_holm = 0.7055`): memory retrieval fixes context, not weak base model instruction-following |
 
 **Publication Figures (`figures/`):**

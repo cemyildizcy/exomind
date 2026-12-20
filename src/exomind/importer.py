@@ -4,7 +4,8 @@ Scans project instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`,
 `.cursor/rules/*.mdc`, `.windsurfrules`, `.clinerules`,
 `.github/copilot-instructions.md`), strips YAML frontmatter and ExoMind's own
 managed hook blocks, classifies constraint statements as pinned `RULE` cards
-(respecting the 250-token rule lane) and substantive context bullets as
+(respecting the workspace's configured rule lane, `profile.rule_lane_tokens`, default
+unlimited; status-shaped text is kept out of the rule tier by the rule-shape lint) and substantive context bullets as
 `SEMANTIC` cards, deduplicates idempotently against active workspace cards, and
 estimates per-turn token savings vs. ExoMind's `<=1,000`-token budgeted recall.
 """
@@ -17,6 +18,7 @@ from typing import Any, Sequence
 
 from exomind.contracts import MemoryTier
 from exomind.tokenization import TiktokenCounter
+from exomind.memory_policy import lint_rule_text, resolve_rule_lane_tokens
 from exomind.onboarding import ExoMindWorkspace, _card_raw_rule_text
 
 STANDARD_INSTRUCTION_FILES: tuple[str, ...] = (
@@ -28,7 +30,8 @@ STANDARD_INSTRUCTION_FILES: tuple[str, ...] = (
     ".github/copilot-instructions.md",
 )
 
-DEFAULT_RULE_TOKEN_CAP: int = 250
+#: Deprecated alias: the importer now follows ``profile.rule_lane_tokens`` (``None`` = unlimited).
+DEFAULT_RULE_TOKEN_CAP: int | None = None
 DEFAULT_RECALL_BUDGET: int = 1000
 MIN_ITEM_CHARS: int = 15
 
@@ -101,8 +104,12 @@ def extract_instruction_items(text: str, *, min_chars: int = MIN_ITEM_CHARS) -> 
 
 
 def is_constraint_item(text: str) -> bool:
-    """Return True if ``text`` contains an EN or TR normative constraint keyword."""
-    return bool(_CONSTRAINT_KEYWORD_RE.search(text))
+    """Return True if ``text`` has an EN/TR normative keyword AND passes the rule-shape lint.
+
+    Long, multi-sentence, or status-like items (dates, versions, PASS, bullet lists) are imported as
+    SEMANTIC context instead of pinned rules.
+    """
+    return bool(_CONSTRAINT_KEYWORD_RE.search(text)) and lint_rule_text(text).ok
 
 
 def _normalize_for_dedup(text: str) -> str:
@@ -136,10 +143,15 @@ def import_existing_rules(
     base_dir: Path | str | None = None,
     files: Sequence[Path | str] | None = None,
     dry_run: bool = False,
-    rule_token_cap: int = DEFAULT_RULE_TOKEN_CAP,
+    rule_token_cap: int | None = None,
     recall_budget: int = DEFAULT_RECALL_BUDGET,
 ) -> dict[str, Any]:
-    """Scan existing agent instruction files and import rules + context into ``ws`` idempotently."""
+    """Scan existing agent instruction files and import rules + context into ``ws`` idempotently.
+
+    ``rule_token_cap=None`` follows the workspace rule lane (``profile.rule_lane_tokens``; None = unlimited).
+    """
+    if rule_token_cap is None:
+        rule_token_cap = resolve_rule_lane_tokens(ws.profile)
     root = Path(base_dir).resolve() if base_dir is not None else ws.project_root.resolve()
     counter = TiktokenCounter()
 
@@ -201,7 +213,7 @@ def import_existing_rules(
         item_tok = counter.count_tokens(f"- {item_text}")
         as_rule = False
         if wants_rule:
-            if running_rule_tokens + item_tok <= rule_token_cap:
+            if rule_token_cap is None or running_rule_tokens + item_tok <= rule_token_cap:
                 as_rule = True
                 running_rule_tokens += item_tok
             else:

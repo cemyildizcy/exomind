@@ -4,6 +4,32 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-21
+
+### Fixed
+- **Rule lane no longer starved by a 250-token cap (`exomind.hooks`, `exomind.onboarding`):** Session-start and pre-compact now inject every active rule in full, highest-priority/newest first, as a lane **on top of** the dynamic budget instead of carving 250 tokens out of it (a 28-rule vault previously surfaced only 2 rules). Product recall (`exomind recall`, MCP `exomind_recall`) pins rules in a separate lane so they never starve dynamic cards.
+- **Hook output ceiling (`exomind.memory_policy`):** Total injected context stays under 9,500 characters (Codex: 8,000, plus its 10,000-byte cap). Overflow rules collapse into a compact index line and `[+N more rules: exomind list --tier rule]`; the Codex installer sets `additionalContextLimit: 0`.
+- **Visible truncation:** Cut sections end with `[+N more lines truncated: <hint>]`; hooks return `truncated_sections` and `exomind status` shows the last injection.
+- **Profile forward compatibility:** Unknown `profile.yaml` keys are preserved instead of raising `TypeError`; new keys are written only when set explicitly. ExoMind <= 0.6.5 still cannot load a profile that contains them, so upgrade every synced machine before setting `rule_lane_tokens` (`exomind doctor` warns).
+- **Turkish thread titles:** Thread upsert/close match titles Turkish-aware (`LOBİ` == `lobi` == `LOBI`); near-duplicate titles (fuzzy ratio >= 0.85) are only reported as `similar_to` and never overwrite another thread; updates keep the previous State (and, on reopen, the previous Resolution) as a history line; reopening moves a closed thread back to Open Threads; section headings are matched exactly like `parse_threads`.
+- **Git-synced vaults & cross-machine sync safety:** Session-start and pre-compact run an mtime-gated Markdown -> SQLite reconcile (`cards/` + `Rules.md`, skipped on merge-conflict markers), so rules pulled from another machine or hand-edited in `Rules.md` apply without `exomind sync`. New cards use collision-safe cross-machine IDs (`card_<turn_id>_<machine4><rand4>`) with overwrite protection, legacy collision re-keying, and monotonic multi-machine `recall()` ingestion. `Rules.md` reconciliation is now `cards/`-authoritative via a three-way view marker + snapshot check so stale, `git -X theirs`, or ExoMind <= 0.6.5 copies never deactivate or resurrect rules while genuine hand edits still apply cleanly.
+- **Rules.md metadata:** Expiry and path scopes are written as indented `<!-- exomind: ... -->` comments under each bullet (ignored by older parsers); the Rules.md fallback is used only when SQLite has no rule rows and honours them.
+- **Rule-reminder nagging:** The user-prompt notice fires only for imperative durable directives (≤ 300 chars) and tells agents to store facts with plain `exomind remember`.
+- **Vault scan per hook:** The vault sync TTL is persisted in SQLite across hook processes, and an unchanged directory-mtime fingerprint skips the walk; the user-prompt hook skips full MCDM recall when the FTS5 gate finds nothing.
+
+### Added
+- **Rule-shape lint, retier & demote:** Status-shaped text (> 60 tokens, or > 100 for Turkish text; > 2 sentences, dates, versions, `durum`/`status`, `tamamlandı`, `PASS`, bullet lists) is stored as `SEMANTIC` (`rule_shape_demoted`) unless `--rule` is explicit (then a warning; `--force` silences it). New `exomind retier <id> --to semantic|rule`, `exomind demote <id>`, `exomind rules lint`, and MCP `exomind_retier` (13 tools). `doctor` lists offending rules with ready commands.
+- **Expiring memories:** `exomind remember --expires YYYY-MM-DD | --ttl 7d`, MCP `expires_at`/`ttl`; expired cards are hidden from recall and session-start (`--show-expired` to include), listed by `audit`/`doctor`, and archived by `exomind compact --expired`.
+- **`<private>` tags:** `<private>…</private>` spans are replaced with `[private]` in prompts, tool payloads, summaries, remembered text, receipts, threads, daily/journal/knowledge notes, the mobile inbox and the vault-note index before anything is persisted or indexed.
+- **Path-scoped rules:** `exomind remember "<rule>" --paths "src/**/*.py,docs/*.md"` (MCP `paths`); injected once per session via post-tool or a prompt naming a matching file, never at session start.
+- **Thread hygiene commands:** `exomind thread close --stale-days N | --match <glob> [--dry-run]`, `exomind compact --closed-days N`; hygiene notices name the exact fix command.
+- **Configurable product rule lane:** `rule_lane_tokens` in `profile.yaml` (default unlimited), shared by hooks, recall, importer, export and doctor.
+
+### Changed
+- `exomind remember` prints the chosen tier and how to change it; `exomind status` shows the rule lane, MCP tool count and the last injection report.
+- Codex `hooks.json` handlers for context-bearing events carry `additionalContextLimit: 0`.
+- **Research invariant unchanged:** `B_rule <= 250` (`gating.budget.DEFAULT_MAX_RULE_TOKENS`, `BudgetConfig.budget_rule_cap`, `pipeline.py`, `scripts/`, `audits/`, `paper/`) and all benchmark results are untouched. No new runtime dependencies; no SQLite schema version bump (new data lives in card metadata and an additive `exomind_meta` table).
+
 ## [0.6.5] - 2026-12-19
 
 ### Added
