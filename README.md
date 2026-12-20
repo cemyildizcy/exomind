@@ -165,7 +165,7 @@ exomind rollback --list
 ### Rule Lane & Hook Output (`v0.7.0`)
 
 - Session-start and pre-compact inject **every** active rule in full, highest-priority/newest first, **on top of** the dynamic budget (Core, latest handoff, open threads and recall keep their own `1,000` / `600` tokens).
-- To cap the lane, set `rule_lane_tokens: 400` in `.exomind/<project>/profile.yaml` (omit or `null` = unlimited). The key is only written when you set it, so older ExoMind versions syncing the same vault keep working.
+- To cap the lane, set `rule_lane_tokens: 400` in `.exomind/<project>/profile.yaml` (omit or `null` = unlimited). ExoMind never writes this key on its own, but **ExoMind <= 0.6.5 cannot load a profile that contains it** (`TypeError` on unknown keys): upgrade every machine that syncs the vault to `0.7.0` before setting it. `exomind doctor` warns while such keys are present.
 - Total hook output stays under `9,500` characters (Claude Code replaces longer hook strings with a file preview). Overflow rules collapse into one compact index line plus `[+N more rules: exomind list --tier rule]`; any cut section shows `[+N more lines truncated: …]` and is reported by `exomind status`.
 - Path-scoped rules (`--paths`) are skipped at session start and injected once per session when a matching file is edited or named in a prompt.
 - `B_rule <= 250` stays the **benchmark/paper invariant** (`gating/`, `pipeline.py`, `scripts/`); only the product lane is configurable.

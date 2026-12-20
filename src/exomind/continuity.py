@@ -12,7 +12,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
-from exomind.memory_policy import tr_ascii_fold, tr_casefold
+from exomind.memory_policy import strip_private, tr_ascii_fold, tr_casefold
 from exomind.onboarding import ExoMindWorkspace, slugify_project
 
 HYGIENE_LAST_SESSION_MAX_CARDS = 5
@@ -278,6 +278,10 @@ def upsert_last_session_card(
 ) -> dict[str, Any]:
     """Insert or update in-place ONLY this session's card in Last-Session.md without clobbering prior fields or other sessions."""
     dt = _now(now_dt)
+    summary = strip_private(summary or "")
+    next_step = strip_private(next_step or "")
+    decisions = [strip_private(d) for d in decisions]
+    open_items = [strip_private(o) for o in open_items]
     ts_str = dt.strftime("%Y-%m-%d %H:%M")
     explicit_sid = bool(session_id and session_id.strip())
     sid_norm = _normalize_session_id(session_id, f"{ws.dialogue_id}|{ts_str}|{summary}", summary=summary)
@@ -352,12 +356,23 @@ def thread_key(title: str) -> str:
     return tr_casefold(title)
 
 
+_THREAD_HISTORY_CHARS = 160
+
+
+def _section_header_match(text: str, section: Literal["open", "closed"]) -> re.Match[str] | None:
+    """Locate the section heading exactly like :func:`parse_threads` does (any ``## `` heading containing it)."""
+    needle = "open threads" if section == "open" else "closed threads"
+    for m in re.finditer(r"(?m)^##\s+(?!#).*$", text):
+        if needle in m.group(0).lower():
+            return m
+    return None
+
+
 def _section_bounds(text: str, section: Literal["open", "closed"]) -> tuple[int, int] | None:
-    label = "Open" if section == "open" else "Closed"
-    hdr = re.search(rf"(?mi)^##\s+{label}\s+Threads\b.*$", text)
+    hdr = _section_header_match(text, section)
     if hdr is None:
         return None
-    nxt = re.search(r"(?m)^##\s+", text[hdr.end():])
+    nxt = re.search(r"(?m)^##\s+(?!#)", text[hdr.end():])
     end = hdr.end() + nxt.start() if nxt else len(text)
     return hdr.end(), end
 
@@ -373,10 +388,10 @@ def _thread_block_span(text: str, title: str, section: Literal["open", "closed"]
 
 def _insert_into_section(text: str, section: Literal["open", "closed"], block: str) -> str:
     header = "## Closed Threads" if section == "closed" else "## Open Threads"
-    hdr = re.search(rf"(?mi)^{re.escape(header)}\b.*$", text)
+    hdr = _section_header_match(text, section)
     if hdr is None:
         if section == "open":
-            closed = re.search(r"(?mi)^##\s+Closed\s+Threads\b.*$", text)
+            closed = _section_header_match(text, "closed")
             if closed is not None:
                 return text[: closed.start()].rstrip() + f"\n\n{header}\n\n{block}\n\n" + text[closed.start():]
         return text.rstrip() + f"\n\n{header}\n\n{block}\n"
@@ -387,6 +402,13 @@ def _tidy_threads_text(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).rstrip() + "\n"
 
 
+def _short_history(text: str) -> str:
+    flat = re.sub(r"\s+", " ", text or "").strip()
+    if len(flat) > _THREAD_HISTORY_CHARS:
+        flat = flat[: _THREAD_HISTORY_CHARS - 1].rstrip() + "…"
+    return flat
+
+
 def find_thread(
     items: Sequence[ThreadItem],
     title: str,
@@ -394,7 +416,10 @@ def find_thread(
     sections: Sequence[str] = ("open", "closed"),
     fuzzy: bool = True,
 ) -> tuple[ThreadItem | None, str | None]:
-    """Find a thread by normalized title (exact) or, among OPEN threads, by fuzzy ratio >= 0.85."""
+    """Find a thread by normalized title (exact) or, among OPEN threads, by fuzzy ratio >= 0.85.
+
+    Fuzzy hits are only ever used as *suggestions* (``similar_to``); callers must not overwrite them.
+    """
     key = thread_key(title)
     if not key:
         return None, None
@@ -431,9 +456,15 @@ def upsert_thread(
     next_step: str = "",
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Update a thread in place (Turkish-aware/fuzzy title match), reopen closed ones, or insert a new one."""
+    """Update a thread in place on an EXACT normalized title match (Turkish-aware), reopen it if closed,
+    or insert a new one. Near-duplicate titles never overwrite another thread: the new thread is inserted
+    and the closest open title is reported as ``similar_to``. Updates keep the previous State (and, on
+    reopen, the previous Resolution) as one short history line.
+    """
     dt = _now(now_dt)
-    clean_title = title.strip()
+    clean_title = strip_private(title).strip()
+    body = strip_private(body or "")
+    next_step = strip_private(next_step or "")
     if not clean_title:
         raise ValueError("Thread title cannot be empty.")
 
@@ -445,7 +476,13 @@ def upsert_thread(
     existing = re.sub(r"\n*_(?:Henüz açık konu yok\.|No open threads yet\.)_\s*", "\n\n", existing)
 
     target_section: Literal["open", "closed"] = "closed" if status.lower() == "closed" else "open"
-    match, how = find_thread(parse_threads(existing, now_dt=dt), clean_title)
+    items = parse_threads(existing, now_dt=dt)
+    exact, _how = find_thread(items, clean_title, fuzzy=False)
+    similar: ThreadItem | None = None
+    if exact is None:
+        cand, how = find_thread(items, clean_title, sections=("open",), fuzzy=True)
+        similar = cand if how == "fuzzy" else None
+    match = exact
     use_title = match.title if match is not None else clean_title
     use_owner = owner.strip() or (match.owner if match is not None else "")
 
@@ -458,6 +495,12 @@ def upsert_thread(
         entry_lines.append(f"- **State:** {body.strip()}")
     if next_step.strip():
         entry_lines.append(f"- **Next:** {next_step.strip()}")
+    if match is not None:
+        prev_state = (match.state or "").strip()
+        if prev_state and prev_state != body.strip():
+            entry_lines.append(f"- **Previous:** {_short_history(prev_state)} (until {match.updated or 'undated'})")
+        if match.section == "closed" and target_section == "open" and (match.resolution or "").strip():
+            entry_lines.append(f"- **Previous resolution:** {_short_history(match.resolution)}")
     new_block = "\n".join(entry_lines)
 
     if match is not None:
@@ -471,11 +514,17 @@ def upsert_thread(
                 replaced = _insert_into_section(_tidy_threads_text(removed), target_section, new_block)
                 action = "reopened" if target_section == "open" else "updated"
             ws.threads_path.write_text(_tidy_threads_text(replaced), encoding="utf-8")
-            return {"title": use_title, "status": status, "action": action, "matched": how}
+            return {"title": use_title, "status": status, "action": action, "matched": "exact", "similar_to": None}
 
     replaced = _insert_into_section(existing, target_section, new_block)
     ws.threads_path.write_text(_tidy_threads_text(replaced), encoding="utf-8")
-    return {"title": clean_title, "status": status, "action": "inserted", "matched": None}
+    return {
+        "title": clean_title,
+        "status": status,
+        "action": "inserted",
+        "matched": None,
+        "similar_to": similar.title if similar is not None else None,
+    }
 
 
 def parse_threads(text: str, *, now_dt: datetime | None = None) -> list[ThreadItem]:
@@ -586,7 +635,7 @@ def close_thread(
 
     dt = _now(now_dt)
     today_str = dt.strftime("%Y-%m-%d")
-    clean_note = note.strip()
+    clean_note = strip_private(note or "").strip()
 
     if not ws.threads_path.exists():
         raise ValueError(f"Threads.md not found; no open thread matching '{clean_query}'.")
@@ -665,12 +714,7 @@ def close_thread(
     ospan = _thread_block_span(existing, matched_open.title, "open")
     stripped = existing if ospan is None else existing[: ospan[0]] + existing[ospan[1]:]
     stripped = re.sub(r"\n{3,}", "\n\n", stripped).rstrip()
-    section_header = "## Closed Threads"
-    if section_header in stripped:
-        replaced = stripped.replace(section_header, f"{section_header}\n\n{new_block}", 1)
-    else:
-        replaced = stripped + f"\n\n{section_header}\n\n{new_block}"
-    replaced = re.sub(r"\n{3,}", "\n\n", replaced).rstrip() + "\n"
+    replaced = _tidy_threads_text(_insert_into_section(stripped, "closed", new_block))
     ws.threads_path.write_text(replaced, encoding="utf-8")
 
     return {
@@ -800,6 +844,10 @@ def append_daily_log(
 ) -> Path:
     """Append a structured timestamped session entry to `daily/YYYY-MM-DD.md`."""
     dt = _now(now_dt)
+    summary = strip_private(summary or "")
+    rules = [strip_private(r) for r in rules]
+    facts = [strip_private(f) for f in facts]
+    threads = [strip_private(t) for t in threads]
     ws.daily_dir.mkdir(parents=True, exist_ok=True)
     day_path = ws.daily_dir / f"{dt.strftime('%Y-%m-%d')}.md"
     if not day_path.exists():
@@ -832,6 +880,7 @@ def append_journal_entry(
 ) -> Path:
     """Append a dated milestone line to `Journal.md`."""
     dt = _now(now_dt)
+    entry = strip_private(entry or "")
     if not ws.journal_path.exists():
         ws.journal_path.write_text("# Milestone Journal\n\n", encoding="utf-8")
     with ws.journal_path.open("a", encoding="utf-8") as fh:
@@ -849,6 +898,7 @@ def record_knowledge_concept(
 ) -> Path:
     """Create or update a source-linked concept note under `knowledge/concepts/` and link it in `knowledge/index.md`."""
     dt = _now(now_dt)
+    summary = strip_private(summary or "")
     ws.knowledge_concepts_dir.mkdir(parents=True, exist_ok=True)
     slug = slugify_project(concept_name)
     concept_path = ws.knowledge_concepts_dir / f"{slug}.md"
@@ -882,8 +932,10 @@ def record_receipt(
     session_id: str | None = None,
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
-    """Write a source-linked work receipt into `receipts/` and return its metadata."""
+    """Write a source-linked work receipt into `receipts/` and return its metadata (``<private>`` stripped)."""
     dt = _now(now_dt)
+    summary = strip_private(summary or "")
+    decisions = [strip_private(d) for d in decisions]
     ws.receipts_dir.mkdir(parents=True, exist_ok=True)
     ts_iso = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     topic_slug = _readable_topic_slug(summary, fallback="session", max_len=36)

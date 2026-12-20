@@ -27,8 +27,10 @@ from exomind.memory_policy import (
     is_only_private,
     lint_rule_text,
     parse_path_globs,
+    render_rule_meta_comment,
     resolve_rule_lane_tokens,
     strip_private,
+    validate_path_globs,
 )
 from exomind.storage.markdown_cards import MarkdownCardStore
 from exomind.storage.sqlite_fts import SQLiteFTSStore
@@ -257,6 +259,7 @@ def _render_goals_md(profile: ExoMindProfile) -> str:
 def _render_rules_md(
     profile: ExoMindProfile,
     superseded_entries: Sequence[tuple[str, str]] = (),
+    rule_meta: dict[str, str] | None = None,
 ) -> str:
     fm = _frontmatter(f"{profile.project_name} Rules", "rules", profile)
     if profile.language == "tr":
@@ -268,7 +271,15 @@ def _render_rules_md(
         empty = "_No rules added yet._\n"
         sup_heading = "\n## Superseded Rules\n\n"
 
-    active_lines = [f"- {r.strip()}" for r in profile.rules if r.strip()]
+    active_lines: list[str] = []
+    for r in profile.rules:
+        if not r.strip():
+            continue
+        active_lines.append(f"- {r.strip()}")
+        meta_line = (rule_meta or {}).get(r.strip())
+        if meta_line:
+            # Indented HTML comment: ignored by "- " bullet parsers (incl. ExoMind <= 0.6.5)
+            active_lines.append(meta_line)
     body = ("\n".join(active_lines) + "\n") if active_lines else empty
     if superseded_entries:
         sup_lines = [
@@ -514,6 +525,7 @@ class ExoMindWorkspace:
             tiers=[MemoryTier.RULE],
         )
         active_texts: list[str] = []
+        rule_meta: dict[str, str] = {}
         superseded: list[tuple[str, str]] = []
         for c in all_cards:
             raw_txt = _card_raw_rule_text(c)
@@ -522,6 +534,12 @@ class ExoMindWorkspace:
             if _is_card_active(c):
                 if raw_txt not in active_texts:
                     active_texts.append(raw_txt)
+                    meta_line = render_rule_meta_comment(
+                        expires_at=c.metadata.get("expires_at") or None,
+                        paths=parse_path_globs(c.metadata.get("paths")),
+                    )
+                    if meta_line:
+                        rule_meta[raw_txt] = meta_line
             else:
                 sup_by = (
                     c.rule_prop.superseded_by
@@ -532,7 +550,7 @@ class ExoMindWorkspace:
 
         self.profile.rules = active_texts
         self.rules_path.write_text(
-            _render_rules_md(self.profile, superseded_entries=superseded),
+            _render_rules_md(self.profile, superseded_entries=superseded, rule_meta=rule_meta),
             encoding="utf-8",
         )
         self._save_profile()
@@ -581,7 +599,7 @@ class ExoMindWorkspace:
         cleaned = strip_private(text or "").strip()
         if not cleaned:
             raise ValueError("Cannot remember empty text.")
-        path_globs = parse_path_globs(paths)
+        path_globs = validate_path_globs(parse_path_globs(paths))
 
         turn_index, ts_hours = self._next_turn_index_and_ts(now_dt=now_dt)
         turn_id = f"{self.dialogue_id}_t{turn_index}"
@@ -659,6 +677,13 @@ class ExoMindWorkspace:
                             source_changed = True
                     if expires_at and existing_card.metadata.get("expires_at") != expires_at:
                         existing_card.metadata["expires_at"] = expires_at
+                        source_changed = True
+                    elif not expires_at and existing_card.metadata.get("expires_at"):
+                        # Explicit re-add without an expiry makes the rule permanent again
+                        existing_card.metadata.pop("expires_at", None)
+                        existing_card.metadata["expiry_cleared_at"] = datetime.now(timezone.utc).strftime(
+                            "%Y-%m-%dT%H:%M:%SZ"
+                        )
                         source_changed = True
                     if path_globs and existing_card.metadata.get("paths") != path_globs:
                         existing_card.metadata["paths"] = path_globs
@@ -917,9 +942,10 @@ class ExoMindWorkspace:
     ) -> dict[str, Any]:
         """Move a card between RULE and SEMANTIC tiers without data loss.
 
-        The old card is soft-archived (``archived_reason=retiered_to:<tier>``, audit line in
-        ``archive/forgotten.md``), a new card with the same text/source/expiry/paths is created in the
-        target tier, and Rules.md/profile.yaml are re-synced so Rules.md <-> SQLite parity holds.
+        A new card with the same text/source/expiry/paths is created in the target tier first; only then is
+        the old card soft-archived (``archived_reason=retiered_to:<tier>``, audit line in
+        ``archive/forgotten.md``), and Rules.md/profile.yaml are re-synced so Rules.md <-> SQLite parity holds.
+        Promoting to ``rule`` applies normal write-time supersession; superseded ids are returned.
         """
         target_raw = (tier or "").strip().lower()
         if target_raw not in ("rule", "semantic"):
@@ -934,10 +960,12 @@ class ExoMindWorkspace:
             raise ValueError(f"Card {old.card_id} is already in tier '{target.value}'.")
 
         text = _card_plain_text(old)
+        if not strip_private(text).strip() or is_only_private(text):
+            raise ValueError(f"Card {old.card_id} has no retierable text; nothing changed.")
         speaker = str(old.metadata.get("speaker", "user")) or "user"
         source = old.metadata.get("source")
         reason = f"retiered_to:{target.value}"
-        self.forget_card(old.card_id, reason=reason, now_dt=now_dt)
+        # Create the replacement FIRST so a failure never leaves the old card archived without a successor
         new_card = self.remember(
             text,
             speaker=speaker,
@@ -949,6 +977,12 @@ class ExoMindWorkspace:
             paths=old.metadata.get("paths") or None,
             extra_metadata={"retiered_from": old.card_id, "importance_reason": f"retiered_from:{old.tier.value}"},
         )
+        try:
+            self.forget_card(old.card_id, reason=reason, now_dt=now_dt)
+        except Exception:
+            if new_card.card_id != old.card_id:
+                self.forget_card(new_card.card_id, reason="retier_rollback", now_dt=now_dt)
+            raise
         self.sync_rules_files()
         return {
             "old_card_id": old.card_id,
@@ -958,6 +992,8 @@ class ExoMindWorkspace:
             "rule_id": new_card.rule_prop.rule_id if new_card.rule_prop else None,
             "archived_reason": reason,
             "text": text,
+            # Promoting to RULE runs write-time conflict detection: conflicting rules are superseded
+            "superseded_card_ids": list(new_card.metadata.get("superseded_card_ids", [])),
             "warnings": list(new_card.metadata.get("rule_shape_warning", [])),
         }
 

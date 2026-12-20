@@ -33,6 +33,7 @@ from exomind import __version__
 LOOPBACK_HOST = "127.0.0.1"
 ALLOWED_HOSTNAMES = frozenset({"127.0.0.1", "localhost"})
 TOKEN_HEADER = "X-ExoMind-Token"
+#: Fallback only, for workspaces without ``lint_rules`` (the real check is ``ws.lint_rules()``).
 FACT_LIKE_RULE_TOKENS = 60
 MAX_BODY_BYTES = 64 * 1024
 
@@ -73,12 +74,12 @@ def _read_static(name: str) -> bytes:
     return resources.files("exomind").joinpath("viewer_static").joinpath(name).read_bytes()
 
 
-def _rules_cap() -> int | None:
+def _rules_cap(ws: Any = None) -> int | None:
+    """Configured product rule lane (``profile.rule_lane_tokens``; ``None`` = unlimited)."""
     try:
-        from exomind import doctor
+        from exomind.memory_policy import resolve_rule_lane_tokens
 
-        cap = getattr(doctor, "RULES_OPENING_BUDGET_CAP", None)
-        return int(cap) if cap else None
+        return resolve_rule_lane_tokens(getattr(ws, "profile", None)) if ws is not None else None
     except Exception:  # pragma: no cover - defensive
         return None
 
@@ -129,6 +130,14 @@ def rules_report(ws: Any) -> dict[str, Any]:
     from exomind.onboarding import _card_raw_rule_text
 
     tok = _token_counter()
+    # Same rule-shape lint as `exomind rules lint` / doctor (length limit is script-aware: 60 / 100 tok)
+    lint_by_id: dict[str, dict[str, Any]] = {}
+    lint_fn = getattr(ws, "lint_rules", None)
+    if callable(lint_fn):
+        try:
+            lint_by_id = {d["card_id"]: d for d in lint_fn()}
+        except Exception:  # pragma: no cover - defensive
+            lint_by_id = {}
     items = []
     for c in ws.list_cards(tier="rule"):
         raw = _card_raw_rule_text(c) or c.text
@@ -136,7 +145,9 @@ def rules_report(ws: Any) -> dict[str, Any]:
         d = _card_to_dict(c)
         d["text"] = raw
         d["rule_tokens"] = n
-        d["looks_like_fact"] = n > FACT_LIKE_RULE_TOKENS
+        lint = lint_by_id.get(c.card_id)
+        d["looks_like_fact"] = lint is not None if callable(lint_fn) else n > FACT_LIKE_RULE_TOKENS
+        d["lint_reasons"] = list(lint["reasons"]) if lint else []
         items.append(d)
     items.sort(key=lambda d: (-d["rule_tokens"], d["card_id"]))
 
@@ -150,7 +161,7 @@ def rules_report(ws: Any) -> dict[str, Any]:
     return {
         "count": len(items),
         "rules_md_tokens": md_tokens,
-        "rules_cap": _rules_cap(),
+        "rules_cap": _rules_cap(ws),
         "fact_threshold": FACT_LIKE_RULE_TOKENS,
         "fact_like_count": sum(1 for d in items if d["looks_like_fact"]),
         "rules": items,
@@ -174,8 +185,8 @@ def overview_report(ws: Any) -> dict[str, Any]:
         )
     if rules["fact_like_count"]:
         warnings.append(
-            f"{rules['fact_like_count']} rule(s) exceed {FACT_LIKE_RULE_TOKENS} tokens and may be project facts "
-            "rather than rules."
+            f"{rules['fact_like_count']} rule(s) look like project status/knowledge rather than rules "
+            "(`exomind rules lint`)."
         )
     return {
         "version": __version__,
@@ -471,7 +482,7 @@ class ViewerHandler(BaseHTTPRequestHandler):
                 if not retier_supported(ws):
                     raise ViewerError(501, "This ExoMind version has no retier_card support.")
                 tier = str(body.get("tier") or "semantic")
-                if tier not in ("semantic", "episodic", "rule"):
+                if tier not in ("semantic", "rule"):
                     raise ViewerError(400, f"Unknown tier: {tier}")
                 res = _call_retier(ws, card_id, tier)
                 return res if isinstance(res, dict) else {"card_id": card_id, "tier": tier, "result": res}

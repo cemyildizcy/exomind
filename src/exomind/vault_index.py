@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Sequence
 import yaml
 
 from exomind.contracts import VaultDocHit
+from exomind.memory_policy import strip_private
 from exomind.tokenization import count_tokens
 
 if TYPE_CHECKING:
@@ -146,6 +147,11 @@ _VAULT_SYNC_TTL_SECONDS = 15.0
 #: Max staleness when the directory fingerprint is unchanged (in-place edits do not bump dir mtimes).
 _VAULT_FULL_RESCAN_SECONDS = 300.0
 _MAX_FINGERPRINT_DIRS = 5000
+
+
+def _wall_clock() -> float:
+    """Wall-clock seconds (indirection so tests can inject a deterministic clock)."""
+    return time.time()
 
 
 def fold_turkish_ascii(text: str) -> str:
@@ -308,7 +314,8 @@ def sync_vault_docs(ws: ExoMindWorkspace) -> dict[str, int]:
                 raw_bytes = fh.read(_MAX_READ_BYTES)
         except OSError:
             continue
-        raw_text = raw_bytes.decode("utf-8", errors="replace")
+        # User notes may carry <private> spans: never index or preview them
+        raw_text = strip_private(raw_bytes.decode("utf-8", errors="replace"))
         title, headings, indexed_body, body_preview = _parse_markdown_note(
             raw_text, fallback_stem=path.stem
         )
@@ -526,7 +533,7 @@ def ensure_vault_synced(ws: ExoMindWorkspace, *, force: bool = False) -> bool:
     k_check = f"vault_checked_at:{ws.dialogue_id}"
     k_full = f"vault_full_sync_at:{ws.dialogue_id}"
     k_fp = f"vault_dir_fp:{ws.dialogue_id}"
-    now_wall = time.time()
+    now_wall = _wall_clock()
 
     def _as_float(raw: str | None) -> float | None:
         try:
@@ -553,7 +560,7 @@ def ensure_vault_synced(ws: ExoMindWorkspace, *, force: bool = False) -> bool:
             return False
 
     sync_vault_docs(ws)
-    done = time.time()
+    done = _wall_clock()
     store.set_meta({k_check: f"{done:.3f}", k_full: f"{done:.3f}", k_fp: fp})
     ws._last_vault_sync_mono = time.monotonic()
     return True

@@ -288,11 +288,11 @@ def test_ingest_inbox_routing_idempotency_and_clear(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. 12-Tool MCP Server + Thread Safety + Remote & Read-Only Guards
+# 3. 13-Tool MCP Server + Thread Safety + Remote & Read-Only Guards
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_12_tools_context_session_end_and_remote_guards(tmp_path: Path) -> None:
+def test_mcp_13_tools_context_session_end_and_remote_guards(tmp_path: Path) -> None:
     _init_ws(tmp_path)
     assert len(MCP_TOOLS) == 13
 

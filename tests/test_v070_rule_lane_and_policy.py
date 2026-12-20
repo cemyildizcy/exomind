@@ -340,14 +340,16 @@ def test_turkish_dotted_i_thread_upsert_and_close(tmp_path: Path) -> None:
     assert [t.title for t in items if t.section == "closed"] == ["LOBİ 6"]
 
 
-def test_fuzzy_upsert_and_reopen_moves_closed_thread_to_open(tmp_path: Path) -> None:
+def test_fuzzy_title_is_suggestion_only_and_reopen_moves_closed_thread_to_open(tmp_path: Path) -> None:
     ws = _init_ws(tmp_path)
     upsert_thread(ws, "HyperFrames köprüsü", "taslak")
     fz = upsert_thread(ws, "Hyperframes kopriisu", "ilerliyor")
-    assert fz["matched"] == "fuzzy" and fz["title"] == "HyperFrames köprüsü"
-    # Numbers are identity: no fuzzy merge across "Sprint 6" / "Sprint 7"
+    # Near-duplicate never overwrites: a new thread is inserted and the close match is suggested
+    assert fz["action"] == "inserted" and fz["similar_to"] == "HyperFrames köprüsü"
+    # Numbers are identity: not even suggested across "Sprint 6" / "Sprint 7"
     upsert_thread(ws, "Sprint 6 planı", "a")
-    assert upsert_thread(ws, "Sprint 7 planı", "b")["action"] == "inserted"
+    s7 = upsert_thread(ws, "Sprint 7 planı", "b")
+    assert s7["action"] == "inserted" and s7["similar_to"] is None
 
     close_thread(ws, "HyperFrames köprüsü")
     re_open = upsert_thread(ws, "hyperframes köprüsü", "yeniden açıldı")
@@ -402,6 +404,7 @@ def test_hygiene_notice_names_fix_commands(tmp_path: Path) -> None:
 
 
 def test_vault_sync_ttl_persists_across_workspace_objects(tmp_path: Path) -> None:
+    """Deterministic: injected wall clock + fingerprint (real fingerprint stability is tested separately)."""
     _init_ws(tmp_path, lang="en")
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "telemetry.md").write_text("# Telemetry\n\nPipeline uses OTLP.\n", encoding="utf-8")
@@ -410,34 +413,50 @@ def test_vault_sync_ttl_persists_across_workspace_objects(tmp_path: Path) -> Non
 
     real_sync = vault_index.sync_vault_docs
     calls: list[int] = []
+    clock = {"now": 1_000_000.0}
+    fingerprint = {"value": "fp-1"}
 
     def _counting(ws):
         calls.append(1)
         return real_sync(ws)
 
-    with patch.object(vault_index, "sync_vault_docs", side_effect=_counting):
+    with patch.object(vault_index, "sync_vault_docs", side_effect=_counting), patch.object(
+        vault_index, "_wall_clock", side_effect=lambda: clock["now"]
+    ), patch.object(vault_index, "vault_dir_fingerprint", side_effect=lambda *_a: fingerprint["value"]):
         ws1 = load_active_workspace(tmp_path)
         assert ws1 is not None and vault_index.search_vault_docs(ws1, "telemetry pipeline")
-        ws2 = load_active_workspace(tmp_path)  # a new hook process = new workspace object
+        assert len(calls) == 1
+
+        # A new hook process = new workspace object, still inside the persisted TTL
+        clock["now"] += vault_index._VAULT_SYNC_TTL_SECONDS - 1
+        ws2 = load_active_workspace(tmp_path)
         assert ws2 is not None and vault_index.search_vault_docs(ws2, "telemetry pipeline")
         assert len(calls) == 1
 
-        # Past the TTL with unchanged directory mtimes: fingerprint short-circuits the walk
-        ws2.sqlite_store.set_meta({f"vault_checked_at:{ws2.dialogue_id}": "0"})
+        # Past the TTL with an unchanged fingerprint: no walk
+        clock["now"] += vault_index._VAULT_SYNC_TTL_SECONDS + 1
         ws3 = load_active_workspace(tmp_path)
         assert ws3 is not None
         vault_index.search_vault_docs(ws3, "telemetry")
         assert len(calls) == 1
 
-        # A new note changes the directory fingerprint -> full sync
+        # Fingerprint changes (new folder/note) -> full sync picks up the new note
         (tmp_path / "notes" / "sub").mkdir()
         (tmp_path / "notes" / "sub" / "otlp.md").write_text("# OTLP exporter\n", encoding="utf-8")
-        ws3.sqlite_store.set_meta({f"vault_checked_at:{ws3.dialogue_id}": "0"})
+        fingerprint["value"] = "fp-2"
+        clock["now"] += vault_index._VAULT_SYNC_TTL_SECONDS + 1
         ws4 = load_active_workspace(tmp_path)
         assert ws4 is not None
         hits = vault_index.search_vault_docs(ws4, "OTLP exporter")
         assert len(calls) == 2
         assert any(h.path.endswith("otlp.md") for h in hits)
+
+        # Unchanged fingerprint but past the max staleness window -> periodic full rescan
+        clock["now"] += vault_index._VAULT_FULL_RESCAN_SECONDS + 1
+        ws5 = load_active_workspace(tmp_path)
+        assert ws5 is not None
+        vault_index.search_vault_docs(ws5, "telemetry")
+        assert len(calls) == 3
 
 
 def test_vault_dir_fingerprint_stable_across_reads_and_ignores_exomind_writes(tmp_path: Path) -> None:

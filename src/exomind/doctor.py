@@ -31,6 +31,7 @@ from exomind.hooks import (
 from exomind.jev import probe_jev_status
 from exomind.memory_policy import (
     DEFAULT_RULE_LANE_TOKENS,
+    HARNESS_CONTEXT_CHAR_CEILINGS,
     HOOK_CONTEXT_CHAR_CEILING,
     describe_rule_lane,
     is_card_expired,
@@ -361,6 +362,121 @@ def _card_content_signature(card: MemoryCard) -> dict[str, Any]:
     return data
 
 
+def _sync_cards_from_markdown(ws: ExoMindWorkspace) -> tuple[int, int]:
+    """Incrementally upsert new/changed ``cards/<project>/*.md`` into SQLite, keeping local telemetry."""
+    added = updated = 0
+    md_cards = ws.markdown_store.load_dialogue_cards(ws.dialogue_id)
+    if not md_cards:
+        return 0, 0
+    existing_cards = {c.card_id: c for c in ws.sqlite_store.get_causal_cards(ws.dialogue_id, 1e12, 10**9)}
+    for md_card in md_cards:
+        db_card = existing_cards.get(md_card.card_id)
+        if db_card is None:
+            ws.sqlite_store.upsert_card(md_card)
+            added += 1
+        elif _card_content_signature(md_card) != _card_content_signature(db_card):
+            md_card.last_access_ts_hours = max(float(md_card.last_access_ts_hours), float(db_card.last_access_ts_hours))
+            md_card.retrieval_count = max(int(md_card.retrieval_count), int(db_card.retrieval_count))
+            ws.sqlite_store.upsert_card(md_card)
+            updated += 1
+    return added, updated
+
+
+def _reconcile_rules_md_to_db(ws: ExoMindWorkspace) -> tuple[int, int]:
+    """Treat Rules.md as source of truth for active rule texts (add new bullets, deactivate removed/dupes)."""
+    rules_added_to_db = 0
+    rules_deactivated_in_db = 0
+    md_rules = _parse_rules_md_lines(ws.rules_path)
+    md_set = set(md_rules)
+    all_db_rules = ws.sqlite_store.get_causal_cards(ws.dialogue_id, 1e12, 10**9, tiers=[MemoryTier.RULE])
+    active_db_rules = [c for c in all_db_rules if _is_card_active(c)]
+    active_db_texts = {_card_raw_rule_text(c) for c in active_db_rules}
+
+    # 1. Manual bullets added to Rules.md -> ingest into SQLite
+    for text in md_rules:
+        if text not in active_db_texts:
+            ws.remember(text, speaker="user", force_rule=True, auto_supersede=False)
+            rules_added_to_db += 1
+
+    # 2. Bullets manually removed from Rules.md -> deactivate in SQLite cleanly,
+    #    and deduplicate duplicate active DB rule rows sharing identical raw text.
+    seen_active_texts: set[str] = set()
+    for card in active_db_rules:
+        raw_txt = _card_raw_rule_text(card)
+        norm_txt = re.sub(r"\s+", " ", raw_txt.strip()).lower()
+        if raw_txt not in md_set:
+            reason = "removed_in_rules_md"
+        elif norm_txt in seen_active_texts:
+            reason = "duplicate_rule_dedup"
+        else:
+            seen_active_texts.add(norm_txt)
+            continue
+        if card.rule_prop is not None:
+            card.rule_prop.active = False
+            card.rule_prop.superseded_by = reason
+        else:
+            card.metadata["archived"] = True
+            card.metadata["archived_reason"] = reason
+        ws.sqlite_store.upsert_card(card)
+        ws.markdown_store.save_card(card)
+        rules_deactivated_in_db += 1
+    return rules_added_to_db, rules_deactivated_in_db
+
+
+def _markdown_state_signature(ws: ExoMindWorkspace) -> str | None:
+    """Cheap signature of Rules.md + ``cards/<project>/*.md`` (name, mtime, size via authoritative stat)."""
+    import hashlib
+    import os
+
+    digest = hashlib.sha256()
+    try:
+        st = os.stat(ws.rules_path)
+        digest.update(f"rules:{st.st_mtime_ns}:{st.st_size}".encode())
+    except OSError:
+        digest.update(b"rules:missing")
+    card_dir = ws.cards_dir / ws.dialogue_id
+    try:
+        names = sorted(e.name for e in os.scandir(card_dir) if e.name.endswith(".md"))
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            st = os.stat(card_dir / name)
+        except OSError:
+            continue
+        digest.update(f"{name}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8", "replace"))
+    return digest.hexdigest()
+
+
+def reconcile_markdown_if_changed(ws: ExoMindWorkspace) -> dict[str, Any] | None:
+    """Mtime-gated Markdown -> SQLite reconcile for hooks (git pull from another machine, Rules.md hand edits).
+
+    Runs the incremental card sync + Rules.md reconcile only when Rules.md or any card file changed since the
+    last reconcile recorded in ``exomind_meta``. Skips (and reports) when Rules.md has merge-conflict markers.
+    Returns ``None`` when nothing changed.
+    """
+    key = f"md_reconcile_sig:{ws.dialogue_id}"
+    sig = _markdown_state_signature(ws)
+    if sig is None or ws.sqlite_store.get_meta(key) == sig:
+        return None
+    if ws.rules_path.exists():
+        rules_text = ws.rules_path.read_text(encoding="utf-8", errors="replace")
+        if any(_CONFLICT_MARKER_RE.match(ln) for ln in rules_text.splitlines()):
+            return {"skipped": "rules_md_conflict_markers", "cards_added": 0, "cards_updated": 0,
+                    "rules_added": 0, "rules_deactivated": 0}
+    added, updated = _sync_cards_from_markdown(ws)
+    r_added = r_deact = 0
+    if ws.rules_path.exists():
+        r_added, r_deact = _reconcile_rules_md_to_db(ws)
+        if r_added or r_deact:
+            ws.sync_rules_files()
+    else:
+        ws.sync_rules_files()
+    ws.sqlite_store.set_meta({key: _markdown_state_signature(ws) or ""})
+    return {"skipped": None, "cards_added": added, "cards_updated": updated,
+            "rules_added": r_added, "rules_deactivated": r_deact}
+
+
 def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> dict[str, Any]:
     """Two-way Markdown <-> SQLite repair & synchronization (`exomind sync` / `exomind doctor --fix`).
 
@@ -398,32 +514,11 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
             rebuilt_from_cards += 1
         actions.append(f"Rebuilt SQLite store from {rebuilt_from_cards} Markdown card(s)")
     else:
-        md_cards = ws.markdown_store.load_dialogue_cards(ws.dialogue_id)
-        if md_cards:
-            existing_cards = {
-                c.card_id: c
-                for c in ws.sqlite_store.get_causal_cards(ws.dialogue_id, 1e12, 10**9)
-            }
-            for md_card in md_cards:
-                db_card = existing_cards.get(md_card.card_id)
-                if db_card is None:
-                    ws.sqlite_store.upsert_card(md_card)
-                    cards_added_from_md += 1
-                elif _card_content_signature(md_card) != _card_content_signature(db_card):
-                    md_card.last_access_ts_hours = max(
-                        float(md_card.last_access_ts_hours),
-                        float(db_card.last_access_ts_hours),
-                    )
-                    md_card.retrieval_count = max(
-                        int(md_card.retrieval_count),
-                        int(db_card.retrieval_count),
-                    )
-                    ws.sqlite_store.upsert_card(md_card)
-                    cards_updated_from_md += 1
-            if cards_added_from_md or cards_updated_from_md:
-                actions.append(
-                    f"Synced Markdown cards -> SQLite (added={cards_added_from_md}, updated={cards_updated_from_md})"
-                )
+        cards_added_from_md, cards_updated_from_md = _sync_cards_from_markdown(ws)
+        if cards_added_from_md or cards_updated_from_md:
+            actions.append(
+                f"Synced Markdown cards -> SQLite (added={cards_added_from_md}, updated={cards_updated_from_md})"
+            )
 
     # Ensure required subdirectories exist
     for sub in ("cards", "daily", "knowledge/concepts", "receipts", "archive"):
@@ -463,49 +558,7 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
             ws.sync_rules_files()
             actions.append("Restored missing Rules.md from active SQLite rules")
         else:
-            md_rules = _parse_rules_md_lines(ws.rules_path)
-            md_set = set(md_rules)
-            all_db_rules = ws.sqlite_store.get_causal_cards(
-                ws.dialogue_id, 1e12, 10**9, tiers=[MemoryTier.RULE]
-            )
-            active_db_rules = [c for c in all_db_rules if _is_card_active(c)]
-            active_db_texts = {_card_raw_rule_text(c) for c in active_db_rules}
-
-            # 1. Manual bullets added to Rules.md -> ingest into SQLite
-            for text in md_rules:
-                if text not in active_db_texts:
-                    ws.remember(text, speaker="user", force_rule=True, auto_supersede=False)
-                    rules_added_to_db += 1
-
-            # 2. Bullets manually removed from Rules.md -> deactivate in SQLite cleanly,
-            #    and deduplicate duplicate active DB rule rows sharing identical raw text.
-            seen_active_texts: set[str] = set()
-            for card in active_db_rules:
-                raw_txt = _card_raw_rule_text(card)
-                norm_txt = re.sub(r"\s+", " ", raw_txt.strip()).lower()
-                if raw_txt not in md_set:
-                    if card.rule_prop is not None:
-                        card.rule_prop.active = False
-                        card.rule_prop.superseded_by = "removed_in_rules_md"
-                    else:
-                        card.metadata["archived"] = True
-                        card.metadata["archived_reason"] = "removed_in_rules_md"
-                    ws.sqlite_store.upsert_card(card)
-                    ws.markdown_store.save_card(card)
-                    rules_deactivated_in_db += 1
-                elif norm_txt in seen_active_texts:
-                    if card.rule_prop is not None:
-                        card.rule_prop.active = False
-                        card.rule_prop.superseded_by = "duplicate_rule_dedup"
-                    else:
-                        card.metadata["archived"] = True
-                        card.metadata["archived_reason"] = "duplicate_rule_dedup"
-                    ws.sqlite_store.upsert_card(card)
-                    ws.markdown_store.save_card(card)
-                    rules_deactivated_in_db += 1
-                else:
-                    seen_active_texts.add(norm_txt)
-
+            rules_added_to_db, rules_deactivated_in_db = _reconcile_rules_md_to_db(ws)
             if rules_added_to_db or rules_deactivated_in_db:
                 actions.append(
                     f"Synced Rules.md -> SQLite (added={rules_added_to_db}, deactivated={rules_deactivated_in_db})"
@@ -528,6 +581,10 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
     auto_exp = maybe_auto_export(ws)
     if auto_exp and auto_exp.get("exported"):
         actions.append(f"Auto-exported context bundle to {auto_exp['path']}")
+    try:
+        ws.sqlite_store.set_meta({f"md_reconcile_sig:{ws.dialogue_id}": _markdown_state_signature(ws) or ""})
+    except Exception:
+        pass
 
     return {
         "project": ws.dialogue_id,
@@ -818,18 +875,22 @@ def run_doctor(
     expired_cards: list[dict[str, Any]] = []
     lane_full = lane_total = 0
     rules_chars = 0
+    by_harness: dict[str, int] = {}
     if sqlite_ok:
         from exomind.hooks import collect_live_rules, render_rule_lane
 
         try:
             live_rules, _scoped = collect_live_rules(ws)
+            live_texts = [_card_raw_rule_text(c) for c in live_rules]
             lane = render_rule_lane(
-                tok,
-                [_card_raw_rule_text(c) for c in live_rules],
-                char_budget=HOOK_CONTEXT_CHAR_CEILING - 400,
-                token_lane=rule_lane,
+                tok, live_texts, char_budget=HOOK_CONTEXT_CHAR_CEILING - 400, token_lane=rule_lane
             )
             lane_full, lane_total, rules_chars = int(lane["full"]), int(lane["total"]), len(lane["block"])
+            for harness, ceiling in HARNESS_CONTEXT_CHAR_CEILINGS.items():
+                if harness == "default":
+                    continue
+                h_lane = render_rule_lane(tok, live_texts, char_budget=ceiling - 400, token_lane=rule_lane)
+                by_harness[harness] = int(h_lane["full"])
             rule_lint = ws.lint_rules()
             expired_cards = [
                 {"card_id": c.card_id, "tier": c.tier.value, "expires_at": c.metadata.get("expires_at"), "text": c.text}
@@ -838,11 +899,14 @@ def run_doctor(
             ]
         except Exception:
             pass
-    rules_clipped = lane_total > lane_full
+    clipped_harnesses = {h: n for h, n in by_harness.items() if n < lane_total}
+    rules_clipped = lane_total > lane_full or bool(clipped_harnesses)
     if rules_clipped:
+        per_h = ", ".join(f"{h} {n}/{lane_total}" for h, n in sorted(by_harness.items()))
         warnings.append(
-            f"Rule lane ({describe_rule_lane(rule_lane)}, {HOOK_CONTEXT_CHAR_CEILING:,}-char hook ceiling) shows "
-            f"{lane_full}/{lane_total} rules in full at session start; the rest collapse into a compact index."
+            f"Rule lane ({describe_rule_lane(rule_lane)}) shows {lane_full}/{lane_total} rules in full at session "
+            f"start ({HOOK_CONTEXT_CHAR_CEILING:,}-char hook ceiling; per harness: {per_h}); the rest collapse "
+            "into a compact index. Demote status-like rules (`exomind rules lint`)."
         )
     if rule_lint:
         recommendations.append(
@@ -857,6 +921,20 @@ def run_doctor(
         warnings.append(
             f"{len(expired_cards)} memory card(s) are past their expiry and hidden from recall; "
             "archive them with `exomind compact --expired`."
+        )
+
+    # 9b. v0.7.0-only profile keys: ExoMind <= 0.6.5 raises TypeError on unknown profile.yaml keys
+    try:
+        from exomind.onboarding import _OPTIONAL_PROFILE_KEYS
+
+        raw_profile = yaml.safe_load(ws.profile_path.read_text(encoding="utf-8")) if ws.profile_path.exists() else {}
+        new_keys = sorted(k for k in (raw_profile or {}) if k in _OPTIONAL_PROFILE_KEYS)
+    except Exception:
+        new_keys = []
+    if new_keys:
+        warnings.append(
+            f"profile.yaml sets {', '.join(new_keys)}, which ExoMind <= 0.6.5 cannot load; "
+            "upgrade every machine syncing this vault to >= 0.7.0 (`exomind update --yes`)."
         )
 
     # 10. Optional Jev CLI Integration Check (non-fatal warning on fallback)
@@ -906,6 +984,7 @@ def run_doctor(
                 "rules_char_ceiling": HOOK_CONTEXT_CHAR_CEILING,
                 "rules_chars": rules_chars,
                 "rules_shown_in_full": lane_full,
+                "rules_shown_in_full_by_harness": by_harness,
                 "rules_total": lane_total,
                 "rules_clipped": rules_clipped,
                 "rule_lint": rule_lint,

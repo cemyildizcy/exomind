@@ -183,7 +183,7 @@
     return api("/api/rules").then(function (d) {
       var capTxt = d.rules_cap ? " of " + fmt(d.rules_cap) + "-token session-start lane" : "";
       $("rules-summary").textContent = d.count + " active rules · Rules.md ≈ " + fmt(d.rules_md_tokens) + " tokens" + capTxt +
-        " · " + d.fact_like_count + " over " + d.fact_threshold + " tokens (likely project facts)";
+        " · " + d.fact_like_count + " flagged by rule lint (likely project facts)";
       var bar = $("rules-budget");
       if (d.rules_cap) {
         bar.hidden = false;

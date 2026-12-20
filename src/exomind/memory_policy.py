@@ -314,6 +314,19 @@ def _glob_to_regex(pattern: str) -> str:
     return "".join(parts)
 
 
+def validate_path_globs(patterns: Sequence[str]) -> list[str]:
+    """Return ``patterns`` unchanged or raise ``ValueError`` naming the first invalid glob (write-time check)."""
+    for pat in patterns:
+        body = pat.replace("\\", "/").strip().lstrip("/")
+        if not body:
+            raise ValueError("Empty path glob.")
+        try:
+            re.compile(_glob_to_regex(body if not body.endswith("/") else body + "**"))
+        except re.error as exc:
+            raise ValueError(f"Invalid path glob '{pat}': {exc}") from exc
+    return list(patterns)
+
+
 def path_matches_glob(rel_path: str, pattern: str) -> bool:
     """Gitignore-style glob match on a POSIX relative path (``**`` spans dirs; slash-less patterns match basenames)."""
     path = rel_path.replace("\\", "/").lstrip("/")
@@ -332,7 +345,10 @@ def path_matches_glob(rel_path: str, pattern: str) -> bool:
     rx = _glob_to_regex(pat)
     if "/" not in pat and not anchored:
         rx = "(?:.*/)?" + rx
-    return re.fullmatch(rx, path, flags) is not None
+    try:
+        return re.fullmatch(rx, path, flags) is not None
+    except re.error:
+        return False  # malformed legacy glob (e.g. hand-edited card): never crash a hook
 
 
 def path_matches_any(rel_path: str, patterns: Sequence[str]) -> bool:
@@ -382,6 +398,44 @@ def tr_casefold(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+# ---------------------------------------------------------------------------
+# Rules.md metadata comments (tolerated by <= 0.6.5 parsers, which only read "- " bullets)
+# ---------------------------------------------------------------------------
+
+_RULE_META_COMMENT_RE = re.compile(r"^\s*<!--\s*exomind:\s*(.*?)\s*-->\s*$")
+
+
+def render_rule_meta_comment(*, expires_at: str | None = None, paths: Sequence[str] | None = None) -> str:
+    """Return an indented ``<!-- exomind: expires_at=...; paths=... -->`` line (``""`` when no metadata)."""
+    bits: list[str] = []
+    if expires_at:
+        bits.append(f"expires_at={expires_at}")
+    if paths:
+        bits.append("paths=" + ",".join(paths))
+    return f"  <!-- exomind: {'; '.join(bits)} -->" if bits else ""
+
+
+def parse_rule_meta_comment(line: str) -> dict[str, Any] | None:
+    """Parse a Rules.md metadata comment line into ``{"expires_at": str|None, "paths": [..]}``."""
+    m = _RULE_META_COMMENT_RE.match(line or "")
+    if m is None:
+        return None
+    out: dict[str, Any] = {"expires_at": None, "paths": []}
+    for part in m.group(1).split(";"):
+        if "=" not in part:
+            continue
+        k, v = (x.strip() for x in part.split("=", 1))
+        if k == "expires_at":
+            out["expires_at"] = v or None
+        elif k == "paths":
+            out["paths"] = parse_path_globs(v)
+    return out
+
+
+def is_rule_meta_comment(line: str) -> bool:
+    return _RULE_META_COMMENT_RE.match(line or "") is not None
+
+
 def tr_ascii_fold(text: str) -> str:
     """:func:`tr_casefold` plus diacritic removal (``köprüsü`` -> ``koprusu``) for fuzzy comparisons."""
     decomposed = unicodedata.normalize("NFKD", tr_casefold(text))
@@ -409,7 +463,10 @@ __all__ = [
     "lint_rule_text",
     "parse_expires",
     "parse_path_globs",
+    "parse_rule_meta_comment",
+    "render_rule_meta_comment",
     "parse_ttl",
+    "validate_path_globs",
     "path_matches_any",
     "path_matches_glob",
     "resolve_expiry",

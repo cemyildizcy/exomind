@@ -205,9 +205,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "exomind_retier",
         "description": (
-            "Move a memory card between tiers (rule <-> semantic) without data loss: the old card is soft-archived "
-            "with an audit line, a new card keeps the same text/source, and Rules.md <-> SQLite parity is preserved. "
-            "Use it to demote long project-status 'rules' into normal knowledge cards."
+            "Move a memory card between tiers (rule <-> semantic). A new card with the same text/source is created "
+            "first, then the old card is soft-archived with an audit line (recoverable, nothing is deleted) and "
+            "Rules.md <-> SQLite parity is preserved. Promoting to 'rule' applies normal conflict supersession; "
+            "any superseded rules are returned in superseded_card_ids. Use it to demote long project-status "
+            "'rules' into normal knowledge cards."
         ),
         "inputSchema": {
             "type": "object",

@@ -36,6 +36,8 @@ from exomind.memory_policy import (
     path_matches_any,
     resolve_rule_lane_tokens,
     is_only_private,
+    is_rule_meta_comment,
+    parse_rule_meta_comment,
     strip_private,
     strip_private_payload,
 )
@@ -515,7 +517,8 @@ def _strip_md_for_prompt(text: str, *, strip_superseded: bool = False) -> str:
         cleaned = _SUPERSEDED_SECTION_RE.sub("", cleaned).strip()
     cleaned = _LINKS_TAIL_RE.sub("", cleaned).strip()
     # Drop redundant top-level H1 heading because session-start adds `### <Section Title>`
-    lines = cleaned.splitlines()
+    # Drop ExoMind's own Rules.md metadata comments (`<!-- exomind: expires_at=...; paths=... -->`)
+    lines = [ln for ln in cleaned.splitlines() if not is_rule_meta_comment(ln)]
     if lines and lines[0].startswith("# "):
         lines = lines[1:]
     return "\n".join(lines).strip()
@@ -703,12 +706,64 @@ def collect_live_rules(
     return global_rules, scoped
 
 
-def _rules_md_bullets(ws: ExoMindWorkspace) -> list[str]:
-    """Fallback: active `- ` bullets from Rules.md (newest-first) when SQLite has no rule rows."""
+def _reconcile_from_markdown(ws: ExoMindWorkspace) -> dict[str, Any] | None:
+    """Fail-open, mtime-gated Markdown -> SQLite reconcile (git-synced vaults: memory.sqlite is per machine)."""
+    try:
+        from exomind.doctor import reconcile_markdown_if_changed
+
+        return reconcile_markdown_if_changed(ws)
+    except Exception as exc:  # pragma: no cover - never block a hook
+        return {"skipped": f"error:{type(exc).__name__}"}
+
+
+def _db_rule_row_count(ws: ExoMindWorkspace) -> int:
+    """Number of RULE rows (any state) in SQLite; ``-1`` when the DB cannot be read."""
+    try:
+        return len(
+            ws.sqlite_store.get_causal_cards(
+                dialogue_id=ws.dialogue_id, query_ts_hours=1e12, query_turn_index=10**9, tiers=[MemoryTier.RULE]
+            )
+        )
+    except Exception:
+        return -1
+
+
+def _rules_md_bullets(ws: ExoMindWorkspace, *, now_dt: datetime | None = None) -> list[str]:
+    """Fallback for an empty/unreadable SQLite: active, unexpired, unscoped `- ` bullets from Rules.md.
+
+    Expiry and path scopes come from the ``<!-- exomind: ... -->`` comment written under each bullet.
+    """
     if not ws.rules_path.exists():
         return []
-    body = _strip_md_for_prompt(ws.rules_path.read_text(encoding="utf-8", errors="replace"), strip_superseded=True)
-    items = [ln.strip()[2:].strip() for ln in body.splitlines() if ln.strip().startswith("- ")]
+    raw = _FRONTMATTER_RE.sub("", ws.rules_path.read_text(encoding="utf-8", errors="replace"))
+    raw = _SUPERSEDED_SECTION_RE.sub("", raw)
+    items: list[str] = []
+    pending: str | None = None
+
+    def _flush(meta: dict[str, Any] | None) -> None:
+        nonlocal pending
+        if pending is None:
+            return
+        if meta is not None:
+            exp = meta.get("expires_at")
+            stub = MemoryCard(card_id="md", dialogue_id="", tier=MemoryTier.RULE, text="", token_count=0,
+                              created_ts_hours=0.0, last_access_ts_hours=0.0, metadata={"expires_at": exp})
+            if (exp and is_card_expired(stub, now_dt=now_dt)) or meta.get("paths"):
+                pending = None
+                return
+        items.append(pending)
+        pending = None
+
+    for line in raw.splitlines():
+        meta = parse_rule_meta_comment(line)
+        if meta is not None:
+            _flush(meta)
+            continue
+        s = line.strip()
+        if s.startswith("- "):
+            _flush(None)
+            pending = s[2:].strip() or None
+    _flush(None)
     return [i for i in reversed(items) if i]
 
 
@@ -736,9 +791,16 @@ def render_rule_lane(
         return empty
     header = f"### {title}\n"
     if char_budget <= len(header) + 40:
-        empty["indexed"] = len(lines)
-        empty["truncated"] = True
-        return empty
+        # No room for even one rule: still emit the overflow pointer so the lane never vanishes silently
+        more_only = f"[+{len(lines)} more rules: exomind list --tier rule]"
+        return {
+            "block": more_only,
+            "total": len(lines),
+            "full": 0,
+            "indexed": len(lines),
+            "tokens": tok.count_tokens(more_only),
+            "truncated": True,
+        }
 
     def _fits(chosen: list[str], reserve: int) -> bool:
         body = "\n".join(chosen)
@@ -889,11 +951,10 @@ class _ContextAssembler:
         return self.char_ceiling - self.chars - 2
 
     def add_rules(self, lane: dict[str, Any]) -> None:
-        if not lane["block"]:
-            return
-        self.sections.append(lane["block"])
-        self.rule_tokens = int(lane["tokens"])
-        self.chars += len(lane["block"]) + 2
+        if lane["block"]:
+            self.sections.append(lane["block"])
+            self.rule_tokens = int(lane["tokens"])
+            self.chars += len(lane["block"]) + 2
         if lane["truncated"]:
             self.truncated.append(
                 {"section": "rules", "reason": "char_ceiling_or_rule_lane", "omitted": int(lane["indexed"])}
@@ -984,13 +1045,14 @@ def run_session_start(
     lane_info: dict[str, Any] = {"total": 0, "full": 0, "indexed": 0, "tokens": 0, "truncated": False}
     scoped_count = 0
     recalled_items: list[dict[str, Any]] = []
+    reconciled = _reconcile_from_markdown(ws) if budget > 0 else None
 
     if budget > 0:
         # 1. Rule lane (uncapped by default, additive on top of the dynamic budget)
         global_rules, scoped_rules = collect_live_rules(ws)
         scoped_count = len(scoped_rules)
         rule_texts = [_card_raw_rule_text(c) for c in global_rules]
-        if not rule_texts and not scoped_rules:
+        if not rule_texts and _db_rule_row_count(ws) <= 0:
             rule_texts = _rules_md_bullets(ws)
         lane_info = render_rule_lane(
             tok,
@@ -1093,6 +1155,7 @@ def run_session_start(
         "tokens_used": used_tokens,
         "rule_tokens": asm.rule_tokens,
         "rules": rules_report,
+        "markdown_reconcile": reconciled,
         "truncated_sections": asm.truncated,
         "char_ceiling": ceiling,
         "context_chars": len(context_block),
@@ -1425,7 +1488,10 @@ def run_user_prompt(
         if norm and norm not in prompt_paths:
             prompt_paths.append(norm)
     if prompt_paths:
-        scoped_block, scoped_ids = deliver_scoped_rules(ws, sid, prompt_paths)
+        try:
+            scoped_block, scoped_ids = deliver_scoped_rules(ws, sid, prompt_paths)
+        except Exception:
+            scoped_block, scoped_ids = "", []
         if scoped_block:
             parts.append(scoped_block)
             used_tokens += tok.count_tokens(scoped_block)
@@ -1541,10 +1607,11 @@ def run_pre_compact(
     touched = read_session_touched(ws)
     touched_files = list(touched.get("files", []))
     if budget > 0:
+        _reconcile_from_markdown(ws)
         # 1. Active M_rule — full lane on top of the dynamic budget
         global_rules, scoped_rules = collect_live_rules(ws)
         rule_texts = [_card_raw_rule_text(c) for c in global_rules]
-        if not rule_texts and not scoped_rules:
+        if not rule_texts and _db_rule_row_count(ws) <= 0:
             rule_texts = _rules_md_bullets(ws)
         lane_info = render_rule_lane(
             tok,
