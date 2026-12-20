@@ -1024,6 +1024,18 @@ def run_doctor(
             "Run `jev doctor` to verify Jev CLI/key, or disable Jev via `EXOMIND_JEV_ENABLED=0` / profile.yaml."
         )
 
+    # 11. Optional Global Bridge Health Check (read-only; 0 warnings when healthy or absent)
+    try:
+        from exomind.bridge import inspect_global_bridge
+
+        global_bridge_check = inspect_global_bridge(vault=root_dir)
+    except Exception as exc:
+        global_bridge_check = {"status": "absent", "any_installed": False, "harnesses": {}, "issues": [str(exc)]}
+    if global_bridge_check.get("status") == "issues":
+        for iss in global_bridge_check.get("issues", []):
+            warnings.append(f"Global bridge issue: {iss}")
+        recommendations.append("Run `exomind bridge status` or reinstall with `exomind bridge install`.")
+
     if errors:
         status = "fail"
     elif warnings:
@@ -1045,6 +1057,7 @@ def run_doctor(
             "rules_md_count": len(md_rules),
             "rules_db_count": len(db_rule_texts),
             "hooks": hooks_status,
+            "global_bridge": global_bridge_check,
             "obsidian": obsidian_check,
             "jev": jev_check,
             "version": version_check,

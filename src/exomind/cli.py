@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v0.7.1 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v0.7.2 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -740,12 +740,16 @@ def _cmd_hook(
     import time
 
     from exomind.hooks import (
+        _antigravity_notice_waiting_fast,
+        consume_antigravity_notice,
         detect_antigravity_checkpoint_count,
+        detect_antigravity_latest_checkpoint_step,
         extract_antigravity_prompt,
         hash_prompt_text,
         is_antigravity_nonhuman_turn,
         is_optout_prompt,
         parse_hook_stdin,
+        queue_antigravity_notice,
         read_antigravity_sessions,
         read_session_state,
         record_antigravity_session,
@@ -755,6 +759,7 @@ def _cmd_hook(
         run_session_start,
         run_stop,
         run_user_prompt,
+        sanitize_hook_output,
         truncate_utf8_bytes,
         write_session_state,
     )
@@ -790,7 +795,7 @@ def _cmd_hook(
         return 0
 
     def _emit_context(pascal_event: str, text: str) -> int:
-        cleaned = text.strip()
+        cleaned = sanitize_hook_output(text).strip()
         if harness == "antigravity":
             if cleaned:
                 output_fn(
@@ -823,12 +828,15 @@ def _cmd_hook(
         return 0
 
     action = args.hook_action
+    ag_midturn_notice_waiting = False
     if harness == "antigravity" and action in ("session-start", "pre-invocation"):
         inv_num = stdin_payload.get("invocationNum")
         if isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num != 0:
-            output_fn("{}")
-            return 0
-        if is_antigravity_nonhuman_turn(stdin_payload):
+            if not _antigravity_notice_waiting_fast(base_dir, args.project, stdin_payload.get("conversationId")):
+                output_fn("{}")
+                return 0
+            ag_midturn_notice_waiting = True
+        if is_antigravity_nonhuman_turn(stdin_payload, event="PreInvocation"):
             output_fn("{}")
             return 0
 
@@ -858,8 +866,23 @@ def _cmd_hook(
                     if raw_conv is not None and not isinstance(raw_conv, bool) and str(raw_conv).strip()
                     else None
                 )
+                if ag_midturn_notice_waiting:
+                    if conv_id is not None:
+                        pending_notice = consume_antigravity_notice(ws, conv_id)
+                        if pending_notice:
+                            return _emit_context("PreInvocation", pending_notice)
+                    output_fn("{}")
+                    return 0
+
                 ag_prompt = extract_antigravity_prompt(stdin_payload)
                 cp_count = detect_antigravity_checkpoint_count(stdin_payload)
+                cp_step = detect_antigravity_latest_checkpoint_step(stdin_payload)
+                pending_notice = consume_antigravity_notice(ws, conv_id) if conv_id is not None else ""
+
+                def _prepend_notice(txt: str) -> str:
+                    if pending_notice and txt.strip():
+                        return pending_notice.rstrip() + "\n\n" + txt.strip()
+                    return pending_notice.strip() or txt
 
                 if conv_id is not None:
                     sstate = read_session_state(ws, conv_id)
@@ -873,6 +896,7 @@ def _cmd_hook(
                             sstate["dirty_since"] = None
                             sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
                             sstate["antigravity_checkpoints"] = cp_count
+                            sstate["antigravity_checkpoint_step"] = cp_step
                             write_session_state(ws, conv_id, sstate)
                             record_antigravity_session(ws, conv_id)
                             output_fn("{}")
@@ -886,16 +910,26 @@ def _cmd_hook(
                         )
                         sstate["started_at"] = time.time()
                         sstate["antigravity_checkpoints"] = cp_count
+                        sstate["antigravity_checkpoint_step"] = cp_step
                         if ag_prompt:
-                            sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
+                            p_hash = hash_prompt_text(ag_prompt)
+                            sstate["last_prompt_hash"] = p_hash
+                            if action == "session-start":
+                                sstate["pending_prompt_hash"] = p_hash
                         write_session_state(ws, conv_id, sstate)
                         record_antigravity_session(ws, conv_id)
-                        return _emit_context("SessionStart", str(res.get("context_block") or ""))
+                        return _emit_context("SessionStart", _prepend_notice(str(res.get("context_block") or "")))
 
-                    # Antigravity CHECKPOINT compaction detected -> reset dedupe & re-inject
-                    if cp_count > int(sstate.get("antigravity_checkpoints") or 0):
-                        sstate["antigravity_checkpoints"] = cp_count
+                    # Antigravity CHECKPOINT compaction detected (count OR highest step_index increased)
+                    prev_cp_count = int(sstate.get("antigravity_checkpoints") or 0)
+                    prev_cp_step = sstate.get("antigravity_checkpoint_step")
+                    step_increased = cp_step is not None and (prev_cp_step is None or cp_step > int(prev_cp_step))
+                    if cp_count > prev_cp_count or step_increased:
+                        sstate["antigravity_checkpoints"] = max(cp_count, prev_cp_count)
+                        if cp_step is not None:
+                            sstate["antigravity_checkpoint_step"] = cp_step
                         sstate["delivered_ids"] = []
+                        sstate["scoped_rules_delivered"] = []
                         if ag_prompt:
                             sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
                         write_session_state(ws, conv_id, sstate)
@@ -907,13 +941,18 @@ def _cmd_hook(
                             stdin_payload=compact_payload,
                             char_ceiling=char_ceiling,
                         )
-                        return _emit_context("SessionStart", str(res.get("context_block") or ""))
+                        return _emit_context("SessionStart", _prepend_notice(str(res.get("context_block") or "")))
 
-                    # Turn 2+ (invocationNum == 0 with a new user prompt)
+                    # Turn 2+ (invocationNum == 0 with a new user prompt; skip duplicate of SessionStart prompt)
                     if ag_prompt:
                         p_hash = hash_prompt_text(ag_prompt)
+                        if p_hash == sstate.get("pending_prompt_hash"):
+                            sstate["pending_prompt_hash"] = None
+                            write_session_state(ws, conv_id, sstate)
+                            return _emit_context("PreInvocation", pending_notice) if pending_notice else (output_fn("{}") or 0)
                         if p_hash != sstate.get("last_prompt_hash"):
                             sstate["last_prompt_hash"] = p_hash
+                            sstate["pending_prompt_hash"] = None
                             write_session_state(ws, conv_id, sstate)
                             res = run_user_prompt(
                                 ws,
@@ -922,7 +961,9 @@ def _cmd_hook(
                                 stdin_payload=stdin_payload,
                                 char_ceiling=char_ceiling,
                             )
-                            return _emit_context("UserPromptSubmit", str(res.get("context_block") or ""))
+                            return _emit_context("UserPromptSubmit", _prepend_notice(str(res.get("context_block") or "")))
+                    if pending_notice:
+                        return _emit_context("PreInvocation", pending_notice)
                     output_fn("{}")
                     return 0
 
@@ -933,6 +974,7 @@ def _cmd_hook(
                     sstate["dirty_since"] = None
                     sstate["last_prompt_hash"] = hash_prompt_text(ag_prompt)
                     sstate["antigravity_checkpoints"] = cp_count
+                    sstate["antigravity_checkpoint_step"] = cp_step
                     write_session_state(ws, "default", sstate)
                     output_fn("{}")
                     return 0
@@ -944,7 +986,7 @@ def _cmd_hook(
                     stdin_payload=stdin_payload,
                     char_ceiling=char_ceiling,
                 )
-                return _emit_context("SessionStart", str(res.get("context_block") or ""))
+                return _emit_context("SessionStart", _prepend_notice(str(res.get("context_block") or "")))
 
             res = run_session_start(
                 ws,
@@ -1029,9 +1071,16 @@ def _cmd_hook(
         if action == "post-tool":
             all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
             res = run_post_tool(ws, files=all_files, stdin_payload=stdin_payload)
-            if harness in ("claude", "codex"):
-                # Path-scoped rules ride on PostToolUse additionalContext (supported by Claude Code & Codex)
-                return _emit_context("PostToolUse", str(res.get("context_block") or ""))
+            ctx_text = str(res.get("context_block") or "").strip()
+            if harness == "antigravity":
+                raw_conv = stdin_payload.get("conversationId")
+                if ctx_text and isinstance(raw_conv, str) and raw_conv.strip():
+                    queue_antigravity_notice(ws, raw_conv.strip(), ctx_text)
+                output_fn("{}")
+                return 0
+            if harness in ("claude", "codex", "opencode"):
+                # Path-scoped rules & continuity hygiene warnings ride on PostToolUse additionalContext
+                return _emit_context("PostToolUse", ctx_text)
             if harness != "default":
                 output_fn("{}")
                 return 0
@@ -1052,6 +1101,7 @@ def _cmd_hook(
                 files=all_files,
                 session_id=args.session_id,
                 stdin_payload=stdin_payload,
+                harness=harness,
             )
             if harness != "default":
                 output_fn("{}")
@@ -1084,6 +1134,34 @@ def _cmd_hooks(args: argparse.Namespace, output_fn: Callable[[str], None] = prin
 
     base_dir = _resolve_dir(args)
     if args.hooks_action == "install":
+        if getattr(args, "global_bridge", False):
+            from exomind.bridge import BRIDGE_HARNESSES, install_bridge
+
+            roots = list(getattr(args, "project_root", None) or ())
+            if not roots:
+                output_fn("Error: --global requires at least one --project-root <dir>.")
+                return 2
+            agent_arg = args.agent
+            if agent_arg in ("all", "auto"):
+                agents_list = list(BRIDGE_HARNESSES)
+            elif agent_arg in BRIDGE_HARNESSES:
+                agents_list = [agent_arg]
+            else:
+                output_fn(f"Error: global bridge supports {', '.join(BRIDGE_HARNESSES)} or all (got {agent_arg}).")
+                return 2
+            res = install_bridge(
+                base_dir,
+                roots,
+                agents=agents_list,
+                project_slug=args.project,
+            )
+            if args.json:
+                output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                output_fn(f"Installed ExoMind global bridge for {len(res['installed'])} harness(es):")
+                for item in res["installed"]:
+                    output_fn(f"  - [{item['harness']}] {item['hook_file']} ({item['status']})")
+            return 0
         res = install_agent_hooks(
             base_dir,
             agent=args.agent,
@@ -1143,6 +1221,7 @@ def _cmd_hooks(args: argparse.Namespace, output_fn: Callable[[str], None] = prin
 
 def _cmd_receipt(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
     from exomind.continuity import record_receipt
+    from exomind.hooks import mark_session_receipt_recorded
     from exomind.onboarding import load_active_workspace
 
     if not args.summary or not args.summary.strip():
@@ -1160,11 +1239,99 @@ def _cmd_receipt(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
         decisions=args.decision or (),
         session_id=args.session_id,
     )
+    mark_session_receipt_recorded(ws, args.session_id)
     if args.json:
         output_fn(json.dumps(rec, ensure_ascii=False, indent=2))
     else:
         output_fn(f"[receipt] {rec['receipt_id']} -> {rec['receipt_path']}")
     return 0
+
+
+def _cmd_bridge(
+    args: argparse.Namespace,
+    output_fn: Callable[[str], None] = print,
+    *,
+    stdin_text: str | None = None,
+) -> int:
+    from exomind.bridge import (
+        BRIDGE_HARNESSES,
+        inspect_global_bridge,
+        install_bridge,
+        print_bridge_config,
+        run_bridge_event,
+        uninstall_bridge,
+    )
+
+    action = args.bridge_action
+    if action == "run":
+        raw_stdin = _read_piped_stdin(stdin_text)
+        out = run_bridge_event(
+            vault=args.vault,
+            harness=args.harness,
+            project_roots=args.project_root or (),
+            raw_stdin=raw_stdin,
+            project_slug=args.project,
+            context_chars=args.context_chars,
+            native_event=args.native_event,
+        )
+        output_fn(out)
+        return 0
+
+    if action == "install":
+        vault_dir = Path(args.vault).expanduser().resolve() if args.vault else _resolve_dir(args)
+        agents = list(BRIDGE_HARNESSES) if args.agent == "all" else [args.agent]
+        res = install_bridge(
+            vault_dir,
+            args.project_root or (),
+            agents=agents,
+            project_slug=args.project,
+            context_chars=args.context_chars,
+        )
+        if args.json:
+            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            output_fn(f"Installed ExoMind global bridge ({len(res['installed'])} target(s)) for vault {res['vault']}:")
+            for item in res["installed"]:
+                output_fn(f"  - [{item['harness']}] {item['hook_file']} ({item['status']})")
+        return 0
+
+    if action == "uninstall":
+        agents = list(BRIDGE_HARNESSES) if args.agent == "all" else [args.agent]
+        res = uninstall_bridge(agents=agents)
+        if args.json:
+            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            output_fn("Uninstalled ExoMind global bridge:")
+            for item in res["removed"]:
+                output_fn(f"  - [{item['harness']}] {item['hook_file']} (removed={item['removed_count']})")
+        return 0
+
+    if action == "status":
+        vault_dir = Path(args.vault).expanduser().resolve() if args.vault else _resolve_dir(args)
+        res = inspect_global_bridge(vault=vault_dir)
+        if args.json:
+            output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            output_fn(f"ExoMind Global Bridge: {res['status'].upper()}")
+            for h, info in res["harnesses"].items():
+                st = "installed" if info.get("installed") else "absent"
+                output_fn(f"  - [{h}] {st}: {info.get('hook_file')}")
+            for iss in res.get("issues", []):
+                output_fn(f"  [WARN] {iss}")
+        return 0
+
+    if action == "print-config":
+        vault_dir = Path(args.vault).expanduser().resolve() if args.vault else _resolve_dir(args)
+        res = print_bridge_config(
+            vault_dir,
+            args.harness,
+            args.project_root or (),
+            project_slug=args.project,
+            context_chars=args.context_chars,
+        )
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    return 1
 
 
 def _cmd_sync(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
@@ -1997,6 +2164,8 @@ def build_parser() -> argparse.ArgumentParser:
     hi.add_argument("--agent", choices=_AGENT_CHOICES, default="all")
     hi.add_argument("--auto", action="store_true", help="Auto-detect installed agents in this repo/environment.")
     hi.add_argument("--mcp", action="store_true", help="Also wire native stdio MCP server in .mcp.json / .cursor/mcp.json.")
+    hi.add_argument("--global", dest="global_bridge", action="store_true", help="Install the global cross-project lifecycle bridge instead of local repo hooks.")
+    hi.add_argument("--project-root", action="append", default=[], metavar="DIR", help="External project root directory for --global bridge (repeatable).")
     _add_common_dir_arg(hi)
     hi.add_argument("--project", default=None)
     hi.add_argument("--json", action="store_true")
@@ -2010,6 +2179,45 @@ def build_parser() -> argparse.ArgumentParser:
     hd = hooks_sub.add_parser("detect", help="Detect coding agents and installed ExoMind hooks.")
     _add_common_dir_arg(hd)
     hd.add_argument("--json", action="store_true")
+
+    # bridge (install / uninstall / status / print-config / run)
+    br_p = sub.add_parser("bridge", help="Manage the global cross-project lifecycle bridge connecting external repos to your vault.")
+    br_sub = br_p.add_subparsers(dest="bridge_action", required=True)
+    _bridge_agents = ("claude", "codex", "antigravity", "opencode", "all")
+
+    bri = br_sub.add_parser("install", help="Install global bridge hooks for Claude Code, Codex, Antigravity, and/or OpenCode.")
+    bri.add_argument("--agent", choices=_bridge_agents, default="all")
+    bri.add_argument("--project-root", action="append", required=True, metavar="DIR", help="External project root to bridge (repeatable).")
+    bri.add_argument("--vault", default=None, metavar="DIR", help="Vault directory (default: --dir / cwd).")
+    bri.add_argument("--context-chars", type=int, default=1800)
+    _add_common_dir_arg(bri)
+    bri.add_argument("--project", default=None)
+    bri.add_argument("--json", action="store_true")
+
+    bru = br_sub.add_parser("uninstall", help="Remove ExoMind global bridge hooks without touching unrelated global settings.")
+    bru.add_argument("--agent", choices=_bridge_agents, default="all")
+    bru.add_argument("--json", action="store_true")
+
+    brs = br_sub.add_parser("status", help="Inspect installed global bridge targets (read-only).")
+    brs.add_argument("--vault", default=None, metavar="DIR")
+    _add_common_dir_arg(brs)
+    brs.add_argument("--json", action="store_true")
+
+    brp = br_sub.add_parser("print-config", help="Print global bridge JSON config without modifying files.")
+    brp.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode"), required=True)
+    brp.add_argument("--project-root", action="append", required=True, metavar="DIR")
+    brp.add_argument("--vault", default=None, metavar="DIR")
+    brp.add_argument("--context-chars", type=int, default=1800)
+    _add_common_dir_arg(brp)
+    brp.add_argument("--project", default=None)
+
+    brr = br_sub.add_parser("run", help="Execute a global bridge lifecycle event (invoked by global hook configs).")
+    brr.add_argument("--vault", required=True, metavar="DIR")
+    brr.add_argument("--harness", choices=("claude", "codex", "antigravity", "opencode"), required=True)
+    brr.add_argument("--project-root", action="append", default=[], metavar="DIR")
+    brr.add_argument("--project", default=None)
+    brr.add_argument("--context-chars", type=int, default=1800)
+    brr.add_argument("--native-event", default=None)
 
     # receipt
     rcp_p = sub.add_parser("receipt", help="Record a source-linked work receipt.")
@@ -2167,6 +2375,8 @@ def main(
             return _cmd_hook(args, output_fn=output_fn, stdin_text=stdin_text)
         if args.command == "hooks":
             return _cmd_hooks(args, output_fn=output_fn)
+        if args.command == "bridge":
+            return _cmd_bridge(args, output_fn=output_fn, stdin_text=stdin_text)
         if args.command == "receipt":
             return _cmd_receipt(args, output_fn=output_fn)
         if args.command == "sync":

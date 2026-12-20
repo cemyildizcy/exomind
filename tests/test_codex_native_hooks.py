@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tomllib
 from pathlib import Path
 
@@ -76,7 +77,8 @@ def test_codex_native_hooks_install_detect_doctor_and_uninstall(tmp_path: Path) 
         handler = entry["hooks"][0]
         assert handler["type"] == "command"
         assert cmd_sub in handler["command"]
-        assert handler["timeout"] == 5
+        expected_to = 3 if ev == "SessionEnd" else (20 if os.name == "nt" else 5)
+        assert handler["timeout"] == expected_to
 
     # Verify .codex/config.toml has [features] hooks = true and parses cleanly
     parsed_toml = tomllib.loads(config_toml.read_text(encoding="utf-8"))

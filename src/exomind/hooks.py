@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
@@ -70,7 +73,7 @@ _RECALL_PROMPT_RE = re.compile(
     r"\bpreviously\b|\blast\s+time\b|what\s+did\s+we\s+decide)",
     re.IGNORECASE,
 )
-_OPTOUT_RE = re.compile(r"\[(?:kaydetme|no-memory)\]", re.IGNORECASE)
+_OPTOUT_RE = re.compile(r"\[(?:kaydetme|no-memory|nosave)\]", re.IGNORECASE)
 _SYNTHETIC_PROMPT_RE = re.compile(
     r"(?:<task-notification>|<system-reminder>|<agent-message|"
     r"<local-command-caveat>|<command-name>|<local-command-stdout>|"
@@ -78,10 +81,462 @@ _SYNTHETIC_PROMPT_RE = re.compile(
     r"This is an app-generated request for a suggested next user message\.)",
     re.IGNORECASE,
 )
+_VOICE_NOTE_RE = re.compile(
+    r"\A\s*<system-reminder>\s*The first line of text after this note that is not a system reminder"
+    r"\s+came from a voice call that the user started from this session\.[^<]*</system-reminder>\s*",
+    re.IGNORECASE,
+)
+_LEADING_SYSTEM_REMINDER_RE = re.compile(
+    r"<system-reminder>[^<]*(?:<(?!/?(?i:system-reminder)[\s/>])[^<]*)*</system-reminder>\s*"
+)
+_CLIENT_TAG_RE = re.compile(
+    r"<(?=/?(?:system-reminder|task-notification|agent-message|command-name|local-command-[a-z0-9-]+)(?=[\s/>]|$))",
+    re.IGNORECASE,
+)
 _TRIVIAL_PROMPT_RE = re.compile(
     r"^(?:sa|as|slm|selam|ok|tamam|evet|hayir|hayır|thanks|thx|yes|no|devam|go)\W*$",
     re.IGNORECASE,
 )
+HOOK_BUDGET = 3.8  # seconds; guard expensive recall steps on slow disks
+_TOPIC_ANCHOR_TTL_SECONDS = 1200  # 20 minutes
+_MISSING_RECEIPTS_FILE = "missing-receipts.json"
+_MISSING_RECEIPTS_WINDOW_SECONDS = 7 * 86400
+_UNATTENDED_PLATFORMS: frozenset[str] = frozenset(
+    {"a2a", "cron", "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "email", "sms", "webhook"}
+)
+
+# ---------------------------------------------------------------------------
+# Strict prompt gating: continuity routing, topicless/deictic abstention, overlap
+# ---------------------------------------------------------------------------
+
+_CONTINUITY_FOLDED_RE = re.compile(
+    r"(?:"
+    r"\bnerede\s+(?:kaldik|kalmistik|kaldim|kalmistim)\b|"
+    r"\b(?:kaldigin|kaldigimiz|kaldigim)\s+yerden\b|"
+    r"\bson\s+(?:oturum|oturumda|konusma|konusmada|durum|durumda)\b|"
+    r"\bne\s+(?:yaptik|yapmistik|yapiyorduk|yaptim)\b|"
+    r"\bwhere\s+were\s+we\b|"
+    r"\bwhere\s+did\s+we\s+leave(?:\s+off)?\b|"
+    r"\bcatch\s+me\s+up\b|"
+    r"\bcontinue\s+where\s+(?:you|we)\s+left\s+off\b"
+    r")",
+    re.IGNORECASE,
+)
+_THIRD_PERSON_WHERE_RE = re.compile(r"\b(?:nerede\s+kaldi|kaldiklari|nerede\s+kaldilar)\b", re.IGNORECASE)
+
+_TOPICLESS_STRIP_WORDS: frozenset[str] = frozenset(
+    {
+        "da", "de", "ta", "te", "daha", "ya", "dan", "den", "ki", "sey", "gibi", "yeni", "cok",
+        "tamam", "peki", "olur", "evet", "hayir", "bitti", "onayla", "onayliyorum", "hepsi",
+        "hepsini", "yap", "et", "degil", "isler", "isleri", "devam", "ettir", "yer", "yerden",
+        "kaldigin", "kaldigimiz", "limit", "limiti", "fulledim", "doldu", "kanka", "abi", "hadi",
+        "simdi", "biraz", "tekrar", "ayrica", "lutfen", "baksana", "bak", "kontrol", "incele",
+        "dene", "goster", "anlat", "ac", "acikla", "uygula", "onu", "bunu", "sunu", "onlari",
+        "bunlari", "sunlari", "ona", "buna", "suna", "orada", "boyle", "sonra", "tesekkur",
+        "tesekkurler", "sagol", "ok", "okay", "yes", "no", "done", "go", "continue", "thanks",
+        "please", "it", "that", "this", "those",
+        # common short Turkish/English function words
+        "ve", "ile", "bir", "bu", "su", "o", "mi", "mu", "ne", "de", "da", "icin", "ben", "sen",
+        "biz", "the", "and", "for", "with", "from", "to", "of", "in", "on", "is", "are", "be",
+        "we", "you", "me", "my", "our", "your", "do", "did", "does", "can", "could", "would",
+        "should", "just", "now", "here", "there", "let", "lets", "all",
+    }
+)
+_REF_OBJECTS: frozenset[str] = frozenset(
+    {"bunu", "onu", "şunu", "bunları", "onları", "şunları", "buna", "ona", "şuna", "bunlara", "onlara", "şunlara"}
+)
+_REF_MODIFIERS: frozenset[str] = frozenset(
+    {"da", "de", "bir", "biraz", "daha", "tekrar", "ayrıca", "şimdi", "lütfen", "peki", "tamam", "evet"}
+)
+_REF_ACTIONS: frozenset[str] = frozenset(
+    {
+        "yap", "yapalım", "yapar mısın", "yapabilir misin", "uygula", "uygular mısın",
+        "bak", "bakar mısın", "kontrol et", "test et", "test eder misin", "incele", "dene", "dener misin",
+        "aç", "açar mısın", "açıkla", "açıklar mısın", "anlat", "anlatır mısın",
+        "detaylandır", "detaylandırır mısın", "göster", "gösterir misin", "devam ettir",
+        "bakabilir misin", "açabilir misin", "anlatabilir misin", "açıklayabilir misin",
+        "detaylandırabilir misin", "inceleyebilir misin", "uygulayabilir misin",
+        "deneyebilir misin", "gösterebilir misin", "kontrol eder misin", "kontrol edebilir misin",
+    }
+)
+_HYPHEN_IDENT_RE = re.compile(r"(?<![a-z0-9-])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})*(?![a-z0-9])", re.IGNORECASE)
+_DOTTED_IDENT_RE = re.compile(r"(?<![\w.-])[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9_-]+)+(?![\w-])", re.IGNORECASE)
+_VERSION_DOTTED_RE = re.compile(r"^v?\d+(?:\.\d+)+$", re.IGNORECASE)
+_WORD_ASCII_RE = re.compile(r"[a-z0-9]+")
+_PROJECT_SCOPE_TAG_RE = re.compile(r"\[(?:kapsam|scope)\s*:\s*([^\]]+?)\]", re.IGNORECASE)
+_GLOBAL_SCOPE_NAMES: frozenset[str] = frozenset({"genel", "global", "all", "hepsi", "*"})
+
+OVERLAP_MIN_SHARED = 2
+OVERLAP_COVERAGE_CAP = 4
+OVERLAP_FLOOR = 0.20
+LONG_PASTE_CHARS = 1500
+LONG_PASTE_KEEP = 12
+LONG_PASTE_MIN_SHARED = 4
+
+
+def _fold_tr(text: str) -> str:
+    from exomind.vault_index import fold_turkish_ascii
+
+    return fold_turkish_ascii(text or "")
+
+
+def strip_voice_note(text: str) -> str:
+    """Strip Claude Desktop voice-call leading ``<system-reminder>`` envelope while keeping user text."""
+    if not isinstance(text, str) or not text:
+        return ""
+    m = _VOICE_NOTE_RE.match(text)
+    if not m:
+        return text
+    pos = m.end()
+    while True:
+        nxt = _LEADING_SYSTEM_REMINDER_RE.match(text, pos)
+        if not nxt:
+            break
+        pos = nxt.end()
+    rest = text[pos:]
+    return rest if rest.strip() else text
+
+
+def sanitize_hook_output(text: str) -> str:
+    """Neutralize client-control tags inside emitted hook text so notes never spoof harness envelopes."""
+    if not isinstance(text, str) or not text:
+        return ""
+    return _CLIENT_TAG_RE.sub("[", text)
+
+
+def is_continuity_query(prompt: str) -> bool:
+    """True for Turkish/English first-person continuity prompts (never third-person 'kargo nerede kaldı')."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return False
+    folded = _fold_tr(strip_voice_note(prompt))
+    if _THIRD_PERSON_WHERE_RE.search(folded):
+        return False
+    return bool(_CONTINUITY_FOLDED_RE.search(folded))
+
+
+def is_reference_only_prompt(prompt: str) -> bool:
+    """True when the prompt is purely a deictic command like 'bunu yap', 'şuna bak', 'onu biraz aç'.
+
+    Preserves uppercase acronyms (e.g. ``ONU``) and literal Turkish noun ``Sunu`` (presentation).
+    """
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 160:
+        return False
+    raw_words = unicodedata.normalize("NFC", strip_voice_note(prompt)).strip().rstrip("!?.…").split()
+    if not (2 <= len(raw_words) <= 12):
+        return False
+    # Check for preserved uppercase acronyms (e.g. ONU) or literal "Sunu"
+    for w in raw_words:
+        plain = w.removesuffix(",")
+        if plain == "ONU" or plain.casefold() == "sunu":
+            return False
+        if len(plain) > 1 and plain.isupper() and plain.isalpha():
+            return False
+    words = list(raw_words)
+    first = words[0]
+    words[0] = ("i" if first[:1] == "İ" else first[:1].lower()) + first[1:]
+    words = [w.removesuffix(",") for w in words]
+    content = [w for w in words if w not in _REF_MODIFIERS]
+    return bool(
+        content
+        and content[0] in _REF_OBJECTS
+        and (" ".join(content[1:]) in _REF_ACTIONS or (len(content) == 1 and words[-1] in ("da", "de")))
+    )
+
+
+def extract_query_identifiers(text: str) -> tuple[set[str], set[str]]:
+    """Return ``(hyphen_ids, dotted_ids)`` extracted from ``text``."""
+    raw = str(text or "").replace("\u2010", "-")
+    hyphs: set[str] = set()
+    for m in _HYPHEN_IDENT_RE.finditer(raw.casefold()):
+        hyphs.add(m.group(0))
+    dotted: set[str] = set()
+    for m in _DOTTED_IDENT_RE.finditer(raw.casefold()):
+        val = m.group(0).strip(".")
+        if "." in val and ".." not in val and len(val) <= 128 and not _VERSION_DOTTED_RE.fullmatch(val):
+            if any(ch.isalpha() for ch in val):
+                if val.startswith("www.") and val.count(".") >= 2:
+                    val = val[4:]
+                dotted.add(val)
+    return hyphs, dotted
+
+
+def extract_substantive_topic_tokens(prompt: str) -> list[str]:
+    """Return deduplicated folded substantive topic tokens after stripping particles, acks, and meta words."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return []
+    cleaned = strip_voice_note(prompt)
+    folded = _fold_tr(cleaned)
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for m in _WORD_ASCII_RE.finditer(folded):
+        tok = m.group(0)
+        if len(tok) < 2 or tok in _TOPICLESS_STRIP_WORDS:
+            continue
+        if tok.isdigit() and len(tok) < 4:
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            tokens.append(tok)
+    return tokens
+
+
+def is_topicless_prompt(prompt: str) -> bool:
+    """True when the prompt carries 0 substantive topic tokens and 0 identifiers (e.g. acks/meta-control)."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return True
+    cleaned = strip_voice_note(prompt).strip()
+    if len(cleaned) < 2 or _TRIVIAL_PROMPT_RE.match(cleaned):
+        return True
+    if is_reference_only_prompt(cleaned):
+        return True
+    hyphs, dotted = extract_query_identifiers(cleaned)
+    if hyphs or dotted:
+        return False
+    return len(extract_substantive_topic_tokens(cleaned)) == 0
+
+
+def _candidate_tokens(text: str) -> tuple[set[str], set[str], set[str]]:
+    folded = _fold_tr(text or "")
+    words = {m.group(0) for m in _WORD_ASCII_RE.finditer(folded) if len(m.group(0)) >= 2}
+    hyphs, dotted = extract_query_identifiers(text or "")
+    # Also include joined spelling of hyphenated ids (e.g. d-68 -> d68)
+    for h in list(hyphs):
+        hyphs.add(h.replace("-", ""))
+    return words, hyphs, dotted
+
+
+def _passes_lexical_overlap_gate(
+    prompt: str,
+    candidate_text: str,
+    *,
+    card_id: str = "",
+    recall_matched: bool = False,
+    long_paste_terms: list[str] | None = None,
+) -> bool:
+    """Enforce multi-term lexical overlap (MIN_SHARED=2, COVERAGE_CAP=4, FLOOR=0.20, long-paste >= 4)."""
+    q_hyphs, q_dotted = extract_query_identifiers(prompt)
+    cand_words, cand_hyphs, cand_dotted = _candidate_tokens(candidate_text)
+    cand_folded = _fold_tr(candidate_text)
+    prompt_low = prompt.casefold()
+
+    # Exact card_id mention always passes
+    if card_id and card_id.casefold() in prompt_low:
+        return True
+    # Exact hyphenated or dotted identifier match always passes
+    for h in q_hyphs:
+        if h in cand_hyphs or h.replace("-", "") in cand_hyphs or h in cand_folded:
+            return True
+    for d in q_dotted:
+        if d in cand_dotted or d in cand_folded:
+            return True
+
+    if long_paste_terms is not None:
+        if not long_paste_terms:
+            return False
+        shared = sum(
+            1
+            for qt in long_paste_terms
+            if qt in cand_words or (len(qt) >= 4 and any(cw.startswith(qt) or qt.startswith(cw) for cw in cand_words if len(cw) >= 4))
+        )
+        return shared >= min(LONG_PASTE_MIN_SHARED, len(long_paste_terms))
+
+    terms = extract_substantive_topic_tokens(prompt)
+    if not terms:
+        return False
+
+    shared = 0
+    for qt in terms:
+        if qt in cand_words:
+            shared += 1
+        elif len(qt) >= 4 and any(cw.startswith(qt) or qt.startswith(cw) for cw in cand_words if len(cw) >= 4):
+            shared += 1
+
+    if recall_matched:
+        return shared >= 1
+    if len(terms) == 1:
+        return shared >= 1
+    denom = min(len(terms), OVERLAP_COVERAGE_CAP)
+    coverage = shared / float(denom) if denom else 0.0
+    return shared >= OVERLAP_MIN_SHARED and coverage >= OVERLAP_FLOOR
+
+
+def _select_long_paste_terms(prompt: str, candidate_texts: Sequence[str]) -> list[str]:
+    """For prompts > 1500 chars, keep up to 12 rarest non-stopword tokens occurring in candidates."""
+    terms = extract_substantive_topic_tokens(prompt)
+    if not terms:
+        return []
+    cand_sets = [{m.group(0) for m in _WORD_ASCII_RE.finditer(_fold_tr(t)) if len(m.group(0)) >= 2} for t in candidate_texts]
+    scored: list[tuple[int, int, str]] = []
+    for t in terms:
+        df = sum(1 for cs in cand_sets if t in cs)
+        if df > 0:
+            scored.append((df, -len(t), t))
+    scored.sort()
+    return [t for _, _, t in scored[:LONG_PASTE_KEEP]]
+
+
+# ---------------------------------------------------------------------------
+# Project-scoped rules ([kapsam: <proje>] / [scope: <proje>]) & project Kurallar.md
+# ---------------------------------------------------------------------------
+
+
+def parse_rule_project_scopes(rule_text: str) -> list[str]:
+    """Extract normalized Turkish-folded project scopes from ``[kapsam: ...]`` or ``[scope: ...]`` tags."""
+    if not isinstance(rule_text, str) or not rule_text:
+        return []
+    scopes: list[str] = []
+    for match in _PROJECT_SCOPE_TAG_RE.finditer(rule_text):
+        for raw_part in re.split(r"[,;/]", match.group(1)):
+            folded = _fold_tr(raw_part).strip()
+            if folded and folded not in _GLOBAL_SCOPE_NAMES and folded not in scopes:
+                scopes.append(folded)
+    return scopes
+
+
+def _project_root_dirs(ws: ExoMindWorkspace) -> list[Path]:
+    dirs: list[Path] = []
+    for rel in ("🏰 300-Projects", "300-Projects", "projects", "Projects"):
+        p = ws.project_root / rel
+        if p.is_dir():
+            dirs.append(p)
+    return dirs
+
+
+def list_vault_project_folders(ws: ExoMindWorkspace) -> list[Path]:
+    found: list[Path] = []
+    seen: set[str] = set()
+    for base in _project_root_dirs(ws):
+        try:
+            for entry in sorted(base.iterdir()):
+                if entry.is_dir() and not entry.name.startswith("."):
+                    key = _fold_tr(entry.name)
+                    if key not in seen:
+                        seen.add(key)
+                        found.append(entry)
+        except OSError:
+            continue
+    return found
+
+
+def resolve_active_project_name(
+    ws: ExoMindWorkspace,
+    *,
+    cwd: Path | str | None = None,
+    query: str = "",
+    explicit_project: str | None = None,
+) -> str | None:
+    """Resolve an active sub-project name from explicit hint, cwd, or query mentioning a vault project folder."""
+    if isinstance(explicit_project, str) and explicit_project.strip():
+        return explicit_project.strip()
+    folders = list_vault_project_folders(ws)
+    if cwd is not None:
+        try:
+            cwd_p = Path(cwd).expanduser().resolve()
+            cwd_name_folded = _fold_tr(cwd_p.name)
+            for folder in folders:
+                try:
+                    if cwd_p == folder.resolve() or cwd_p.is_relative_to(folder.resolve()):
+                        return folder.name
+                except ValueError:
+                    pass
+                if _fold_tr(folder.name) == cwd_name_folded:
+                    return folder.name
+        except OSError:
+            pass
+    if query:
+        q_folded = _fold_tr(query)
+        q_tokens = set(_WORD_ASCII_RE.findall(q_folded))
+        for folder in folders:
+            f_folded = _fold_tr(folder.name)
+            if not f_folded or len(f_folded) < 2:
+                continue
+            if re.search(rf"(?<![a-z0-9]){re.escape(f_folded)}(?![a-z0-9])", q_folded):
+                return folder.name
+            f_parts = [p for p in _WORD_ASCII_RE.findall(f_folded) if len(p) >= 3]
+            if f_parts and all(p in q_tokens for p in f_parts):
+                return folder.name
+    return None
+
+
+def find_project_rules_file(ws: ExoMindWorkspace, project_name: str | None) -> Path | None:
+    """Find ``Kurallar.md`` or ``Rules.md`` inside the matching vault project folder."""
+    if not project_name:
+        return None
+    target_folded = _fold_tr(project_name)
+    for folder in list_vault_project_folders(ws):
+        if _fold_tr(folder.name) == target_folded:
+            for fname in ("Kurallar.md", "Rules.md"):
+                cand = folder / fname
+                if cand.is_file() and not cand.is_symlink():
+                    return cand
+    return None
+
+
+def filter_rules_for_project(
+    rules: Sequence[MemoryCard],
+    active_project: str | None,
+) -> list[MemoryCard]:
+    """Keep global/untagged rules plus ``[kapsam: <proje>]`` rules matching ``active_project``; drop other-project rules."""
+    active_folded = _fold_tr(active_project) if active_project else ""
+    out: list[MemoryCard] = []
+    for c in rules:
+        scopes = parse_rule_project_scopes(_card_raw_rule_text(c))
+        if not scopes:
+            out.append(c)
+        elif active_folded and active_folded in scopes:
+            out.append(c)
+    return out
+
+
+def deliver_project_scoped_rules(
+    ws: ExoMindWorkspace,
+    session_id: str,
+    project_name: str,
+) -> tuple[str, list[str]]:
+    """Deliver undelivered ``[kapsam: <proje>]`` rules + project ``Kurallar.md``/``Rules.md`` (<=1200 chars) once per session."""
+    proj_folded = _fold_tr(project_name)
+    if not proj_folded:
+        return "", []
+    sstate = read_session_state(ws, session_id)
+    already = set(sstate.get("scoped_rules_delivered", []))
+    global_rules, _path_scoped = collect_live_rules(ws)
+    matched_cards = [
+        c
+        for c in global_rules
+        if proj_folded in parse_rule_project_scopes(_card_raw_rule_text(c)) and c.card_id not in already
+    ]
+    rules_file = find_project_rules_file(ws, project_name)
+    file_key = f"proj_rules:{proj_folded}"
+    file_body = ""
+    if rules_file is not None and file_key not in already:
+        try:
+            raw_body = _strip_md_for_prompt(rules_file.read_text(encoding="utf-8", errors="replace")).strip()
+            if raw_body:
+                if len(raw_body) > 1200:
+                    raw_body = raw_body[:1197].rstrip() + "..."
+                file_body = raw_body
+        except OSError:
+            file_body = ""
+
+    if not matched_cards and not file_body:
+        return "", []
+
+    lines = [f"### Project-Scoped Rules ({project_name})"]
+    delivered_ids: list[str] = []
+    for c in matched_cards:
+        lines.append(f"- {_card_raw_rule_text(c)}")
+        delivered_ids.append(c.card_id)
+    if file_body:
+        lines.append(f"\n#### {rules_file.name if rules_file else 'Kurallar.md'}\n{file_body}")
+        delivered_ids.append(file_key)
+
+    merged = list(sstate.get("scoped_rules_delivered", []))
+    for cid in delivered_ids:
+        if cid not in merged:
+            merged.append(cid)
+    sstate["scoped_rules_delivered"] = merged[-_MAX_DELIVERED_IDS:]
+    write_session_state(ws, session_id, sstate)
+    return "\n".join(lines), delivered_ids
 _APPLY_PATCH_FILE_RE = re.compile(r"(?m)^\*\*\*\s+(?:Add|Update|Delete)\s+File:\s*(.+?)\s*$")
 _POST_TOOL_FILE_KEYS: tuple[str, ...] = (
     "file_path",
@@ -165,15 +620,22 @@ def _default_session_state(session_id: str = "default") -> dict[str, Any]:
     return {
         "session_id": session_id,
         "started_at": None,
+        "ended_at": None,
         "edited_files": [],
         "dirty_since": None,
         "last_receipt_at": None,
         "reminded_at": None,
+        "deferred_receipt_reminder": None,
         "optout": False,
         "delivered_ids": [],
         "last_prompt_hash": None,
+        "pending_prompt_hash": None,
         "antigravity_checkpoints": 0,
+        "antigravity_checkpoint_step": None,
         "scoped_rules_delivered": [],
+        "topic_anchor_ids": [],
+        "topic_anchor_at": None,
+        "missing_receipts_noticed": False,
     }
 
 
@@ -185,6 +647,16 @@ def _normalize_session_state(raw: Any, session_id: str) -> dict[str, Any]:
     def _opt_float(v: Any) -> float | None:
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             return float(v)
+        return None
+
+    def _opt_int(v: Any) -> int | None:
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+            return int(v)
+        return None
+
+    def _opt_str(v: Any) -> str | None:
+        if isinstance(v, str) and v.strip():
+            return v.strip()
         return None
 
     def _str_list(v: Any, limit: int) -> list[str]:
@@ -199,18 +671,109 @@ def _normalize_session_state(raw: Any, session_id: str) -> dict[str, Any]:
     sid_val = raw.get("session_id")
     base["session_id"] = str(sid_val).strip() if isinstance(sid_val, str) and sid_val.strip() else session_id
     base["started_at"] = _opt_float(raw.get("started_at"))
+    base["ended_at"] = _opt_float(raw.get("ended_at"))
     base["edited_files"] = _str_list(raw.get("edited_files"), _MAX_SESSION_TOUCHED_FILES)
     base["dirty_since"] = _opt_float(raw.get("dirty_since"))
     base["last_receipt_at"] = _opt_float(raw.get("last_receipt_at"))
     base["reminded_at"] = _opt_float(raw.get("reminded_at"))
+    base["deferred_receipt_reminder"] = _opt_str(raw.get("deferred_receipt_reminder"))
     base["optout"] = bool(raw.get("optout", False))
     base["delivered_ids"] = _str_list(raw.get("delivered_ids"), _MAX_DELIVERED_IDS)
-    lph = raw.get("last_prompt_hash")
-    base["last_prompt_hash"] = str(lph).strip() if isinstance(lph, str) and lph.strip() else None
+    base["last_prompt_hash"] = _opt_str(raw.get("last_prompt_hash"))
+    base["pending_prompt_hash"] = _opt_str(raw.get("pending_prompt_hash"))
     ag_cp = raw.get("antigravity_checkpoints")
     base["antigravity_checkpoints"] = int(ag_cp) if isinstance(ag_cp, int) and not isinstance(ag_cp, bool) and ag_cp >= 0 else 0
+    base["antigravity_checkpoint_step"] = _opt_int(raw.get("antigravity_checkpoint_step"))
     base["scoped_rules_delivered"] = _str_list(raw.get("scoped_rules_delivered"), _MAX_DELIVERED_IDS)
+    base["topic_anchor_ids"] = _str_list(raw.get("topic_anchor_ids"), 10)
+    base["topic_anchor_at"] = _opt_float(raw.get("topic_anchor_at"))
+    base["missing_receipts_noticed"] = bool(raw.get("missing_receipts_noticed", False))
     return base
+
+
+def _record_missing_receipt(ws: ExoMindWorkspace, session_id: str, *, now_ts: float | None = None) -> int:
+    """Append a bounded timestamp to ``session-state/missing-receipts.json`` (7-day rolling window)."""
+    now = time.time() if now_ts is None else now_ts
+    cutoff = now - _MISSING_RECEIPTS_WINDOW_SECONDS
+    path = session_state_dir(ws) / _MISSING_RECEIPTS_FILE
+    entries: list[dict[str, Any]] = []
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, list):
+                entries = [
+                    e
+                    for e in raw
+                    if isinstance(e, dict)
+                    and isinstance(e.get("at"), (int, float))
+                    and float(e["at"]) >= cutoff
+                ]
+        except Exception:
+            entries = []
+    entries.append({"at": now, "session": hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()[:12]})
+    entries = entries[-64:]
+    try:
+        _atomic_write_text(path, json.dumps(entries, ensure_ascii=False, indent=2) + "\n")
+    except Exception:
+        pass
+    return len(entries)
+
+
+def read_recent_missing_receipts_count(ws: ExoMindWorkspace, *, now_ts: float | None = None) -> int:
+    """Count missing-receipt records in the last 7 days (read-only)."""
+    now = time.time() if now_ts is None else now_ts
+    cutoff = now - _MISSING_RECEIPTS_WINDOW_SECONDS
+    path = session_state_dir(ws) / _MISSING_RECEIPTS_FILE
+    if not path.is_file():
+        return 0
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, list):
+            return 0
+        return sum(
+            1
+            for e in raw
+            if isinstance(e, dict)
+            and isinstance(e.get("at"), (int, float))
+            and float(e["at"]) >= cutoff
+        )
+    except Exception:
+        return 0
+
+
+def mark_session_receipt_recorded(ws: ExoMindWorkspace, session_id: str | None = None) -> None:
+    """Update ``last_receipt_at`` and clear ``dirty_since`` (and deferred reminder) after a receipt is written."""
+    now_ts = time.time()
+    if isinstance(session_id, str) and session_id.strip():
+        sid = session_id.strip()
+        sstate = read_session_state(ws, sid)
+        sstate["last_receipt_at"] = now_ts
+        sstate["dirty_since"] = None
+        sstate["deferred_receipt_reminder"] = None
+        write_session_state(ws, sid, sstate)
+        return
+    # Clear default + any active dirty session state files
+    sstate = read_session_state(ws, "default")
+    sstate["last_receipt_at"] = now_ts
+    sstate["dirty_since"] = None
+    sstate["deferred_receipt_reminder"] = None
+    write_session_state(ws, "default", sstate)
+    state_dir = session_state_dir(ws)
+    if state_dir.is_dir():
+        for p in state_dir.glob("*.json"):
+            if p.name in (_LAST_INJECTION_FILE, _MISSING_RECEIPTS_FILE):
+                continue
+            try:
+                raw_data = json.loads(p.read_text(encoding="utf-8-sig"))
+                if isinstance(raw_data, dict) and raw_data.get("dirty_since") is not None:
+                    file_sid = str(raw_data.get("session_id") or "default").strip() or "default"
+                    norm = _normalize_session_state(raw_data, file_sid)
+                    norm["last_receipt_at"] = now_ts
+                    norm["dirty_since"] = None
+                    norm["deferred_receipt_reminder"] = None
+                    _atomic_write_text(p, json.dumps(norm, ensure_ascii=False, indent=2) + "\n")
+            except Exception:
+                pass
 
 
 def read_session_state(ws: ExoMindWorkspace, session_id: str) -> dict[str, Any]:
@@ -220,7 +783,7 @@ def read_session_state(ws: ExoMindWorkspace, session_id: str) -> dict[str, Any]:
     if not path.exists():
         return _default_session_state(sid)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:
         return _default_session_state(sid)
     return _normalize_session_state(data, sid)
@@ -230,6 +793,8 @@ def _prune_old_session_states(state_dir: Path, *, exclude: Path | None = None) -
     try:
         cutoff = time.time() - _SESSION_STATE_TTL_SECONDS
         for p in state_dir.glob("*.json"):
+            if p.name in (_LAST_INJECTION_FILE, _MISSING_RECEIPTS_FILE):
+                continue
             if exclude is not None and p == exclude:
                 continue
             try:
@@ -288,6 +853,103 @@ def extract_antigravity_prompt(payload: dict[str, Any] | None) -> str:
     return ""
 
 
+_ANTIGRAVITY_TRANSCRIPT_LIMIT = 2 * 1024 * 1024
+_ANTIGRAVITY_TRANSCRIPT_HEAD = 64 * 1024
+_ANTIGRAVITY_NOTICE_LIMIT = 2000
+_ANTIGRAVITY_NOTICE_FILE_LIMIT = 8192
+_ANTIGRAVITY_NOTICE_MAX_AGE = 3600
+
+
+def _is_link_or_reparse(info: os.stat_result) -> bool:
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & reparse)
+
+
+def _norm_ag_kind(kind: Any) -> str:
+    if not isinstance(kind, str):
+        return ""
+    if kind.startswith("CORTEX_STEP_TYPE_"):
+        return kind[len("CORTEX_STEP_TYPE_") :]
+    return kind
+
+
+def _parse_antigravity_steps(raw: bytes, *, start_at_zero: bool = False) -> dict[int, str] | None:
+    steps: dict[int, str] = {}
+    expected: int | None = 0 if start_at_zero else None
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:
+            return None
+        if not isinstance(row, dict):
+            return None
+        index = row.get("step_index")
+        kind = _norm_ag_kind(row.get("type"))
+        if type(index) is not int or index < 0 or not kind:
+            return None
+        if expected is not None and index != expected:
+            return None
+        steps[index] = kind
+        expected = index + 1
+    return steps
+
+
+def _antigravity_transcript_steps(value: Any) -> tuple[dict[int, str], dict[int, str]] | None:
+    """Bounded head (64 KB) + tail (2 MB) step-index parser for Antigravity JSONL transcripts."""
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        return None
+    path = Path(value.strip())
+    if not path.is_absolute() or path.suffix.lower() != ".jsonl" or path.drive.startswith(("\\", "//")):
+        return None
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info):
+            return None
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        with os.fdopen(os.open(path, flags), "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+                return None
+            if opened.st_size <= _ANTIGRAVITY_TRANSCRIPT_LIMIT:
+                raw = handle.read(_ANTIGRAVITY_TRANSCRIPT_LIMIT + 1)
+                if len(raw) > _ANTIGRAVITY_TRANSCRIPT_LIMIT:
+                    return None
+                steps = _parse_antigravity_steps(raw, start_at_zero=True)
+                return (steps, steps) if steps is not None else None
+            head_raw = handle.read(_ANTIGRAVITY_TRANSCRIPT_HEAD)
+            tail_offset = opened.st_size - _ANTIGRAVITY_TRANSCRIPT_LIMIT
+            handle.seek(tail_offset - 1)
+            prev = handle.read(1)
+            tail_raw = handle.read(_ANTIGRAVITY_TRANSCRIPT_LIMIT + 1)
+        if len(tail_raw) > _ANTIGRAVITY_TRANSCRIPT_LIMIT:
+            return None
+        nl = head_raw.rfind(b"\n")
+        head_raw = head_raw[: nl + 1] if nl >= 0 else b""
+        if prev != b"\n":
+            nl = tail_raw.find(b"\n")
+            tail_raw = tail_raw[nl + 1 :] if nl >= 0 else b""
+        head = _parse_antigravity_steps(head_raw, start_at_zero=True)
+        tail = _parse_antigravity_steps(tail_raw, start_at_zero=False)
+        if head is None or tail is None:
+            return None
+        if head and tail:
+            if max(head) > max(tail):
+                return None
+            for idx, kind in head.items():
+                if idx in tail and tail[idx] != kind:
+                    return None
+        return head, tail
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _read_transcript_tail(payload: dict[str, Any] | None, max_bytes: int = 131_072) -> str:
     """Read the tail of an Antigravity/agent transcript file safely (fail-open)."""
     if not payload:
@@ -308,16 +970,38 @@ def _read_transcript_tail(payload: dict[str, Any] | None, max_bytes: int = 131_0
         return ""
 
 
-def is_antigravity_nonhuman_turn(payload: dict[str, Any] | None) -> bool:
-    """Return True for Antigravity subagent/non-human turns (empty lastUserInput or PLANNER_RESPONSE without USER_INPUT)."""
+def is_antigravity_nonhuman_turn(payload: dict[str, Any] | None, *, event: str = "PreInvocation") -> bool:
+    """Return True for Antigravity subagent/non-human turns (step-indexed head+tail check with legacy fallback)."""
     if not payload:
         return False
+    initial = payload.get("initialNumSteps")
+    last_input = payload.get("lastUserInput")
+    if type(initial) is int and initial >= 0 and isinstance(last_input, str):
+        if event == "PreInvocation" and initial == 0:
+            return last_input.strip() == ""
+        if event == "Stop" and last_input.strip() != "":
+            return False
+        parsed = _antigravity_transcript_steps(payload.get("transcriptPath"))
+        if parsed is not None:
+            head, tail = parsed
+            if tail and initial <= max(tail) + 1:
+                if event == "PreInvocation":
+                    step_type = tail.get(initial - 1)
+                    if step_type is None:
+                        step_type = head.get(initial - 1)
+                    return step_type == "PLANNER_RESPONSE"
+                if 0 in head and (head is tail or min(tail) <= max(head) + 1):
+                    kinds = set(head.values()) | set(tail.values())
+                    return "USER_INPUT" not in kinds and "PLANNER_RESPONSE" in kinds
+                return False
+
+    # Legacy fallback when initialNumSteps or step_index is absent
     if "lastUserInput" in payload:
         raw_input = payload.get("lastUserInput")
         if isinstance(raw_input, str) and raw_input.strip() == "":
             return True
-    tail = _read_transcript_tail(payload)
-    if tail and "PLANNER_RESPONSE" in tail and "USER_INPUT" not in tail:
+    tail_str = _read_transcript_tail(payload)
+    if tail_str and "PLANNER_RESPONSE" in tail_str and "USER_INPUT" not in tail_str:
         return True
     return False
 
@@ -328,6 +1012,202 @@ def detect_antigravity_checkpoint_count(payload: dict[str, Any] | None) -> int:
     if not tail:
         return 0
     return len(re.findall(r'"(?:CORTEX_STEP_TYPE_)?CHECKPOINT"', tail))
+
+
+def detect_antigravity_latest_checkpoint_step(payload: dict[str, Any] | None) -> int | None:
+    """Return the highest ``step_index`` of a CHECKPOINT step with ``source in (None, 'SYSTEM')``, or None."""
+    if not payload:
+        return None
+    tail = _read_transcript_tail(payload, max_bytes=_ANTIGRAVITY_TRANSCRIPT_LIMIT)
+    if not tail:
+        return None
+    latest: int | None = None
+    for line in reversed(tail.splitlines()):
+        if "CHECKPOINT" not in line or not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if _norm_ag_kind(row.get("type")) != "CHECKPOINT":
+            continue
+        if row.get("source") not in (None, "SYSTEM"):
+            continue
+        step = row.get("step_index")
+        if type(step) is int and step >= 0 and (latest is None or step > latest):
+            latest = step
+    return latest
+
+
+def _antigravity_notice_path_for_dir(state_dir: Path, conversation_id: str) -> Path:
+    digest = hashlib.sha256(conversation_id.encode("utf-8", errors="replace")).hexdigest()[:24]
+    return state_dir / "antigravity-notices" / f"{digest}.json"
+
+
+def _antigravity_notice_waiting_fast(
+    base_dir: Path | str,
+    project_slug: str | None,
+    conversation_id: Any,
+) -> bool:
+    """Stdlib-only ``lstat()`` check for a pending Antigravity post-edit notice BEFORE loading workspace."""
+    if not isinstance(conversation_id, str) or not conversation_id.strip():
+        return False
+    conv = conversation_id.strip()
+    digest = hashlib.sha256(conv.encode("utf-8", errors="replace")).hexdigest()[:24]
+    try:
+        cur = Path(base_dir).resolve()
+    except OSError:
+        return False
+    exomind_dir: Path | None = None
+    for parent in (cur, *cur.parents):
+        cand = parent / ".exomind"
+        if cand.is_dir():
+            exomind_dir = cand
+            break
+    if exomind_dir is None:
+        return False
+    slug = project_slug
+    if not slug:
+        active_file = exomind_dir / "active.json"
+        if active_file.is_file():
+            try:
+                active = json.loads(active_file.read_text(encoding="utf-8-sig"))
+                if isinstance(active, dict) and isinstance(active.get("active_project"), str):
+                    slug = active["active_project"].strip()
+            except Exception:
+                pass
+    if slug:
+        p = exomind_dir / slug / "session-state" / "antigravity-notices" / f"{digest}.json"
+        try:
+            p.lstat()
+            return True
+        except OSError:
+            return False
+    # Fallback: check immediate project subdirs if active.json absent
+    try:
+        for child in exomind_dir.iterdir():
+            if child.is_dir():
+                p = child / "session-state" / "antigravity-notices" / f"{digest}.json"
+                try:
+                    p.lstat()
+                    return True
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return False
+
+
+def _read_antigravity_notice_file(path: Path, info: os.stat_result) -> str | None:
+    if not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info) or info.st_size > _ANTIGRAVITY_NOTICE_FILE_LIMIT:
+        return None
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    with os.fdopen(os.open(path, flags), "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            return None
+        raw = handle.read(_ANTIGRAVITY_NOTICE_FILE_LIMIT + 1)
+    if len(raw) > _ANTIGRAVITY_NOTICE_FILE_LIMIT:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    text = data.get("text")
+    at = data.get("at")
+    if (
+        not isinstance(text, str)
+        or not text.strip()
+        or not isinstance(at, (int, float))
+        or isinstance(at, bool)
+        or not math.isfinite(at)
+    ):
+        return ""
+    now = time.time()
+    if now - float(at) > _ANTIGRAVITY_NOTICE_MAX_AGE or float(at) > now + 300:
+        return ""
+    if len(text) > _ANTIGRAVITY_NOTICE_LIMIT:
+        text = text[: _ANTIGRAVITY_NOTICE_LIMIT - 1].rstrip() + "\n"
+    elif not text.endswith("\n"):
+        text += "\n"
+    return text
+
+
+def queue_antigravity_notice(ws: ExoMindWorkspace, conversation_id: str, text: str) -> None:
+    """Queue a bounded, deduplicated post-edit notice for the conversation's next PreInvocation (no-symlink guard)."""
+    if not isinstance(conversation_id, str) or not conversation_id.strip() or not isinstance(text, str) or not text.strip():
+        return
+    path = _antigravity_notice_path_for_dir(session_state_dir(ws), conversation_id.strip())
+    folder = path.parent
+    try:
+        try:
+            folder_info = folder.lstat()
+        except FileNotFoundError:
+            folder.mkdir(parents=True, exist_ok=True)
+            folder_info = folder.lstat()
+        if _is_link_or_reparse(folder_info) or not stat.S_ISDIR(folder_info.st_mode):
+            return
+        existing = ""
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        if info is not None:
+            if not stat.S_ISREG(info.st_mode) or _is_link_or_reparse(info):
+                return
+            if info.st_size <= _ANTIGRAVITY_NOTICE_FILE_LIMIT:
+                prior = _read_antigravity_notice_file(path, info)
+                if prior is None:
+                    return
+                existing = prior
+        lines: list[str] = []
+        seen: set[str] = set()
+        for chunk in (existing, text):
+            for line in chunk.splitlines():
+                cleaned = line.strip()
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    lines.append(cleaned)
+        if not lines:
+            return
+        combined = "\n".join(lines) + "\n"
+        if len(combined) > _ANTIGRAVITY_NOTICE_LIMIT:
+            combined = combined[: _ANTIGRAVITY_NOTICE_LIMIT - 1].rstrip() + "\n"
+        _atomic_write_text(path, json.dumps({"at": time.time(), "text": combined}, ensure_ascii=False) + "\n")
+    except (OSError, ValueError, RuntimeError):
+        return
+
+
+def consume_antigravity_notice(ws: ExoMindWorkspace, conversation_id: str) -> str:
+    """Consume and unlink a pending Antigravity post-edit notice at most once (fail-open)."""
+    if not isinstance(conversation_id, str) or not conversation_id.strip():
+        return ""
+    path = _antigravity_notice_path_for_dir(session_state_dir(ws), conversation_id.strip())
+    folder = path.parent
+    try:
+        folder_info = folder.lstat()
+        if _is_link_or_reparse(folder_info) or not stat.S_ISDIR(folder_info.st_mode):
+            return ""
+        info = path.lstat()
+        text = _read_antigravity_notice_file(path, info)
+        if text is None:
+            return ""
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return text
+    except (OSError, ValueError, RuntimeError):
+        return ""
 
 
 def hash_prompt_text(text: str) -> str:
@@ -577,14 +1457,17 @@ def _remove_marked_block(path: Path) -> str:
 
 
 def parse_hook_stdin(raw_stdin: str | None) -> dict[str, Any]:
-    """Safely parse Claude Code / Codex / Cursor JSON hook payloads from stdin.
+    """Safely parse Claude Code / Codex / Cursor JSON hook payloads from stdin (UTF-8 BOM tolerant).
 
     Returns an empty dict on empty or malformed input (never crashes).
     """
-    if not raw_stdin or not raw_stdin.strip():
+    if not raw_stdin:
+        return {}
+    cleaned = raw_stdin.lstrip("\ufeff").strip()
+    if not cleaned:
         return {}
     try:
-        data = json.loads(raw_stdin)
+        data = json.loads(cleaned)
     except Exception:
         return {}
     return data if isinstance(data, dict) else {}
@@ -1015,21 +1898,28 @@ def run_session_start(
 
     payload = stdin_payload or {}
     effective_query = strip_private(
-        query.strip() or str(payload.get("query") or payload.get("prompt") or "").strip()
+        strip_voice_note(query.strip() or str(payload.get("query") or payload.get("prompt") or "").strip())
     )
     ceiling = int(char_ceiling) if char_ceiling is not None else HOOK_CONTEXT_CHAR_CEILING
 
     tok = TiktokenCounter("cl100k_base")
+    started_mono = time.monotonic()
+
+    explicit_sid = _resolve_session_id(payload) if any(
+        payload.get(k) is not None and not isinstance(payload.get(k), bool) and str(payload.get(k)).strip()
+        for k in ("session_id", "conversationId", "sessionID")
+    ) else None
 
     # Passive advisory signals (header-only; never steal from M_rule or Core Identity budgets)
     hygiene_info = measure_continuity_hygiene(ws)
     update_info = get_cached_update_status(ws.project_root)
 
+    is_compact = str(payload.get("source") or "").strip().lower() == "compact"
     hygiene_notice: str | None = hygiene_info["notice"] if budget > 0 else None
     update_notice: str | None = update_info.get("notice") if budget > 0 else None
     compact_notice: str | None = (
         "[Compacted session: re-injected ExoMind Rules & Active Threads]"
-        if (budget > 0 and str(payload.get("source") or "").strip().lower() == "compact")
+        if (budget > 0 and is_compact)
         else None
     )
     prior_touched = read_session_touched(ws).get("files", [])
@@ -1038,8 +1928,25 @@ def run_session_start(
         if (budget > 0 and prior_touched)
         else None
     )
-    notice_lines = [n for n in (compact_notice, prior_touched_notice, hygiene_notice, update_notice) if n]
-    header_reserve = 140 + sum(len(n) + 1 for n in notice_lines)
+    missing_receipts_notice: str | None = None
+    if budget > 0:
+        recent_missing = read_recent_missing_receipts_count(ws)
+        if recent_missing > 0:
+            sstate_chk = read_session_state(ws, explicit_sid or "default")
+            if not sstate_chk.get("missing_receipts_noticed"):
+                missing_receipts_notice = (
+                    f"[Notice] {recent_missing} prior session(s) in the last 7 days ended after edits without a receipt; "
+                    "check Last-Session.md/Threads.md for unfinished work."
+                )
+                sstate_chk["missing_receipts_noticed"] = True
+                write_session_state(ws, explicit_sid or "default", sstate_chk)
+
+    notice_lines = [
+        n
+        for n in (compact_notice, prior_touched_notice, missing_receipts_notice, hygiene_notice, update_notice)
+        if n
+    ]
+    header_reserve = 160 + sum(len(n) + 1 for n in notice_lines)
 
     asm = _ContextAssembler(tok, budget=budget, char_ceiling=ceiling, header_chars=header_reserve)
     lane_info: dict[str, Any] = {"total": 0, "full": 0, "indexed": 0, "tokens": 0, "truncated": False}
@@ -1047,11 +1954,22 @@ def run_session_start(
     recalled_items: list[dict[str, Any]] = []
     reconciled = _reconcile_from_markdown(ws) if budget > 0 else None
 
+    raw_cwd = payload.get("cwd")
+    if not raw_cwd and isinstance(payload.get("workspacePaths"), list) and payload["workspacePaths"]:
+        raw_cwd = payload["workspacePaths"][0]
+    active_project = resolve_active_project_name(
+        ws,
+        cwd=raw_cwd if isinstance(raw_cwd, str) and raw_cwd.strip() else None,
+        query=effective_query,
+        explicit_project=payload.get("project") if isinstance(payload.get("project"), str) else None,
+    )
+
     if budget > 0:
-        # 1. Rule lane (uncapped by default, additive on top of the dynamic budget)
+        # 1. Rule lane (uncapped by default, additive on top of the dynamic budget; project-scoped filtered)
         global_rules, scoped_rules = collect_live_rules(ws)
         scoped_count = len(scoped_rules)
-        rule_texts = [_card_raw_rule_text(c) for c in global_rules]
+        filtered_rules = filter_rules_for_project(global_rules, active_project)
+        rule_texts = [_card_raw_rule_text(c) for c in filtered_rules]
         if not rule_texts and _db_rule_row_count(ws) <= 0:
             rule_texts = _rules_md_bullets(ws)
         lane_info = render_rule_lane(
@@ -1064,28 +1982,49 @@ def run_session_start(
 
         # 2. Core Identity Anchor (frontmatter & Obsidian links stripped so nothing truncates mid-word)
         if ws.core_path.exists():
-            core_body = _strip_md_for_prompt(ws.core_path.read_text(encoding="utf-8"))
+            core_body = _strip_md_for_prompt(ws.core_path.read_text(encoding="utf-8-sig"))
             asm.add("core", "Core Identity", core_body, 220, hint="read Core.md")
 
-        # 3. Latest Last-Session Handoff Card
+        # 3. Latest Last-Session Handoff Card (+ post-compaction own handoff card recovery)
         if ws.last_session_path.exists():
-            _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8"))
+            _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8-sig"))
             if cards:
                 asm.add("handoff", "Latest Session Handoff", cards[0][1], 220, hint="read Last-Session.md")
+                if is_compact and explicit_sid and len(cards) > 1:
+                    sid_tag = _normalize_session_id(explicit_sid, explicit_sid)[:8]
+                    for _hdr, card_body in cards[1:]:
+                        first_ln = card_body.splitlines()[0] if card_body.splitlines() else ""
+                        if f"· {sid_tag}" in first_ln or sid_tag in first_ln:
+                            asm.add(
+                                "own_handoff",
+                                "This session's own handoff card",
+                                card_body,
+                                180,
+                                hint="read Last-Session.md",
+                            )
+                            break
 
         # 4. Active Open Threads: one compact line each, newest first
         threads_body, _n_open = render_open_threads_compact(ws)
         if threads_body:
             asm.add("threads", "Active Threads", threads_body, 320, hint="exomind threads")
 
-        # 5. Top MCDM-recalled dynamic facts in remaining budget
+        # 5. Top MCDM-recalled dynamic facts: ONLY when effective_query is non-empty AND passes topic gate
         rem_budget = max(0, budget - asm.used_tokens)
-        if rem_budget >= 32 and asm.remaining_chars() >= _MIN_SECTION_CHARS + 40:
-            recall_q = effective_query or ws.profile.project_name
-            dec = ws.recall(recall_q, arm_id="arm5", budget_total=rem_budget, max_rule_tokens=0)
+        if (
+            effective_query
+            and not is_topicless_prompt(effective_query)
+            and not is_continuity_query(effective_query)
+            and rem_budget >= 32
+            and asm.remaining_chars() >= _MIN_SECTION_CHARS + 40
+            and (time.monotonic() - started_mono) < HOOK_BUDGET
+        ):
+            dec = ws.recall(effective_query, arm_id="arm5", budget_total=rem_budget, max_rule_tokens=0)
             b_map = {b.card_id: b for b in dec.ranked_breakdowns}
             mem_lines: list[str] = []
             for c in dec.selected_cards:
+                if not _passes_lexical_overlap_gate(effective_query, c.text, card_id=c.card_id):
+                    continue
                 b = b_map.get(c.card_id)
                 if b:
                     mem_lines.append(
@@ -1101,8 +2040,9 @@ def run_session_start(
     sections = asm.sections
     used_tokens = asm.used_tokens
     rules_label = f" | rules={lane_info['full']}/{lane_info['total']}" if lane_info["total"] else ""
+    sess_label = f" | session={explicit_sid}" if explicit_sid else ""
     header_lines = [
-        f"<!-- ExoMind Session-Start | project={ws.dialogue_id} | budget={used_tokens}/{budget}{rules_label} -->"
+        f"<!-- ExoMind Session-Start | project={ws.dialogue_id}{sess_label} | budget={used_tokens}/{budget}{rules_label} -->"
     ]
     header_lines.extend(notice_lines)
 
@@ -1112,15 +2052,12 @@ def run_session_start(
         context_block = header_block + sep + "\n\n".join(sections)
     else:
         context_block = header_block + "\n"
+    context_block = sanitize_hook_output(context_block)
     if len(context_block) > ceiling:
         # Defensive: should not happen (assembler reserves header room), but never exceed the ceiling
         context_block, _ = _truncate_chars_with_marker(context_block, ceiling, hint="exomind status")
         asm.truncated.append({"section": "context", "reason": "char_ceiling", "omitted": 1})
 
-    explicit_sid = _resolve_session_id(payload) if any(
-        payload.get(k) is not None and not isinstance(payload.get(k), bool) and str(payload.get(k)).strip()
-        for k in ("session_id", "conversationId", "sessionID")
-    ) else None
     if explicit_sid:
         sstate = read_session_state(ws, explicit_sid)
         if sstate.get("started_at") is None:
@@ -1186,11 +2123,13 @@ def run_session_end(
     session_id: str | None = None,
     source: str | None = None,
     stdin_payload: dict[str, Any] | None = None,
+    harness: str = "default",
 ) -> dict[str, Any]:
     """Auto-record session end: daily log, Last-Session card, Threads, Rules, Facts (SQLite), and Receipt.
 
-    Supports Claude Code / Codex / Cursor hook JSON payloads via ``stdin_payload`` including
-    ``session_id``, ``transcript_path``, ``last_assistant_message``, and ``stop_hook_active``.
+    When invoked passively by a harness (``harness != "default"``) without explicit CLI flags and without a
+    user-authored summary, performs quiet lifecycle finalization without polluting ``Last-Session.md``,
+    ``daily/``, or ``receipts/``.
     """
     payload = strip_private_payload(stdin_payload or {})
     if payload.get("stop_hook_active") is True:
@@ -1205,11 +2144,6 @@ def run_session_end(
     facts = [strip_private(f) for f in facts]
     decisions = [strip_private(d) for d in decisions]
 
-    transcript_info: dict[str, Any] = {"summary": "", "files": []}
-    tp = payload.get("transcript_path")
-    if isinstance(tp, str) and tp.strip():
-        transcript_info = strip_private_payload(extract_from_transcript(tp.strip()))
-
     raw_sid: str | None = session_id.strip() if isinstance(session_id, str) and session_id.strip() else None
     if not raw_sid:
         for key in ("session_id", "conversationId", "sessionID"):
@@ -1218,9 +2152,60 @@ def run_session_end(
                 raw_sid = str(val).strip()
                 break
 
+    # Passive harness SessionEnd (no explicit summary/flags and no real payload summary): finalize quietly
+    has_explicit_cli = bool(
+        (isinstance(summary, str) and summary.strip())
+        or any(r.strip() for r in rules)
+        or any(t.strip() for t in threads)
+        or any(f.strip() for f in facts)
+        or any(d.strip() for d in decisions)
+        or any(f.strip() for f in files)
+    )
+    payload_summary = str(payload.get("summary") or "").strip()
+    is_passive_harness_end = (
+        harness != "default"
+        and not has_explicit_cli
+        and (not payload_summary or payload_summary == "OpenCode session closed")
+    )
+    if is_passive_harness_end:
+        sid_eff = raw_sid or "default"
+        sstate = read_session_state(ws, sid_eff)
+        now_ts = time.time()
+        dirty_since = sstate.get("dirty_since")
+        last_receipt_at = sstate.get("last_receipt_at")
+        was_dirty_unreceipted = (
+            dirty_since is not None
+            and (last_receipt_at is None or float(last_receipt_at) < float(dirty_since))
+        )
+        platform_val = str(payload.get("platform") or "").strip().lower()
+        if was_dirty_unreceipted and not sstate.get("optout") and platform_val not in _UNATTENDED_PLATFORMS:
+            _record_missing_receipt(ws, sid_eff, now_ts=now_ts)
+        sstate["ended_at"] = now_ts
+        sstate["delivered_ids"] = []
+        sstate["scoped_rules_delivered"] = []
+        write_session_state(ws, sid_eff, sstate)
+        if was_dirty_unreceipted or read_session_touched(ws).get("files"):
+            try:
+                from exomind.portable import maybe_auto_export
+
+                maybe_auto_export(ws)
+            except Exception:
+                pass
+        return {
+            "project": ws.dialogue_id,
+            "session_id": sid_eff,
+            "skipped": True,
+            "reason": "passive_session_end",
+        }
+
+    transcript_info: dict[str, Any] = {"summary": "", "files": []}
+    tp = payload.get("transcript_path")
+    if isinstance(tp, str) and tp.strip():
+        transcript_info = strip_private_payload(extract_from_transcript(tp.strip()))
+
     resolved_summary = (
         (summary.strip() if isinstance(summary, str) else "")
-        or str(payload.get("summary") or "").strip()
+        or payload_summary
         or str(payload.get("last_assistant_message") or "").strip()
         or str(transcript_info.get("summary") or "").strip()
     )
@@ -1410,17 +2395,19 @@ def run_user_prompt(
     stdin_payload: dict[str, Any] | None = None,
     char_ceiling: int | None = None,
 ) -> dict[str, Any]:
-    """UserPromptSubmit hook: opt-out, noise gating, durable-rule notice, path-scoped rules, cheap-gated recall."""
+    """UserPromptSubmit hook: opt-out, continuity routing, topicless/deictic gating, overlap-gated recall."""
     if budget < 0:
         raise ValueError(f"budget must be >= 0, got {budget}")
 
+    started_mono = time.monotonic()
     payload = stdin_payload or {}
-    effective_prompt = strip_private(prompt.strip() or extract_antigravity_prompt(payload))
+    raw_prompt = prompt.strip() or extract_antigravity_prompt(payload)
+    effective_prompt = strip_private(strip_voice_note(raw_prompt))
     sid = _resolve_session_id(payload)
     ceiling = int(char_ceiling) if char_ceiling is not None else HOOK_CONTEXT_CHAR_CEILING
 
-    def _empty(*, optout: bool = False) -> dict[str, Any]:
-        return {
+    def _empty(*, optout: bool = False, reason: str = "") -> dict[str, Any]:
+        out: dict[str, Any] = {
             "project": ws.dialogue_id,
             "triggered": False,
             "optout": optout,
@@ -1431,6 +2418,9 @@ def run_user_prompt(
             "truncated_sections": [],
             "context_block": "",
         }
+        if reason:
+            out["abstain_reason"] = reason
+        return out
 
     if not effective_prompt:
         return _empty()
@@ -1439,6 +2429,7 @@ def run_user_prompt(
         sstate = read_session_state(ws, sid)
         sstate["optout"] = True
         sstate["dirty_since"] = None
+        sstate["deferred_receipt_reminder"] = None
         write_session_state(ws, sid, sstate)
         return _empty(optout=True)
 
@@ -1449,20 +2440,47 @@ def run_user_prompt(
         "peer",
         "coordinator",
     }:
-        return _empty()
-
-    stripped = effective_prompt.strip()
-    if len(stripped) < 8 or _TRIVIAL_PROMPT_RE.match(stripped):
-        return _empty()
-
-    rule_matched = len(stripped) <= _RULE_PROMPT_MAX_CHARS and bool(_RULE_PROMPT_RE.search(effective_prompt))
-    recall_matched = bool(_RECALL_PROMPT_RE.search(effective_prompt))
+        return _empty(reason="synthetic")
 
     tok = TiktokenCounter("cl100k_base")
     parts: list[str] = []
     used_tokens = 0
     recalled_items: list[dict[str, Any]] = []
     truncated: list[dict[str, Any]] = []
+    scoped_ids: list[str] = []
+
+    # Deliver any deferred Claude receipt reminder queued from previous Stop (`EXOMIND_RECEIPT_REMINDER=context`)
+    sstate = read_session_state(ws, sid)
+    deferred_msg = sstate.get("deferred_receipt_reminder")
+    if isinstance(deferred_msg, str) and deferred_msg.strip():
+        sstate["deferred_receipt_reminder"] = None
+        write_session_state(ws, sid, sstate)
+        rem_text = f"Reminder from the previous turn: {deferred_msg.strip()}"
+        parts.append(rem_text)
+        used_tokens += tok.count_tokens(rem_text)
+
+    stripped = effective_prompt.strip()
+    if len(stripped) < 8 or _TRIVIAL_PROMPT_RE.match(stripped):
+        if parts:
+            ctx = sanitize_hook_output("\n\n".join(parts))
+            return {
+                "project": ws.dialogue_id,
+                "triggered": True,
+                "optout": False,
+                "rule_reminder": False,
+                "recalled_count": 0,
+                "scoped_rules": [],
+                "tokens_used": used_tokens,
+                "truncated_sections": truncated,
+                "context_block": ctx,
+            }
+        return _empty(reason="trivial")
+
+    rule_matched = len(stripped) <= _RULE_PROMPT_MAX_CHARS and bool(_RULE_PROMPT_RE.search(effective_prompt))
+    recall_matched = bool(_RECALL_PROMPT_RE.search(effective_prompt))
+    continuity_matched = is_continuity_query(effective_prompt)
+    reference_only = is_reference_only_prompt(effective_prompt)
+    topicless = is_topicless_prompt(effective_prompt)
 
     if rule_matched:
         if ws.profile.language == "tr":
@@ -1481,7 +2499,6 @@ def run_user_prompt(
         used_tokens += tok.count_tokens(reminder)
 
     # Path-scoped rules for files the prompt names explicitly (once per session)
-    scoped_ids: list[str] = []
     prompt_paths: list[str] = []
     for raw in extract_prompt_paths(effective_prompt):
         norm = _normalize_touched_file(ws, raw)
@@ -1489,15 +2506,94 @@ def run_user_prompt(
             prompt_paths.append(norm)
     if prompt_paths:
         try:
-            scoped_block, scoped_ids = deliver_scoped_rules(ws, sid, prompt_paths)
+            scoped_block, pids = deliver_scoped_rules(ws, sid, prompt_paths)
         except Exception:
-            scoped_block, scoped_ids = "", []
+            scoped_block, pids = "", []
         if scoped_block:
             parts.append(scoped_block)
             used_tokens += tok.count_tokens(scoped_block)
+            scoped_ids.extend(pids)
+
+    # Project-scoped rules ([kapsam: <proje>] + project Kurallar.md/Rules.md) when prompt names a vault project
+    mentioned_project = resolve_active_project_name(ws, query=effective_prompt)
+    if mentioned_project:
+        try:
+            proj_block, proj_ids = deliver_project_scoped_rules(ws, sid, mentioned_project)
+        except Exception:
+            proj_block, proj_ids = "", []
+        if proj_block:
+            parts.append(proj_block)
+            used_tokens += tok.count_tokens(proj_block)
+            scoped_ids.extend(proj_ids)
+
+    # Continuity routing: inject compact Last-Session Handoff + compact Active Threads, skip random FTS/MCDM
+    if continuity_matched:
+        rem_budget = max(0, budget - used_tokens)
+        if rem_budget >= 24:
+            cont_parts: list[str] = []
+            if ws.last_session_path.exists():
+                _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8-sig"))
+                if cards:
+                    h_snip, h_om = _truncate_with_marker(tok, cards[0][1], min(140, rem_budget), hint="read Last-Session.md")
+                    if h_om:
+                        truncated.append({"section": "handoff", "reason": "token_budget", "omitted": h_om})
+                    if h_snip:
+                        cont_parts.append(f"### Latest Session Handoff\n{h_snip}")
+            threads_body, _n_open = render_open_threads_compact(ws)
+            if threads_body:
+                t_budget = max(24, rem_budget - tok.count_tokens("\n\n".join(cont_parts)))
+                t_snip, t_om = _truncate_with_marker(tok, threads_body, min(140, t_budget), hint="exomind threads")
+                if t_om:
+                    truncated.append({"section": "threads", "reason": "token_budget", "omitted": t_om})
+                if t_snip:
+                    cont_parts.append(f"### Active Threads\n{t_snip}")
+            for cp in cont_parts:
+                parts.append(cp)
+                used_tokens += tok.count_tokens(cp)
+        context_block = sanitize_hook_output("\n\n".join(parts))
+        if len(context_block) > ceiling:
+            context_block, omitted = _truncate_chars_with_marker(context_block, ceiling, hint="read Last-Session.md")
+            truncated.append({"section": "context", "reason": "char_ceiling", "omitted": omitted})
+        return {
+            "project": ws.dialogue_id,
+            "triggered": bool(parts),
+            "optout": False,
+            "continuity_routed": True,
+            "rule_reminder": rule_matched,
+            "recalled_count": 0,
+            "scoped_rules": scoped_ids,
+            "tokens_used": used_tokens,
+            "truncated_sections": truncated,
+            "context_block": context_block,
+        }
+
+    # Topicless / reference-only abstention: do not launch a new random topic search
+    if reference_only or topicless:
+        # Check whether an active 20-minute topic anchor exists (kept without triggering a fresh search)
+        anchor_at = sstate.get("topic_anchor_at")
+        if anchor_at is not None and (time.time() - float(anchor_at)) > _TOPIC_ANCHOR_TTL_SECONDS:
+            sstate["topic_anchor_ids"] = []
+            sstate["topic_anchor_at"] = None
+            write_session_state(ws, sid, sstate)
+        context_block = sanitize_hook_output("\n\n".join(parts))
+        if len(context_block) > ceiling:
+            context_block, omitted = _truncate_chars_with_marker(context_block, ceiling, hint="exomind recall")
+            truncated.append({"section": "context", "reason": "char_ceiling", "omitted": omitted})
+        return {
+            "project": ws.dialogue_id,
+            "triggered": bool(parts),
+            "optout": False,
+            "abstain_reason": "reference_only" if reference_only else "topicless",
+            "rule_reminder": rule_matched,
+            "recalled_count": 0,
+            "scoped_rules": scoped_ids,
+            "tokens_used": used_tokens,
+            "truncated_sections": truncated,
+            "context_block": context_block,
+        }
 
     rem_budget = max(0, budget - used_tokens)
-    if rem_budget >= 24:
+    if rem_budget >= 24 and (time.monotonic() - started_mono) < HOOK_BUDGET:
         recall_budget = min(220, rem_budget)
         sstate = read_session_state(ws, sid)
         delivered = set(sstate.get("delivered_ids", []))
@@ -1519,11 +2615,27 @@ def run_user_prompt(
 
         new_cards: list[MemoryCard] = []
         vault_hits: list[Any] = []
-        if recall_matched or fts_ids:
+        if (recall_matched or fts_ids) and (time.monotonic() - started_mono) < HOOK_BUDGET:
             dec = ws.recall(effective_prompt, arm_id="arm5", budget_total=recall_budget, max_rule_tokens=0)
             b_map = {b.card_id: b for b in dec.ranked_breakdowns}
-            for c in dec.selected_cards:
-                if c.card_id in delivered:
+            raw_candidates = [c for c in dec.selected_cards if c.card_id not in delivered]
+            vault_hits = list(dec.vault_hits)
+            long_terms = (
+                _select_long_paste_terms(
+                    effective_prompt,
+                    [c.text for c in raw_candidates] + [f"{vh.path} {vh.title} {vh.snippet}" for vh in vault_hits],
+                )
+                if len(effective_prompt) > LONG_PASTE_CHARS
+                else None
+            )
+            for c in raw_candidates:
+                if not _passes_lexical_overlap_gate(
+                    effective_prompt,
+                    c.text,
+                    card_id=c.card_id,
+                    recall_matched=recall_matched,
+                    long_paste_terms=long_terms,
+                ):
                     continue
                 b = b_map.get(c.card_id)
                 if recall_matched:
@@ -1532,16 +2644,39 @@ def run_user_prompt(
                     (c.card_id in fts_ids) or (not b.zero_seed_fallback and b.c_graph > 0.0)
                 ):
                     new_cards.append(c)
-            vault_hits = list(dec.vault_hits)
-        else:
+        elif (time.monotonic() - started_mono) < HOOK_BUDGET:
             try:
                 from exomind.vault_index import search_vault_docs
 
-                vault_hits = search_vault_docs(ws, effective_prompt, limit=2)
+                vault_hits = search_vault_docs(ws, effective_prompt, limit=4)
             except Exception:
                 vault_hits = []
+            long_terms = (
+                _select_long_paste_terms(
+                    effective_prompt,
+                    [f"{vh.path} {vh.title} {vh.snippet}" for vh in vault_hits],
+                )
+                if len(effective_prompt) > LONG_PASTE_CHARS
+                else None
+            )
+        else:
+            long_terms = None
 
-        new_vault_hits = [vh for vh in vault_hits[:2] if vh.path not in delivered]
+        new_vault_hits = []
+        for vh in vault_hits:
+            if vh.path in delivered:
+                continue
+            vh_blob = f"{vh.path} {vh.title} {vh.snippet}"
+            if not _passes_lexical_overlap_gate(
+                effective_prompt,
+                vh_blob,
+                recall_matched=recall_matched,
+                long_paste_terms=long_terms,
+            ):
+                continue
+            new_vault_hits.append(vh)
+            if len(new_vault_hits) >= 2:
+                break
 
         lines: list[str] = []
         newly_delivered: list[str] = []
@@ -1568,9 +2703,12 @@ def run_user_prompt(
                     if item_id not in merged_delivered:
                         merged_delivered.append(item_id)
                 sstate["delivered_ids"] = merged_delivered[-_MAX_DELIVERED_IDS:]
+                # Record 20-minute topic anchor for concrete turns
+                sstate["topic_anchor_ids"] = newly_delivered[:10]
+                sstate["topic_anchor_at"] = time.time()
                 write_session_state(ws, sid, sstate)
 
-    context_block = "\n\n".join(parts)
+    context_block = sanitize_hook_output("\n\n".join(parts))
     if len(context_block) > ceiling:
         context_block, omitted = _truncate_chars_with_marker(context_block, ceiling, hint="exomind recall")
         truncated.append({"section": "context", "reason": "char_ceiling", "omitted": omitted})
@@ -1717,7 +2855,7 @@ def _should_block_stop(
         return False, ""
 
     if harness == "antigravity":
-        if is_antigravity_nonhuman_turn(payload):
+        if is_antigravity_nonhuman_turn(payload, event="Stop"):
             return False, ""
         if payload.get("fullyIdle") is False:
             return False, ""
@@ -1741,6 +2879,20 @@ def _should_block_stop(
         return False, ""
 
     dirty_since = sstate.get("dirty_since")
+    if dirty_since is None and harness in ("claude", "antigravity"):
+        from exomind.shell_edits import detect_shell_markdown_edit
+
+        shell_hit = detect_shell_markdown_edit(payload, ws, harness=harness)
+        if shell_hit is not None:
+            dirty_since = float(shell_hit["at"])
+            sstate["dirty_since"] = dirty_since
+            merged_edited = list(sstate.get("edited_files", []))
+            for rel in shell_hit.get("files", []):
+                if rel not in merged_edited:
+                    merged_edited.append(rel)
+            sstate["edited_files"] = merged_edited[-_MAX_SESSION_TOUCHED_FILES:]
+            write_session_state(ws, sid, sstate)
+
     if dirty_since is None:
         return False, ""
 
@@ -1752,20 +2904,28 @@ def _should_block_stop(
     if reminded_at is not None and float(reminded_at) >= float(dirty_since):
         return False, ""
 
-    # Record one-shot lock BEFORE emitting block
-    sstate["reminded_at"] = time.time()
-    write_session_state(ws, sid, sstate)
-
     edited = list(sstate.get("edited_files") or read_session_touched(ws).get("files", []))
     files_preview = ", ".join(edited[:5]) if edited else "edited workspace files"
     if len(edited) > 5:
         files_preview += f", +{len(edited) - 5} more"
+    sid_arg = f" --session-id {sid}" if sid and sid != "default" else ""
     reason = (
         f"ExoMind Stop Gate: Files were edited in this session ({files_preview}) without a recorded "
         "handoff receipt. Before finishing, run "
-        '`exomind hook session-end --summary "<what changed and why>" --decision "<key decision>" --file <path>` '
-        "(or ignore if this was a trivial non-handoff edit)."
+        f'`exomind hook session-end{sid_arg} --summary "<what changed and why>" --decision "<key decision>" --file <path>` '
+        f'(or `exomind receipt{sid_arg} --summary "<result>"`; ignore if trivial).'
     )
+
+    # Deferred context mode on Claude (`EXOMIND_RECEIPT_REMINDER=context`): surface on next UserPromptSubmit
+    if harness == "claude" and os.environ.get("EXOMIND_RECEIPT_REMINDER", "").strip().lower() == "context":
+        sstate["reminded_at"] = time.time()
+        sstate["deferred_receipt_reminder"] = reason
+        write_session_state(ws, sid, sstate)
+        return False, ""
+
+    # Record one-shot lock BEFORE emitting block
+    sstate["reminded_at"] = time.time()
+    write_session_state(ws, sid, sstate)
     return True, reason
 
 
@@ -1909,6 +3069,27 @@ def run_post_tool(
         except Exception:
             scoped_block, scoped_ids = ("", [])
 
+    # PostToolUse continuity hygiene warning when Last-Session.md or Threads.md was edited directly
+    hygiene_warn = ""
+    try:
+        ls_res = ws.last_session_path.resolve()
+        th_res = ws.threads_path.resolve()
+        touched_continuity = False
+        for raw in candidates:
+            p = Path(raw)
+            rp = p.resolve() if p.is_absolute() else (ws.project_root / p).resolve()
+            if rp == ls_res or rp == th_res:
+                touched_continuity = True
+                break
+        if touched_continuity:
+            hyg = measure_continuity_hygiene(ws)
+            if hyg.get("over_limit") and hyg.get("notice"):
+                hygiene_warn = str(hyg["notice"]).strip()
+    except Exception:
+        hygiene_warn = ""
+
+    combined_ctx = "\n\n".join(p for p in (scoped_block, hygiene_warn) if p)
+
     return {
         "project": ws.dialogue_id,
         "session_id": state_touched.get("session_id"),
@@ -1916,7 +3097,8 @@ def run_post_tool(
         "added_count": added,
         "files": state_touched["files"],
         "scoped_rules": scoped_ids,
-        "context_block": scoped_block,
+        "hygiene_notice": hygiene_warn or None,
+        "context_block": sanitize_hook_output(combined_ctx),
     }
 
 
@@ -1977,14 +3159,21 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
 
 
 def _load_json_dict(path: Path) -> dict[str, Any]:
-    """Safely load a JSON object from ``path``, returning ``{}`` on missing/corrupt/non-dict content."""
+    """Safely load a JSON object from ``path`` (UTF-8 BOM tolerant), returning ``{}`` on missing/corrupt/non-dict."""
     if not path.exists():
         return {}
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
         return loaded if isinstance(loaded, dict) else {}
     except Exception:
         return {}
+
+
+def _platform_hook_timeout(event_name: str) -> int:
+    """Platform-safe hook timeout: 3s for SessionEnd, 20s on Windows / 5s on POSIX for other events."""
+    if event_name == "SessionEnd":
+        return 3
+    return 20 if os.name == "nt" else 5
 
 
 def _upsert_hooks_json(
@@ -1993,6 +3182,7 @@ def _upsert_hooks_json(
     *,
     timeout: int | None = None,
     extra_handler_fields: dict[str, dict[str, Any]] | None = None,
+    event_timeouts: dict[str, int] | None = None,
 ) -> str:
     """Idempotently upsert ExoMind hook entries into a Claude/Codex ``hooks`` JSON file.
 
@@ -2012,6 +3202,7 @@ def _upsert_hooks_json(
         if not isinstance(entries, list):
             entries = []
             hooks[event_name] = entries
+        ev_timeout = (event_timeouts or {}).get(event_name, timeout)
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -2024,14 +3215,14 @@ def _upsert_hooks_json(
                 if "exomind hook" in str(h.get("command", "")):
                     h["type"] = "command"
                     h["command"] = cmd
-                    if timeout is not None:
-                        h["timeout"] = timeout
+                    if ev_timeout is not None:
+                        h["timeout"] = ev_timeout
                     h.update((extra_handler_fields or {}).get(event_name, {}))
                     entry["matcher"] = matcher
                     return
         handler: dict[str, Any] = {"type": "command", "command": cmd}
-        if timeout is not None:
-            handler["timeout"] = timeout
+        if ev_timeout is not None:
+            handler["timeout"] = ev_timeout
         handler.update((extra_handler_fields or {}).get(event_name, {}))
         entries.append({"matcher": matcher, "hooks": [handler]})
 
@@ -2092,20 +3283,22 @@ def _install_claude_hooks(
     lang: str,
 ) -> list[dict[str, str]]:
     settings_path = base_dir / ".claude" / "settings.json"
+    claude_events = [
+        ("SessionStart", f"{cli_cmd} hook session-start{proj_flag} --harness claude", ""),
+        ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag} --harness claude", ""),
+        (
+            "PostToolUse",
+            f"{cli_cmd} hook post-tool{proj_flag} --harness claude",
+            "Edit|Write|MultiEdit|NotebookEdit",
+        ),
+        ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag} --harness claude", ""),
+        ("Stop", f"{cli_cmd} hook stop{proj_flag} --harness claude", ""),
+        ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag} --harness claude", ""),
+    ]
     _upsert_hooks_json(
         settings_path,
-        [
-            ("SessionStart", f"{cli_cmd} hook session-start{proj_flag} --harness claude", ""),
-            ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag} --harness claude", ""),
-            (
-                "PostToolUse",
-                f"{cli_cmd} hook post-tool{proj_flag} --harness claude",
-                "Edit|Write|MultiEdit|NotebookEdit",
-            ),
-            ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag} --harness claude", ""),
-            ("Stop", f"{cli_cmd} hook stop{proj_flag} --harness claude", ""),
-            ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag} --harness claude", ""),
-        ],
+        claude_events,
+        event_timeouts={ev: _platform_hook_timeout(ev) for ev, _, _ in claude_events},
     )
 
     claude_md = base_dir / "CLAUDE.md"
@@ -2126,27 +3319,36 @@ def _install_codex_hooks(
     md_status = _upsert_marked_block(agents_md, _protocol_markdown(lang, "exomind", proj_flag))
 
     hooks_path = base_dir / ".codex" / "hooks.json"
+    codex_events = [
+        ("SessionStart", f"{cli_cmd} hook session-start{proj_flag} --harness codex", ""),
+        ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag} --harness codex", ""),
+        (
+            "PostToolUse",
+            f"{cli_cmd} hook post-tool{proj_flag} --harness codex",
+            "Edit|Write|apply_patch|MultiEdit|NotebookEdit",
+        ),
+        ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag} --harness codex", ""),
+        ("Stop", f"{cli_cmd} hook stop{proj_flag} --harness codex", ""),
+        ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag} --harness codex", ""),
+    ]
+    has_path_cmd = ("/" in cli_cmd) or ("\\" in cli_cmd)
+    extra_fields: dict[str, dict[str, Any]] = {}
+    for ev, cmd, _matcher in codex_events:
+        ef: dict[str, Any] = {}
+        if ev in ("SessionStart", "UserPromptSubmit", "PostToolUse", "PreCompact"):
+            ef["additionalContextLimit"] = 0
+        if os.name == "nt" and has_path_cmd:
+            ef["commandWindows"] = cmd
+        if ef:
+            extra_fields[ev] = ef
+
     hooks_status = _upsert_hooks_json(
         hooks_path,
-        [
-            ("SessionStart", f"{cli_cmd} hook session-start{proj_flag} --harness codex", ""),
-            ("UserPromptSubmit", f"{cli_cmd} hook user-prompt{proj_flag} --harness codex", ""),
-            (
-                "PostToolUse",
-                f"{cli_cmd} hook post-tool{proj_flag} --harness codex",
-                "Edit|Write|apply_patch|MultiEdit|NotebookEdit",
-            ),
-            ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag} --harness codex", ""),
-            ("Stop", f"{cli_cmd} hook stop{proj_flag} --harness codex", ""),
-            ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag} --harness codex", ""),
-        ],
-        timeout=5,
+        codex_events,
+        event_timeouts={ev: _platform_hook_timeout(ev) for ev, _, _ in codex_events},
         # Codex clips hook context at ~2,500 tokens by default; 0 = deliver in full. ExoMind already
         # bounds its own output (memory_policy.HARNESS_CONTEXT_CHAR_CEILINGS["codex"]).
-        extra_handler_fields={
-            ev: {"additionalContextLimit": 0}
-            for ev in ("SessionStart", "UserPromptSubmit", "PostToolUse", "PreCompact")
-        },
+        extra_handler_fields=extra_fields,
     )
 
     config_toml = base_dir / ".codex" / "config.toml"
@@ -2398,7 +3600,7 @@ export const ExoMindPlugin = async ({{ directory }}) => {{
       const toolName = String(input?.tool || input?.name || "");
       if (!/edit|write|patch/i.test(toolName)) return;
       const toolInput = input?.args || output?.args || input?.input || {{}};
-      runExoMindJson(["hook", "post-tool", "--harness", "opencode"], workDir, {{
+      const res = runExoMindJson(["hook", "post-tool", "--harness", "opencode"], workDir, {{
         session_id: sid,
         tool_name: toolName,
         tool_input: toolInput,
@@ -2406,11 +3608,151 @@ export const ExoMindPlugin = async ({{ directory }}) => {{
         cwd: workDir,
         hook_event_name: "PostToolUse",
       }});
+      const ctx = extractAdditionalContext(res);
+      if (ctx) queueSystemInject(sid, ctx);
     }},
   }};
 }};
 
-export default ExoMindPlugin;
+// OpenCode 2.x setup(ctx) API alongside 1.x server export
+async function setup(ctx) {{
+  const workDir = ctx?.location?.directory || ctx?.directory || process.cwd();
+  const childSessions = new Set();
+  const startedSessions = new Set();
+  const pendingSystemInjects = new Map();
+
+  function queueSystemInject(sid, text) {{
+    if (!text) return;
+    const prev = pendingSystemInjects.get(sid) || [];
+    prev.push(text);
+    pendingSystemInjects.set(sid, prev);
+  }}
+
+  async function isChild(sid) {{
+    if (!sid) return false;
+    if (childSessions.has(sid)) return true;
+    try {{
+      const session = await ctx?.session?.get?.({{ sessionID: sid }});
+      if (session?.parentID) {{
+        childSessions.add(sid);
+        return true;
+      }}
+    }} catch (_err) {{}}
+    return false;
+  }}
+
+  const hook = async (reg) => {{
+    try {{
+      await reg();
+    }} catch (_err) {{}}
+  }};
+
+  await hook(() =>
+    ctx.session.hook("prompt", async (event) => {{
+      const sid = event?.sessionID;
+      if (!sid || (await isChild(sid))) return;
+      const text = typeof event?.prompt?.text === "string" ? event.prompt.text.trim() : "";
+      if (!startedSessions.has(sid)) {{
+        startedSessions.add(sid);
+        const startRes = runExoMindJson(["hook", "session-start", "--harness", "opencode"], workDir, {{
+          session_id: sid,
+          prompt: text,
+          cwd: workDir,
+          hook_event_name: "SessionStart",
+        }});
+        queueSystemInject(sid, extractAdditionalContext(startRes));
+        return;
+      }}
+      if (text) {{
+        const upRes = runExoMindJson(["hook", "user-prompt", "--harness", "opencode"], workDir, {{
+          session_id: sid,
+          prompt: text,
+          cwd: workDir,
+          hook_event_name: "UserPromptSubmit",
+        }});
+        queueSystemInject(sid, extractAdditionalContext(upRes));
+      }}
+    }})
+  );
+
+  await hook(() =>
+    ctx.session.hook("context", async (event) => {{
+      const sid = event?.sessionID;
+      if (!sid || (await isChild(sid)) || !Array.isArray(event?.system)) return;
+      const queued = pendingSystemInjects.get(sid);
+      if (queued && queued.length) {{
+        for (const chunk of queued) event.system.push({{ type: "text", text: chunk }});
+        pendingSystemInjects.delete(sid);
+      }}
+    }})
+  );
+
+  await hook(() =>
+    ctx.tool.hook("execute.after", async (event) => {{
+      const sid = event?.sessionID;
+      if (!sid || (await isChild(sid)) || event?.status === "error") return;
+      const toolName = String(event?.tool || "");
+      if (!/edit|write|patch/i.test(toolName)) return;
+      const res = runExoMindJson(["hook", "post-tool", "--harness", "opencode"], workDir, {{
+        session_id: sid,
+        tool_name: toolName,
+        tool_input: event?.args || {{}},
+        cwd: workDir,
+        hook_event_name: "PostToolUse",
+      }});
+      const ctxText = extractAdditionalContext(res);
+      if (ctxText) queueSystemInject(sid, ctxText);
+    }})
+  );
+
+  await hook(() =>
+    ctx.session.hook("compaction", async (event) => {{
+      const sid = event?.sessionID;
+      if (!sid || (await isChild(sid))) return;
+      const res = runExoMindJson(["hook", "pre-compact", "--harness", "opencode"], workDir, {{
+        session_id: sid,
+        cwd: workDir,
+        hook_event_name: "PreCompact",
+      }});
+      queueSystemInject(sid, extractAdditionalContext(res));
+    }})
+  );
+
+  const controller = new AbortController();
+  (async () => {{
+    try {{
+      for await (const event of ctx.event.subscribe({{ signal: controller.signal }})) {{
+        const sid = event?.data?.sessionID;
+        if (!sid) continue;
+        if (event?.type === "session.deleted") {{
+          pendingSystemInjects.delete(sid);
+          startedSessions.delete(sid);
+          childSessions.delete(sid);
+          runExoMindJson(["hook", "session-end", "--harness", "opencode"], workDir, {{
+            session_id: sid,
+            cwd: workDir,
+            hook_event_name: "SessionEnd",
+          }});
+        }}
+      }}
+    }} catch (_err) {{}}
+  }})();
+
+  return async () => {{
+    controller.abort();
+    for (const sid of [...startedSessions]) {{
+      runExoMindJson(["hook", "session-end", "--harness", "opencode"], workDir, {{
+        session_id: sid,
+        cwd: workDir,
+        hook_event_name: "SessionEnd",
+      }});
+    }}
+    startedSessions.clear();
+    pendingSystemInjects.clear();
+  }};
+}}
+
+export default {{ id: "exomind", server: ExoMindPlugin, setup }};
 """
     js_path.write_text(content, encoding="utf-8")
     return [{"agent": "opencode", "file": str(js_path), "status": "configured"}]
@@ -2442,6 +3784,11 @@ import sys
 LOGGER = logging.getLogger(__name__)
 HOOK_TIMEOUT = 20 if os.name == "nt" else 6
 PROJECT_ARGS = {proj_args_lit}
+UNATTENDED_PLATFORMS = frozenset({{
+    "a2a", "cron", "telegram", "discord", "slack", "whatsapp", "signal", "matrix", "email", "sms", "webhook"
+}})
+REMINDER_EVERY = 15
+_SESSION_TURNS: dict[str, dict[str, object]] = {{}}
 
 
 def _resolve_exomind_argv(action: str) -> list[str]:
@@ -2474,7 +3821,7 @@ def _run_exomind_hook(action: str, payload: dict, cwd: str | None = None) -> str
         LOGGER.warning("ExoMind Hermes hook exited with status %s", completed.returncode)
         return ""
     try:
-        data = json.loads(completed.stdout or "{{}}")
+        data = json.loads((completed.stdout or "{{}}").lstrip("\\ufeff"))
     except ValueError:
         LOGGER.warning("ExoMind Hermes hook returned invalid JSON")
         return ""
@@ -2508,37 +3855,52 @@ def register(ctx) -> None:
         session_id = kw.get("session_id")
         if not isinstance(session_id, str) or not session_id.strip():
             return None
+        sid = session_id.strip()
         is_first = bool(kw.get("is_first_turn"))
         prompt = kw.get("user_message") if isinstance(kw.get("user_message"), str) else ""
+        platform = str(kw.get("platform") or getattr(ctx, "platform", "") or "").strip().lower()
+        info = _SESSION_TURNS.setdefault(sid, {{"turns": 0, "platform": platform}})
+        if platform and not info.get("platform"):
+            info["platform"] = platform
+        turns = int(info.get("turns") or 0) + 1
+        info["turns"] = turns
+        eff_platform = str(info.get("platform") or platform)
         cwd = _resolve_cwd(ctx, kw)
         action = "session-start" if is_first else "user-prompt"
         event_name = "SessionStart" if is_first else "UserPromptSubmit"
-        text = _run_exomind_hook(
-            action,
-            {{
-                "hook_event_name": event_name,
-                "session_id": session_id.strip(),
-                "prompt": prompt,
-                "cwd": cwd,
-            }},
-            cwd=cwd,
-        )
+        payload = {{
+            "hook_event_name": event_name,
+            "session_id": sid,
+            "prompt": prompt,
+            "cwd": cwd,
+        }}
+        if eff_platform:
+            payload["platform"] = eff_platform
+        text = _run_exomind_hook(action, payload, cwd=cwd)
+        if turns % REMINDER_EVERY == 0 and eff_platform not in UNATTENDED_PLATFORMS:
+            nudge = (
+                "[ExoMind] Turn " + str(turns) + ". If meaningful work finished, record a handoff receipt with "
+                '`exomind receipt --session-id ' + sid + ' --summary "<what changed and why>"`.'
+            )
+            text = (text + "\\n\\n" + nudge) if text else nudge
         return {{"context": text}} if text else None
 
     def on_session_finalize(**kw):
         session_id = kw.get("session_id")
         if not isinstance(session_id, str) or not session_id.strip():
             return None
+        sid = session_id.strip()
+        info = _SESSION_TURNS.pop(sid, {{}})
+        platform = str(kw.get("platform") or info.get("platform") or "").strip().lower()
         cwd = _resolve_cwd(ctx, kw)
-        _run_exomind_hook(
-            "session-end",
-            {{
-                "hook_event_name": "SessionEnd",
-                "session_id": session_id.strip(),
-                "cwd": cwd,
-            }},
-            cwd=cwd,
-        )
+        payload = {{
+            "hook_event_name": "SessionEnd",
+            "session_id": sid,
+            "cwd": cwd,
+        }}
+        if platform:
+            payload["platform"] = platform
+        _run_exomind_hook("session-end", payload, cwd=cwd)
         return None
 
     ctx.register_hook("pre_llm_call", pre_llm_call)
@@ -2629,20 +3991,28 @@ def _install_antigravity_hooks(
     hooks_path.parent.mkdir(parents=True, exist_ok=True)
     if hooks_path.exists():
         try:
-            loaded = json.loads(hooks_path.read_text(encoding="utf-8"))
+            loaded = json.loads(hooks_path.read_text(encoding="utf-8-sig"))
             data: dict[str, Any] = loaded if isinstance(loaded, dict) else {}
         except Exception:
             data = {}
     else:
         data = {}
 
+    ag_timeout = _platform_hook_timeout("PreInvocation")
     existed = "exomind" in data
     data["exomind"] = {
-        "PreInvocation": [
+        "SessionStart": [
             {
                 "type": "command",
                 "command": f"{cli_cmd} hook session-start{proj_flag} --harness antigravity",
-                "timeout": 5,
+                "timeout": ag_timeout,
+            }
+        ],
+        "PreInvocation": [
+            {
+                "type": "command",
+                "command": f"{cli_cmd} hook pre-invocation{proj_flag} --harness antigravity",
+                "timeout": ag_timeout,
             }
         ],
         "PostToolUse": [
@@ -2652,7 +4022,7 @@ def _install_antigravity_hooks(
                     {
                         "type": "command",
                         "command": f"{cli_cmd} hook post-tool{proj_flag} --harness antigravity",
-                        "timeout": 5,
+                        "timeout": ag_timeout,
                     }
                 ],
             }
@@ -2661,7 +4031,7 @@ def _install_antigravity_hooks(
             {
                 "type": "command",
                 "command": f"{cli_cmd} hook stop{proj_flag} --harness antigravity",
-                "timeout": 5,
+                "timeout": ag_timeout,
             }
         ],
     }
@@ -2860,7 +4230,7 @@ def _remove_exomind_from_hooks_json(path: Path, *, delete_when_empty: bool) -> s
     if not path.exists():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:
         return None
     if not isinstance(data, dict):
@@ -3030,7 +4400,7 @@ def detect_installed_hooks(base_dir: Path | str) -> dict[str, bool]:
     antigravity_hooks_path = root / ".agents" / "hooks.json"
     if antigravity_hooks_path.exists():
         try:
-            ag_data = json.loads(antigravity_hooks_path.read_text(encoding="utf-8"))
+            ag_data = json.loads(antigravity_hooks_path.read_text(encoding="utf-8-sig"))
             antigravity_hooks_ok = isinstance(ag_data, dict) and isinstance(ag_data.get("exomind"), dict)
         except Exception:
             antigravity_hooks_ok = False
@@ -3233,7 +4603,7 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
     antigravity_hooks = root / ".agents" / "hooks.json"
     if antigravity_hooks.exists():
         try:
-            ag_data = json.loads(antigravity_hooks.read_text(encoding="utf-8"))
+            ag_data = json.loads(antigravity_hooks.read_text(encoding="utf-8-sig"))
         except Exception:
             ag_data = None
         exo_block = ag_data.get("exomind") if isinstance(ag_data, dict) else None

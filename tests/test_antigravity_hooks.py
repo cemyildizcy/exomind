@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,14 +76,22 @@ def test_install_antigravity_hooks_schema_and_key_preservation(tmp_path: Path) -
     assert "custom-guard" in data
     assert data["custom-guard"]["PreInvocation"][0]["command"] == "echo hi"
 
+    expected_timeout = 20 if os.name == "nt" else 5
     exo = data["exomind"]
-    # PreInvocation: flat array (no matcher/hooks wrapper)
+    # SessionStart + PreInvocation: flat arrays (no matcher/hooks wrapper)
+    assert isinstance(exo["SessionStart"], list) and len(exo["SessionStart"]) == 1
+    ss = exo["SessionStart"][0]
+    assert "matcher" not in ss and "hooks" not in ss
+    assert ss["type"] == "command"
+    assert "hook session-start --project agtest --harness antigravity" in ss["command"]
+    assert ss["timeout"] == expected_timeout
+
     assert isinstance(exo["PreInvocation"], list) and len(exo["PreInvocation"]) == 1
     pre = exo["PreInvocation"][0]
     assert "matcher" not in pre and "hooks" not in pre
     assert pre["type"] == "command"
-    assert "hook session-start --project agtest --harness antigravity" in pre["command"]
-    assert pre["timeout"] == 5
+    assert "hook pre-invocation --project agtest --harness antigravity" in pre["command"]
+    assert pre["timeout"] == expected_timeout
 
     # PostToolUse: grouped array with matcher + hooks
     assert isinstance(exo["PostToolUse"], list) and len(exo["PostToolUse"]) == 1
@@ -91,7 +100,7 @@ def test_install_antigravity_hooks_schema_and_key_preservation(tmp_path: Path) -
     assert isinstance(ptu["hooks"], list) and len(ptu["hooks"]) == 1
     assert ptu["hooks"][0]["type"] == "command"
     assert "hook post-tool --project agtest --harness antigravity" in ptu["hooks"][0]["command"]
-    assert ptu["hooks"][0]["timeout"] == 5
+    assert ptu["hooks"][0]["timeout"] == expected_timeout
 
     # Stop: flat array (no matcher/hooks wrapper)
     assert isinstance(exo["Stop"], list) and len(exo["Stop"]) == 1
@@ -99,7 +108,7 @@ def test_install_antigravity_hooks_schema_and_key_preservation(tmp_path: Path) -
     assert "matcher" not in stp and "hooks" not in stp
     assert stp["type"] == "command"
     assert "hook stop --project agtest --harness antigravity" in stp["command"]
-    assert stp["timeout"] == 5
+    assert stp["timeout"] == expected_timeout
 
 
 def test_session_start_antigravity_dedup_and_edge_cases(tmp_path: Path) -> None:
