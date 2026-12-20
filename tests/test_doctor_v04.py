@@ -7,6 +7,7 @@ from pathlib import Path
 
 from exomind.cli import main as cli_main
 from exomind.doctor import RULES_OPENING_BUDGET_CAP, run_doctor
+from exomind.onboarding import set_profile_value
 from exomind.hooks import install_agent_hooks
 from exomind.onboarding import ExoMindProfile, init_exomind_workspace
 from exomind.updater import migration_lock_path, read_version_state, write_version_state
@@ -109,9 +110,9 @@ def test_doctor_cleans_stale_migration_lock_on_fix(tmp_path: Path) -> None:
     assert rep_fixed["status"] == "healthy"
 
 
-def test_doctor_warns_when_rules_exceed_250_token_opening_cap(tmp_path: Path) -> None:
+def test_doctor_rule_lane_unlimited_by_default_and_warns_when_configured_lane_clips(tmp_path: Path) -> None:
     ws = _init_ws(tmp_path)
-    # Add verbose rules exceeding 250 tokens
+    # Add verbose rules exceeding the legacy 250-token cap
     for i in range(18):
         ws.remember(
             f"Rule {i}: Always validate incoming webhook signatures, enforce strict schema typing, "
@@ -119,12 +120,23 @@ def test_doctor_warns_when_rules_exceed_250_token_opening_cap(tmp_path: Path) ->
             force_rule=True,
         )
 
+    # v0.7.0: product rule lane is unlimited by default -> every rule is injected in full, no clipping
     rep = run_doctor(ws, tmp_path)
     hyg = rep["checks"]["hygiene"]
-    assert hyg["rules_budget_cap"] == RULES_OPENING_BUDGET_CAP
-    assert hyg["rules_tokens"] > RULES_OPENING_BUDGET_CAP
+    assert RULES_OPENING_BUDGET_CAP is None
+    assert hyg["rules_budget_cap"] is None
+    assert hyg["rules_tokens"] > 250
+    assert hyg["rules_clipped"] is False
+    assert hyg["rules_shown_in_full"] == hyg["rules_total"] >= 18
+    assert not any("Rule lane" in w for w in rep["warnings"])
+
+    # An explicitly configured lane that is too small is reported (with the overflow count)
+    set_profile_value(ws.profile, "rule_lane_tokens", 250)
+    rep = run_doctor(ws, tmp_path)
+    hyg = rep["checks"]["hygiene"]
+    assert hyg["rules_budget_cap"] == 250
     assert hyg["rules_clipped"] is True
-    assert any("250-token" in w for w in rep["warnings"])
+    assert any("Rule lane (<=250 tok" in w for w in rep["warnings"])
 
     # CLI doctor human output includes new fields
     out: list[str] = []

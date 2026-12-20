@@ -29,6 +29,13 @@ from exomind.hooks import (
     install_mcp_config,
 )
 from exomind.jev import probe_jev_status
+from exomind.memory_policy import (
+    DEFAULT_RULE_LANE_TOKENS,
+    HOOK_CONTEXT_CHAR_CEILING,
+    describe_rule_lane,
+    is_card_expired,
+    resolve_rule_lane_tokens,
+)
 from exomind.onboarding import (
     ExoMindWorkspace,
     _card_raw_rule_text,
@@ -55,7 +62,9 @@ from exomind.updater import (
     version_file_path,
 )
 
-RULES_OPENING_BUDGET_CAP = 250
+# Deprecated alias (<= v0.6.5 hard-coded 250). The product rule lane is configured per workspace via
+# ``profile.rule_lane_tokens`` (default None = unlimited); B_rule <= 250 remains the research invariant.
+RULES_OPENING_BUDGET_CAP = DEFAULT_RULE_LANE_TOKENS
 _CONFLICT_MARKER_RE = re.compile(r"^(<{7}|={7}|>{7})(?:\s|$)")
 
 
@@ -786,6 +795,15 @@ def run_doctor(
     if compact_recommended:
         warnings.append(f"Last-Session.md has {ls_cards_cnt} cards ({ls_chars} chars); compaction recommended.")
         recommendations.append("Run `exomind compact --keep 5` to safely archive older session cards.")
+    if "Threads.md" in hygiene_stats.get("over_limit", []):
+        warnings.append(
+            f"Threads.md has {hygiene_stats['open_threads_count']} open threads "
+            f"({hygiene_stats['threads_chars']} chars in Open Threads)."
+        )
+        recommendations.append(
+            "Run `exomind thread close --stale-days 14 --dry-run` (then without --dry-run) to close stale "
+            "threads, then `exomind compact` to archive Closed Threads."
+        )
 
     tok = TiktokenCounter("cl100k_base")
     rules_tokens = 0
@@ -795,13 +813,51 @@ def run_doctor(
             strip_superseded=True,
         )
         rules_tokens = tok.count_tokens(active_rules_body)
-    rules_clipped = rules_tokens > RULES_OPENING_BUDGET_CAP
+    rule_lane = resolve_rule_lane_tokens(ws.profile)
+    rule_lint: list[dict[str, Any]] = []
+    expired_cards: list[dict[str, Any]] = []
+    lane_full = lane_total = 0
+    rules_chars = 0
+    if sqlite_ok:
+        from exomind.hooks import collect_live_rules, render_rule_lane
+
+        try:
+            live_rules, _scoped = collect_live_rules(ws)
+            lane = render_rule_lane(
+                tok,
+                [_card_raw_rule_text(c) for c in live_rules],
+                char_budget=HOOK_CONTEXT_CHAR_CEILING - 400,
+                token_lane=rule_lane,
+            )
+            lane_full, lane_total, rules_chars = int(lane["full"]), int(lane["total"]), len(lane["block"])
+            rule_lint = ws.lint_rules()
+            expired_cards = [
+                {"card_id": c.card_id, "tier": c.tier.value, "expires_at": c.metadata.get("expires_at"), "text": c.text}
+                for c in ws.list_cards()
+                if is_card_expired(c)
+            ]
+        except Exception:
+            pass
+    rules_clipped = lane_total > lane_full
     if rules_clipped:
         warnings.append(
-            f"Rules.md is {rules_tokens} tokens (exceeds {RULES_OPENING_BUDGET_CAP}-token session-start M_rule cap); "
-            "lower rules may be truncated. Shorten rules or archive obsolete ones with `exomind forget`."
+            f"Rule lane ({describe_rule_lane(rule_lane)}, {HOOK_CONTEXT_CHAR_CEILING:,}-char hook ceiling) shows "
+            f"{lane_full}/{lane_total} rules in full at session start; the rest collapse into a compact index."
         )
-        recommendations.append("Shorten Rules.md or archive obsolete rules with `exomind forget` to stay under 250 tokens.")
+    if rule_lint:
+        recommendations.append(
+            f"{len(rule_lint)} rule(s) look like project status/knowledge rather than behavioural rules "
+            "(see `exomind rules lint`):"
+        )
+        for item in rule_lint[:10]:
+            recommendations.append(
+                f"  {item['card_id']} ({item['tokens']} tok; {', '.join(item['reasons'])}) -> `{item['command']}`"
+            )
+    if expired_cards:
+        warnings.append(
+            f"{len(expired_cards)} memory card(s) are past their expiry and hidden from recall; "
+            "archive them with `exomind compact --expired`."
+        )
 
     # 10. Optional Jev CLI Integration Check (non-fatal warning on fallback)
     jev_check = probe_jev_status(ws.profile)
@@ -846,8 +902,14 @@ def run_doctor(
                 "threads_chars": hygiene_stats["threads_chars"],
                 "open_threads_count": hygiene_stats["open_threads_count"],
                 "rules_tokens": rules_tokens,
-                "rules_budget_cap": RULES_OPENING_BUDGET_CAP,
+                "rules_budget_cap": rule_lane,
+                "rules_char_ceiling": HOOK_CONTEXT_CHAR_CEILING,
+                "rules_chars": rules_chars,
+                "rules_shown_in_full": lane_full,
+                "rules_total": lane_total,
                 "rules_clipped": rules_clipped,
+                "rule_lint": rule_lint,
+                "expired_cards": expired_cards,
                 "compact_recommended": compact_recommended,
             },
         },

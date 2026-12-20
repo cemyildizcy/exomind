@@ -181,7 +181,8 @@ def _format_import_summary_box(res: dict[str, object]) -> str:
 
     rules_n = int(res.get("rules_pinned", 0))  # type: ignore[arg-type]
     rule_tok = int(res.get("rule_tokens_used", 0))  # type: ignore[arg-type]
-    rule_cap = int(res.get("rule_token_cap", 250))  # type: ignore[arg-type]
+    raw_cap = res.get("rule_token_cap")
+    rule_cap = "unlimited" if raw_cap is None else str(int(raw_cap))  # type: ignore[arg-type]
     ctx_n = int(res.get("context_cards_indexed", 0))  # type: ignore[arg-type]
     dup_n = int(res.get("skipped_duplicates", 0))  # type: ignore[arg-type]
     raw_tok = int(res.get("raw_file_tokens", 0))  # type: ignore[arg-type]
@@ -367,16 +368,36 @@ def _cmd_status(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         obs_str = "on" if st["obsidian"] else "off"
         threads_text = ws.threads_path.read_text(encoding="utf-8", errors="replace") if ws.threads_path.exists() else ""
         open_threads = sum(1 for t in parse_threads(threads_text) if t.section == "open")
+        from exomind.hooks import read_last_injection
+        from exomind.mcp_server import MCP_TOOLS
+        from exomind.memory_policy import describe_rule_lane
+
+        lane_str = describe_rule_lane(st.get("rule_lane_tokens"))
         rows = [
             ("Workspace", f"{st['project_name']} ({st['project_slug']})"),
             ("Profile", f"user={st['user_name']} | agent={st['agent_name']} | lang={st['language']}"),
             ("Pinned Rules", f"{tc['rule']} active (CR=0.000)"),
             ("Memory Cards", f"{st['total_cards']} (rule={tc['rule']}, semantic={tc['semantic']}, episodic={tc['episodic']})"),
             ("Open Threads", f"{open_threads} open | Goals: {st['goals_count']}"),
-            ("Budget / MCP", "1,000 tok / <=250 rule lane | 12 MCP tools"),
+            ("Budget / MCP", f"1,000 tok + rule lane ({lane_str}) | {len(MCP_TOOLS)} MCP tools"),
             ("Integrations", f"obsidian={obs_str} | jev={jev_state}"),
             ("Path", str(st["workspace_dir"])),
         ]
+        last_inj = read_last_injection(ws)
+        if last_inj:
+            r_info = last_inj.get("rules") or {}
+            cut = [str(t.get("section")) for t in (last_inj.get("truncated_sections") or []) if isinstance(t, dict)]
+            rows.insert(
+                6,
+                (
+                    "Last Injection",
+                    f"{last_inj.get('hook', '?')} | rules {r_info.get('shown_in_full', 0)}/{r_info.get('total', 0)} full"
+                    f" | {last_inj.get('chars', 0):,}/{last_inj.get('char_ceiling', 0):,} chars"
+                    f" | truncated: {', '.join(dict.fromkeys(cut)) or 'none'}",
+                ),
+            )
+        if st.get("expired_cards"):
+            rows.insert(5, ("Expired", f"{st['expired_cards']} card(s) hidden from recall (`exomind compact --expired`)"))
         output_fn(_render_unicode_box(f"ExoMind v{__version__} · Local Second Brain", rows))
     return 0
 
@@ -387,11 +408,24 @@ def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = p
     if not args.text or not args.text.strip():
         output_fn("Error: Cannot remember empty text.")
         return 2
+    from exomind.memory_policy import parse_path_globs, resolve_expiry
+
     ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
-    card = ws.remember(args.text, speaker=args.speaker, force_rule=bool(args.rule))
+    expires_at = resolve_expiry(expires=getattr(args, "expires", None), ttl=getattr(args, "ttl", None))
+    path_globs = parse_path_globs(getattr(args, "paths", None))
+    force_rule = bool(args.rule) or bool(path_globs)
+    card = ws.remember(
+        args.text,
+        speaker=args.speaker,
+        force_rule=force_rule,
+        force_semantic=bool(getattr(args, "semantic", False)) and not force_rule,
+        expires_at=expires_at,
+        paths=path_globs or None,
+    )
+    lint_warning = list(card.metadata.get("rule_shape_warning", []))
     superseded_ids = list(card.metadata.get("superseded_card_ids", []))
     superseded_texts = list(card.metadata.get("superseded_texts", []))
     payload = {
@@ -404,6 +438,10 @@ def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = p
         "concept_roots": list(card.concept_roots),
         "superseded_card_ids": superseded_ids,
         "superseded_texts": superseded_texts,
+        "importance_reason": card.metadata.get("importance_reason"),
+        "expires_at": card.metadata.get("expires_at"),
+        "paths": list(card.metadata.get("paths", [])),
+        "warnings": [] if getattr(args, "force", False) else lint_warning,
         "text": card.text,
     }
     if args.json:
@@ -413,10 +451,82 @@ def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = p
             f"[stored] {card.card_id} | tier={card.tier.value} | omega={card.omega:.1f} | "
             f"tokens={card.token_count}\n  {card.text}"
         )
+        reason = str(card.metadata.get("importance_reason") or "")
+        if card.tier.value == "rule":
+            output_fn(f"  Tier: rule (pinned every session). Not a rule? `exomind demote {card.card_id}`")
+        else:
+            why = " (rule-shaped lint: looks like status/knowledge)" if reason == "rule_shape_demoted" else ""
+            output_fn(
+                f"  Tier: {card.tier.value}{why}. Make it a pinned rule: `exomind retier {card.card_id} --to rule`"
+            )
+        if payload["expires_at"]:
+            output_fn(f"  Expires: {payload['expires_at']}")
+        if payload["paths"]:
+            output_fn(f"  Path-scoped: injected only when touching {', '.join(payload['paths'])}")
+        if lint_warning and not getattr(args, "force", False):
+            output_fn(
+                f"  [warning] This rule looks like project status/knowledge ({', '.join(lint_warning)}). "
+                f"Rules should be short durable constraints; consider `exomind demote {card.card_id}` "
+                "(pass --force to silence this warning)."
+            )
         if superseded_ids:
             output_fn(
                 f"  [conflict] Superseded {len(superseded_ids)} conflicting rule(s): {', '.join(superseded_ids)}"
             )
+    return 0
+
+
+def _cmd_retier(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.onboarding import load_active_workspace
+
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    target = "semantic" if args.command == "demote" else args.to
+    res = ws.retier_card(args.id, target)
+    if args.json:
+        output_fn(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        output_fn(
+            f"[retiered] {res['old_card_id']} ({res['old_tier']}) -> {res['new_card_id']} ({res['new_tier']})\n"
+            f"  {res['text']}"
+        )
+        for w in res.get("warnings") or []:
+            output_fn(f"  [warning] rule-shape lint: {w}")
+    return 0
+
+
+def _cmd_rules(args: argparse.Namespace, output_fn: Callable[[str], None] = print) -> int:
+    from exomind.onboarding import load_active_workspace
+
+    if getattr(args, "rules_action", None) != "lint":
+        output_fn("Usage: exomind rules lint")
+        return 2
+    ws = load_active_workspace(_resolve_dir(args), project_slug=args.project)
+    if ws is None:
+        output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
+        return 1
+    flagged = ws.lint_rules()
+    total = len(ws.list_cards(tier="rule"))
+    if args.json:
+        output_fn(
+            json.dumps(
+                {"project": ws.dialogue_id, "rules_total": total, "flagged_count": len(flagged), "flagged": flagged},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    if not flagged:
+        output_fn(f"[rules lint] {total} active rule(s); all look like short durable rules.")
+        return 0
+    output_fn(f"[rules lint] {len(flagged)}/{total} rule(s) look like project status/knowledge:")
+    for item in flagged:
+        preview = item["text"] if len(item["text"]) <= 90 else item["text"][:87].rstrip() + "..."
+        output_fn(f"  - {item['card_id']} | {item['tokens']} tok | {', '.join(item['reasons'])}")
+        output_fn(f"      {preview}")
+        output_fn(f"      fix: {item['command']}")
     return 0
 
 
@@ -438,6 +548,7 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         arm_id=args.arm,
         budget_total=args.budget,
         use_jev=getattr(args, "jev", None),
+        show_expired=bool(getattr(args, "show_expired", False)),
     )
     b_map = {b.card_id: b for b in dec.ranked_breakdowns}
     selected_out = []
@@ -481,8 +592,7 @@ def _cmd_recall(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
     else:
         output_fn(
             f"=== ExoMind recall ({dec.arm_id}) | "
-            f"budget={dec.budget_rule_used + dec.budget_dyn_used}/{dec.budget_total} "
-            f"(rule={dec.budget_rule_used}, dyn={dec.budget_dyn_used}) ==="
+            f"dyn={dec.budget_dyn_used}/{dec.budget_total} + rule lane={dec.budget_rule_used} ==="
         )
         if dec.jev_report is not None:
             jr = dec.jev_report
@@ -668,6 +778,9 @@ def _cmd_hook(
     if harness == "default" and fmt == "antigravity":
         harness = "antigravity"
     json_harnesses = {"claude", "codex", "opencode", "hermes"}
+    from exomind.memory_policy import context_char_ceiling
+
+    char_ceiling = context_char_ceiling(harness)
 
     def _fail_open() -> int:
         if harness == "antigravity":
@@ -769,6 +882,7 @@ def _cmd_hook(
                             query=getattr(args, "query", "") or ag_prompt or "",
                             budget=args.budget,
                             stdin_payload=stdin_payload,
+                            char_ceiling=char_ceiling,
                         )
                         sstate["started_at"] = time.time()
                         sstate["antigravity_checkpoints"] = cp_count
@@ -791,6 +905,7 @@ def _cmd_hook(
                             query=getattr(args, "query", "") or ag_prompt or "",
                             budget=args.budget,
                             stdin_payload=compact_payload,
+                            char_ceiling=char_ceiling,
                         )
                         return _emit_context("SessionStart", str(res.get("context_block") or ""))
 
@@ -805,6 +920,7 @@ def _cmd_hook(
                                 prompt=ag_prompt,
                                 budget=min(args.budget, 240),
                                 stdin_payload=stdin_payload,
+                                char_ceiling=char_ceiling,
                             )
                             return _emit_context("UserPromptSubmit", str(res.get("context_block") or ""))
                     output_fn("{}")
@@ -826,6 +942,7 @@ def _cmd_hook(
                     query=getattr(args, "query", "") or ag_prompt or "",
                     budget=args.budget,
                     stdin_payload=stdin_payload,
+                    char_ceiling=char_ceiling,
                 )
                 return _emit_context("SessionStart", str(res.get("context_block") or ""))
 
@@ -834,6 +951,7 @@ def _cmd_hook(
                 query=getattr(args, "query", "") or "",
                 budget=args.budget,
                 stdin_payload=stdin_payload,
+                char_ceiling=char_ceiling,
             )
             if harness in json_harnesses:
                 return _emit_context("SessionStart", str(res.get("context_block") or ""))
@@ -854,6 +972,7 @@ def _cmd_hook(
                 prompt=args.prompt or "",
                 budget=args.budget,
                 stdin_payload=stdin_payload,
+                char_ceiling=char_ceiling,
             )
             if harness != "default":
                 return _emit_context("UserPromptSubmit", str(res.get("context_block") or ""))
@@ -873,6 +992,7 @@ def _cmd_hook(
                 ws,
                 budget=args.budget,
                 stdin_payload=stdin_payload,
+                char_ceiling=char_ceiling,
             )
             if harness != "default":
                 return _emit_context("PreCompact", str(res.get("context_block") or ""))
@@ -909,6 +1029,9 @@ def _cmd_hook(
         if action == "post-tool":
             all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
             res = run_post_tool(ws, files=all_files, stdin_payload=stdin_payload)
+            if harness in ("claude", "codex"):
+                # Path-scoped rules ride on PostToolUse additionalContext (supported by Claude Code & Codex)
+                return _emit_context("PostToolUse", str(res.get("context_block") or ""))
             if harness != "default":
                 output_fn("{}")
                 return 0
@@ -1090,7 +1213,7 @@ def _cmd_doctor(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         output_fn(
             f"ExoMind Doctor [{rep['project']}]: {rep['status'].upper()}\n"
             f"  Files: {'OK' if c['files_ok'] else 'MISSING'} | SQLite: {c['sqlite_integrity']} ({c['total_cards']} cards)\n"
-            f"  Rules Parity: {'OK' if c['rules_parity_ok'] else 'DRIFT'} (md={c['rules_md_count']}, db={c['rules_db_count']}, tokens={hyg.get('rules_tokens', 0)}/{hyg.get('rules_budget_cap', 250)})\n"
+            f"  Rules Parity: {'OK' if c['rules_parity_ok'] else 'DRIFT'} (md={c['rules_md_count']}, db={c['rules_db_count']}, tokens={hyg.get('rules_tokens', 0)}/{'unlimited' if hyg.get('rules_budget_cap') is None else hyg.get('rules_budget_cap')}, full={hyg.get('rules_shown_in_full', 0)}/{hyg.get('rules_total', 0)})\n"
             f"  Schema/Version: v{ver_info.get('workspace_schema_version', '?')}/v{ver_info.get('current_schema_version', '?')} (pkg={ver_info.get('package_version', __version__)})\n"
             f"  Hooks: {hooks_str} | Live Probes: {probes_str}\n"
             f"  Obsidian: {'enabled' if c['obsidian']['enabled'] else 'disabled'} ({'OK' if c['obsidian']['ok'] else 'MISSING'}) | Jev: {jev_info.get('state', 'disabled')}\n"
@@ -1116,7 +1239,17 @@ def _cmd_compact(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
-    res = compact_workspace(ws, keep=args.keep, dry_run=bool(args.dry_run))
+    closed_days = getattr(args, "closed_days", None)
+    if closed_days is not None and closed_days < 0:
+        output_fn(f"Error: --closed-days must be >= 0, got {closed_days}.")
+        return 2
+    res = compact_workspace(
+        ws,
+        keep=args.keep,
+        dry_run=bool(args.dry_run),
+        closed_older_than_days=closed_days,
+        archive_expired=bool(getattr(args, "expired", False)),
+    )
     if args.json:
         output_fn(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -1130,6 +1263,8 @@ def _cmd_compact(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
                 f"; archived_closed_threads={res['archived_closed_threads']} -> "
                 f"{res['threads_archive_path']}"
             )
+        if res.get("archived_expired_cards"):
+            msg += f"; archived_expired_cards={len(res['archived_expired_cards'])}"
         output_fn(msg)
     return 0
 
@@ -1225,6 +1360,31 @@ def _cmd_thread(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
+    stale_days = getattr(args, "stale_days", None)
+    match = getattr(args, "match", None)
+    if stale_days is not None or match:
+        if args.title:
+            output_fn("Error: pass either a thread title or --stale-days/--match, not both.")
+            return 2
+        from exomind.continuity import close_threads_bulk
+
+        bulk = close_threads_bulk(
+            ws, stale_days=stale_days, match=match, note=args.note or "", dry_run=bool(getattr(args, "dry_run", False))
+        )
+        if args.json:
+            output_fn(json.dumps(bulk, ensure_ascii=False, indent=2))
+            return 0
+        verb = "would close" if bulk["dry_run"] else "closed"
+        output_fn(f"[thread close] {verb} {bulk['matched_count']} open thread(s)")
+        for item in bulk["matched"]:
+            age = f"{item['age_days']}d" if item["age_days"] is not None else "undated"
+            output_fn(f"  - {item['title']} (updated={item['updated'] or 'none'}, {age})")
+        if bulk["dry_run"] and bulk["matched_count"]:
+            output_fn("  Re-run without --dry-run to apply.")
+        return 0
+    if not args.title:
+        output_fn("Error: provide a thread title, or --stale-days N / --match <glob>.")
+        return 2
     res = close_thread(ws, args.title, note=args.note or "")
     if args.json:
         output_fn(json.dumps(res, ensure_ascii=False, indent=2))
@@ -1600,6 +1760,11 @@ def build_parser() -> argparse.ArgumentParser:
     rem_p.add_argument("--project", default=None)
     rem_p.add_argument("--speaker", default="user")
     rem_p.add_argument("--rule", action="store_true", help="Force storage as MemoryTier.RULE (omega=5.0).")
+    rem_p.add_argument("--semantic", action="store_true", help="Force storage as a SEMANTIC fact (never a rule).")
+    rem_p.add_argument("--force", action="store_true", help="Silence the rule-shape lint warning for --rule.")
+    rem_p.add_argument("--expires", default=None, metavar="YYYY-MM-DD", help="Hide this memory from recall after the date (UTC end of day).")
+    rem_p.add_argument("--ttl", default=None, metavar="DURATION", help="Relative expiry, e.g. 12h, 7d, 2w.")
+    rem_p.add_argument("--paths", default=None, metavar="GLOBS", help="Path-scoped rule: comma-separated globs (implies --rule), e.g. 'src/**/*.py,docs/*.md'.")
     rem_p.add_argument("--json", action="store_true")
 
     # recall
@@ -1612,6 +1777,7 @@ def build_parser() -> argparse.ArgumentParser:
     jev_grp = rec_p.add_mutually_exclusive_group()
     jev_grp.add_argument("--jev", dest="jev", action="store_true", default=None, help="Enable optional fail-open Jev screening and reranking.")
     jev_grp.add_argument("--no-jev", dest="jev", action="store_false", help="Disable Jev screening for this recall call.")
+    rec_p.add_argument("--show-expired", action="store_true", help="Include memories past their --expires/--ttl.")
     rec_p.add_argument("--json", action="store_true")
 
     # list
@@ -1645,6 +1811,28 @@ def build_parser() -> argparse.ArgumentParser:
     fgt_p.add_argument("--project", default=None)
     fgt_p.add_argument("--reason", default="forgotten")
     fgt_p.add_argument("--json", action="store_true")
+
+    # exomind retier / demote
+    rt_p = sub.add_parser("retier", help="Move a card between tiers (rule <-> semantic) keeping Rules.md/SQLite parity.")
+    rt_p.add_argument("id", help="card_id or rule_id to retier.")
+    rt_p.add_argument("--to", required=True, choices=["semantic", "rule"], help="Target tier.")
+    _add_common_dir_arg(rt_p)
+    rt_p.add_argument("--project", default=None)
+    rt_p.add_argument("--json", action="store_true")
+
+    dm_p = sub.add_parser("demote", help="Alias for `retier <id> --to semantic` (turn a status-like rule into a fact).")
+    dm_p.add_argument("id", help="card_id or rule_id to demote.")
+    _add_common_dir_arg(dm_p)
+    dm_p.add_argument("--project", default=None)
+    dm_p.add_argument("--json", action="store_true")
+
+    # exomind rules lint
+    rules_p = sub.add_parser("rules", help="Inspect the pinned rule lane.")
+    rules_sub = rules_p.add_subparsers(dest="rules_action")
+    rl_p = rules_sub.add_parser("lint", help="List rules that look like project status/knowledge, with ready demote commands.")
+    _add_common_dir_arg(rl_p)
+    rl_p.add_argument("--project", default=None)
+    rl_p.add_argument("--json", action="store_true")
 
     # mcp
     mcp_p = sub.add_parser("mcp", help="Run the native pure-stdlib stdio MCP server for coding agents.")
@@ -1845,6 +2033,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_dir_arg(cmp_p)
     cmp_p.add_argument("--project", default=None)
     cmp_p.add_argument("--keep", type=int, default=5)
+    cmp_p.add_argument("--closed-days", type=int, default=None, metavar="N", help="Only archive Closed Threads older than N days.")
+    cmp_p.add_argument("--expired", action="store_true", help="Also soft-archive memory cards past their expiry.")
     cmp_p.add_argument("--dry-run", action="store_true")
     cmp_p.add_argument("--json", action="store_true")
 
@@ -1869,8 +2059,11 @@ def build_parser() -> argparse.ArgumentParser:
     th_p = sub.add_parser("thread", help="Manage individual threads in Threads.md.")
     th_sub = th_p.add_subparsers(dest="thread_action", required=True)
     th_close = th_sub.add_parser("close", help="Close an open thread and move it to Closed Threads.")
-    th_close.add_argument("title", help="Open thread title (matched case-insensitively).")
+    th_close.add_argument("title", nargs="?", default=None, help="Open thread title (Turkish-aware, case-insensitive).")
     th_close.add_argument("--note", default="", help="Optional resolution note.")
+    th_close.add_argument("--stale-days", type=int, default=None, metavar="N", help="Close every open thread not updated for N+ days.")
+    th_close.add_argument("--match", default=None, metavar="GLOB", help="Close open threads whose title matches GLOB (e.g. 'LOBİ*').")
+    th_close.add_argument("--dry-run", action="store_true", help="With --stale-days/--match: list matches without closing.")
     _add_common_dir_arg(th_close)
     th_close.add_argument("--project", default=None)
     th_close.add_argument("--json", action="store_true")
@@ -1945,6 +2138,10 @@ def main(
             return _cmd_supersede(args, output_fn=output_fn)
         if args.command == "forget":
             return _cmd_forget(args, output_fn=output_fn)
+        if args.command in ("retier", "demote"):
+            return _cmd_retier(args, output_fn=output_fn)
+        if args.command == "rules":
+            return _cmd_rules(args, output_fn=output_fn)
         if args.command == "mcp":
             return _cmd_mcp(args)
         if args.command == "export":

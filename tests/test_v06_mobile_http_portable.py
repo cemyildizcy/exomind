@@ -1,4 +1,4 @@
-"""Comprehensive v0.6.0 test suite: portable export/redaction, mobile inbox ingest, 12-tool MCP, HTTP bridge + OAuth 2.1, and setup prompts."""
+"""Comprehensive v0.6.0 test suite: portable export/redaction, mobile inbox ingest, 13-tool MCP, HTTP bridge + OAuth 2.1, and setup prompts."""
 
 from __future__ import annotations
 
@@ -294,7 +294,7 @@ def test_ingest_inbox_routing_idempotency_and_clear(tmp_path: Path) -> None:
 
 def test_mcp_12_tools_context_session_end_and_remote_guards(tmp_path: Path) -> None:
     _init_ws(tmp_path)
-    assert len(MCP_TOOLS) == 12
+    assert len(MCP_TOOLS) == 13
 
     srv = ExoMindMCPServer(base_dir=tmp_path, remote_mode=True)
     # exomind_context
@@ -503,7 +503,7 @@ def test_http_streamable_mcp_single_batch_notification_and_405(live_http_server)
     )
     assert st == 200
     data = json.loads(body)
-    assert len(data["result"]["tools"]) == 12
+    assert len(data["result"]["tools"]) == 13
 
     # Batch array (ping + notification + status) -> 200 OK array of 2
     batch = [

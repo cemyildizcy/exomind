@@ -15,6 +15,7 @@ from exomind.contracts import MemoryTier
 from exomind.tokenization import TiktokenCounter
 from exomind.continuity import _split_session_cards, upsert_thread
 from exomind.hooks import _strip_md_for_prompt, _truncate_at_boundary
+from exomind.memory_policy import resolve_rule_lane_tokens
 from exomind.onboarding import ExoMindWorkspace
 
 _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -134,7 +135,9 @@ def export_context_bundle(
             ws.rules_path.read_text(encoding="utf-8", errors="replace"),
             strip_superseded=True,
         )
-        _add_section("rules", rules_body, 0.25, 250)
+        # Rules get priority: the configured product lane (profile.rule_lane_tokens, None = unlimited)
+        lane = resolve_rule_lane_tokens(ws.profile)
+        _add_section("rules", rules_body, 0.0, budget if lane is None else lane)
 
     # 2. Core Identity (Core.md)
     if ws.core_path.exists():
