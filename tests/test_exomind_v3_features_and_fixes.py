@@ -250,9 +250,14 @@ def test_p1_1_corrupt_sqlite_resilient_doctor_exit_codes_and_fix_sync(tmp_path: 
     assert fixed["checks"]["total_cards"] == 3
     assert any(ws_dir.glob("memory.sqlite.corrupt.*.bak"))
 
-    # Two-way `exomind sync`: manually edit Rules.md (add one rule, remove one rule) -> sync reconciles SQLite
+    # Two-way `exomind sync`: hand-edit the generated Rules.md view (add one rule, remove one rule) ->
+    # the three-way sync applies both (marker mismatch = hand edit; removed bullet was in the snapshot).
     rules_path = ws_dir / "Rules.md"
-    rules_path.write_text("# Invariant Rules\n\n- Always use UTF-8\n- Always validate webhook signatures\n", encoding="utf-8")
+    view = rules_path.read_text(encoding="utf-8")
+    bullets = [ln for ln in view.splitlines() if ln.startswith("- ")]
+    assert len(bullets) >= 2
+    edited = view.replace(bullets[-1] + "\n", "").replace(bullets[0], bullets[0] + "\n- Always validate webhook signatures")
+    rules_path.write_text(edited, encoding="utf-8")
     assert exomind_cli_main(["doctor", "--dir", str(tmp_path)], output_fn=lambda _: None) == 1
 
     out.clear()
@@ -695,18 +700,28 @@ def test_v3_plain_text_cli_and_subprocess_mcp_and_lazy_exports(tmp_path: Path) -
 
     out.clear()
     assert exomind_cli_main(["list", "--dir", str(tmp_path), "--inactive"], output_fn=out.append) == 0
-    assert "card_plaincli_t0" in "\n".join(out)
+    # v0.7.0 card ids: card_<project>_t<N>_<machine+random suffix> (collision-safe across synced machines)
+    assert "card_plaincli_t0_" in "\n".join(out)
 
+    import re as _re
+
+    def _id_for_turn(n: int) -> str:
+        lst: list[str] = []
+        exomind_cli_main(["list", "--dir", str(tmp_path), "--inactive", "--json"], output_fn=lst.append)
+        ids = [c["card_id"] for c in json.loads(lst[-1])["cards"]]
+        return next(i for i in ids if _re.match(rf"^card_plaincli_t{n}_[0-9a-f]{{8}}$", i))
+
+    t1 = _id_for_turn(1)
     out.clear()
-    assert exomind_cli_main(["inspect", "card_plaincli_t1", "--dir", str(tmp_path)], output_fn=out.append) == 0
+    assert exomind_cli_main(["inspect", t1, "--dir", str(tmp_path)], output_fn=out.append) == 0
     assert "Rule:" in "\n".join(out)
 
     out.clear()
-    assert exomind_cli_main(["supersede", "card_plaincli_t1", "Always use SQLite for local dev.", "--dir", str(tmp_path)], output_fn=out.append) == 0
+    assert exomind_cli_main(["supersede", t1, "Always use SQLite for local dev.", "--dir", str(tmp_path)], output_fn=out.append) == 0
     assert "[superseded]" in "\n".join(out)
 
     out.clear()
-    assert exomind_cli_main(["forget", "card_plaincli_t2", "--dir", str(tmp_path)], output_fn=out.append) == 0
+    assert exomind_cli_main(["forget", _id_for_turn(2), "--dir", str(tmp_path)], output_fn=out.append) == 0
     assert "[forgotten]" in "\n".join(out)
 
     out.clear()

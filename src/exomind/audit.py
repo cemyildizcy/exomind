@@ -62,18 +62,11 @@ def _ref_exists(ref: str, project_root: Path, workspace_dir: Path) -> bool:
 
 
 def _parse_rules_md_readonly(rules_path: Path) -> list[str]:
+    from exomind.memory_policy import parse_rules_md_bullets
+
     if not rules_path.exists():
         return []
-    rules: list[str] = []
-    for line in rules_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        s = line.strip()
-        if s.startswith("## ") and ("superseded" in s.lower() or "geçersiz" in s.lower()):
-            break
-        if s.startswith("- "):
-            item = s[2:].strip()
-            if item:
-                rules.append(item)
-    return rules
+    return parse_rules_md_bullets(rules_path.read_text(encoding="utf-8", errors="replace"))
 
 
 def _read_active_db_rules_readonly(sqlite_path: Path, dialogue_id: str) -> tuple[list[str] | None, str | None]:
@@ -93,7 +86,9 @@ def _read_active_db_rules_readonly(sqlite_path: Path, dialogue_id: str) -> tuple
         for row in rows:
             card = card_from_dict(json.loads(row["card_json"]))
             if _is_card_active(card):
-                raw = _card_raw_rule_text(card)
+                from exomind.memory_policy import normalize_rule_text
+
+                raw = normalize_rule_text(_card_raw_rule_text(card))
                 if raw:
                     texts.append(raw)
         return texts, None

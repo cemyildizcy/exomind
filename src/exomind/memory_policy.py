@@ -403,6 +403,68 @@ def tr_casefold(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 _RULE_META_COMMENT_RE = re.compile(r"^\s*<!--\s*exomind:\s*(.*?)\s*-->\s*$")
+_RULES_VIEW_MARKER_RE = re.compile(r"^\s*<!--\s*exomind-rules-view:\s*sha=([0-9a-f]{8,64})\s*-->\s*$")
+_ANY_EXOMIND_COMMENT_RE = re.compile(r"^\s*<!--\s*exomind[:\-]")
+
+
+def normalize_rule_text(text: str) -> str:
+    """Canonical single-line rule text (all whitespace incl. newlines collapsed to one space)."""
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def rules_view_sha(bullets: Sequence[str]) -> str:
+    """Order-insensitive hash of a Rules.md bullet set (normalized texts)."""
+    import hashlib
+
+    canon = "\n".join(sorted({normalize_rule_text(b) for b in bullets if normalize_rule_text(b)}))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
+
+
+def render_rules_view_marker(bullets: Sequence[str]) -> str:
+    """Marker proving Rules.md is an untouched ExoMind-generated view of ``bullets``."""
+    return f"<!-- exomind-rules-view: sha={rules_view_sha(bullets)} -->"
+
+
+def parse_rules_view_marker(text: str) -> str | None:
+    for line in (text or "").splitlines():
+        m = _RULES_VIEW_MARKER_RE.match(line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def parse_rules_md_bullets(text: str) -> list[str]:
+    """Active rule texts from Rules.md: ``- `` bullets plus their continuation lines, whitespace-normalized.
+
+    Stops at the Superseded section; ExoMind comment lines and other list items end a bullet.
+    """
+    items: list[str] = []
+    current: list[str] | None = None
+
+    def _flush() -> None:
+        nonlocal current
+        if current:
+            joined = normalize_rule_text(" ".join(current))
+            if joined:
+                items.append(joined)
+        current = None
+
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith("## ") and ("superseded" in s.lower() or "geçersiz" in s.lower()):
+            break
+        if s.startswith("- "):
+            _flush()
+            current = [s[2:]]
+            continue
+        if current is None:
+            continue
+        if not s or s.startswith(("#", "* ", "+ ", "---", "_")) or _ANY_EXOMIND_COMMENT_RE.match(line) or s.startswith("<!--"):
+            _flush()
+            continue
+        current.append(s)
+    _flush()
+    return items
 
 
 def render_rule_meta_comment(*, expires_at: str | None = None, paths: Sequence[str] | None = None) -> str:
@@ -433,7 +495,8 @@ def parse_rule_meta_comment(line: str) -> dict[str, Any] | None:
 
 
 def is_rule_meta_comment(line: str) -> bool:
-    return _RULE_META_COMMENT_RE.match(line or "") is not None
+    """True for any ExoMind-owned Rules.md comment line (per-rule metadata or the view marker)."""
+    return _ANY_EXOMIND_COMMENT_RE.match(line or "") is not None
 
 
 def tr_ascii_fold(text: str) -> str:
@@ -460,9 +523,15 @@ __all__ = [
     "has_private",
     "is_card_expired",
     "is_only_private",
+    "is_rule_meta_comment",
     "lint_rule_text",
     "parse_expires",
+    "normalize_rule_text",
     "parse_path_globs",
+    "parse_rules_md_bullets",
+    "parse_rules_view_marker",
+    "render_rules_view_marker",
+    "rules_view_sha",
     "parse_rule_meta_comment",
     "render_rule_meta_comment",
     "parse_ttl",
