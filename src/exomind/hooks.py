@@ -785,7 +785,7 @@ def render_rule_lane(
 
     Overflow rules collapse into one compact index line plus ``[+N more rules: exomind list --tier rule]``.
     """
-    lines = [f"- {re.sub(r'\s+', ' ', t).strip()}" for t in rule_texts if t and t.strip()]
+    lines = ["- " + re.sub(r"\s+", " ", t).strip() for t in rule_texts if t and t.strip()]
     empty = {"block": "", "total": len(lines), "full": 0, "indexed": 0, "tokens": 0, "truncated": False}
     if not lines:
         return empty

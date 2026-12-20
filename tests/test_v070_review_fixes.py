@@ -400,3 +400,75 @@ def test_codex_post_tool_envelope_has_only_schema_keys(tmp_path: Path) -> None:
     assert set(payload) == {"hookSpecificOutput"}
     assert set(payload["hookSpecificOutput"]) == {"hookEventName", "additionalContext"}
     assert payload["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+
+
+# ---------------------------------------------------------------------------
+# v0.7.1: Python 3.11 syntax compatibility (PEP 701 f-string guard)
+# ---------------------------------------------------------------------------
+
+
+def test_no_python_312_only_pep701_fstring_syntax() -> None:
+    """Catch Python 3.12+ PEP 701 f-string expressions that raise SyntaxError on Python 3.11."""
+    import io
+    import re
+    import tokenize
+
+    repo_root = Path(__file__).resolve().parents[1]
+    targets = sorted(
+        list((repo_root / "src" / "exomind").rglob("*.py"))
+        + list((repo_root / "tests").rglob("*.py"))
+    )
+    assert targets
+
+    fstart = getattr(tokenize, "FSTRING_START", None)
+    fmid = getattr(tokenize, "FSTRING_MIDDLE", None)
+    fend = getattr(tokenize, "FSTRING_END", None)
+
+    def _quote_delim(raw: str) -> str:
+        m = re.match(r"^[rRbBuUfF]*(?P<q>'''|\"\"\"|'|\")", raw)
+        return m.group("q") if m else ""
+
+    violations: list[str] = []
+    for path in targets:
+        src = path.read_text(encoding="utf-8")
+        if fstart is None:
+            compile(src, str(path), "exec")
+            continue
+        # Stack of (outer_quote_delim, brace_depth)
+        stack: list[tuple[str, int]] = []
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            ttype, tstr, (lineno, _), _, _ = tok
+            if ttype == fstart:
+                q = _quote_delim(tstr)
+                if stack and stack[-1][1] > 0:
+                    outer_q = stack[-1][0]
+                    if q and outer_q and (q == outer_q or (len(outer_q) == 1 and outer_q in q)):
+                        violations.append(f"{path.relative_to(repo_root)}:{lineno}: nested quote {q!r} in f-string")
+                stack.append((q, 0))
+                continue
+            if ttype == fend:
+                if stack:
+                    stack.pop()
+                continue
+            if not stack or ttype == fmid:
+                continue
+            if ttype == tokenize.OP and tstr == "{":
+                oq, depth = stack[-1]
+                stack[-1] = (oq, depth + 1)
+                continue
+            if ttype == tokenize.OP and tstr == "}":
+                oq, depth = stack[-1]
+                stack[-1] = (oq, max(0, depth - 1))
+                continue
+            if stack[-1][1] <= 0:
+                continue
+            if ttype == tokenize.COMMENT:
+                violations.append(f"{path.relative_to(repo_root)}:{lineno}: comment inside f-string expr ({tstr!r})")
+            if "\\" in tstr:
+                violations.append(f"{path.relative_to(repo_root)}:{lineno}: backslash inside f-string expr ({tstr!r})")
+            if ttype == tokenize.STRING:
+                inner_q = _quote_delim(tstr)
+                outer_q = stack[-1][0]
+                if inner_q and outer_q and (inner_q == outer_q or (len(outer_q) == 1 and outer_q in inner_q)):
+                    violations.append(f"{path.relative_to(repo_root)}:{lineno}: same quote {inner_q!r} in f-string expr")
+    assert not violations, "Python 3.11-incompatible PEP 701 f-strings found:\n" + "\n".join(violations)

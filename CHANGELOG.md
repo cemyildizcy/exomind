@@ -4,6 +4,11 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-21
+
+### Fixed
+- **Python 3.11 syntax compatibility (`exomind.hooks`):** Replaced a Python 3.12+ PEP 701 backslash inside an f-string expression in `render_rule_lane()` (`hooks.py`) that caused `SyntaxError` on Python 3.11 imports, and added a `tokenize`-based PEP 701 regression guard test across `src/exomind/` and `tests/` so Python 3.12 dev machines catch Python 3.11 f-string incompatibilities locally.
+
 ## [0.7.0] - 2026-12-21
 
 ### Fixed

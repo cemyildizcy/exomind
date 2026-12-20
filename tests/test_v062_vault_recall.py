@@ -43,7 +43,7 @@ def _create_empty_workspace(tmp_path: Path, *, lang: str = "tr") -> object:
 
 
 def test_v062_version_and_folding_helpers() -> None:
-    assert __version__ == "0.7.0"
+    assert __version__ == "0.7.1"
     assert VaultDocHit is not None
     assert fold_turkish_ascii("Özyeğin Üniversitesi (ÖzÜ) Şişli Işık İSTANBUL Âîû") == (
         "ozyegin universitesi (ozu) sisli isik istanbul aiu"
