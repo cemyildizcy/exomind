@@ -67,6 +67,9 @@ def describe_rule_lane(lane: int | None) -> str:
 # ---------------------------------------------------------------------------
 
 RULE_LINT_MAX_TOKENS: int = 60
+#: Turkish text costs ~1.6x more cl100k tokens per word than English, so the length limit scales with it.
+RULE_LINT_MAX_TOKENS_TR: int = 100
+_TR_LETTERS_RE = re.compile(r"[çğıöşüÇĞİÖŞÜ]")
 RULE_LINT_MAX_SENTENCES: int = 2
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+(?=[^\s])")
@@ -104,15 +107,16 @@ def _count_sentences(text: str) -> int:
 def lint_rule_text(text: str) -> RuleLintResult:
     """Flag text that looks like project status/knowledge rather than a durable behavioural rule.
 
-    A rule is flagged when it is longer than ~60 tokens, has more than 2 sentences, or carries status
-    markers (dates, versions such as ``v0.7``, ``durum``/``status``, ``tamamlandı``, ``PASS``, bullet lists).
+    A rule is flagged when it is longer than ~60 tokens (100 for Turkish text), has more than 2 sentences,
+    or carries status markers (dates, versions such as ``v0.7``, ``durum``/``status``, ``tamamlandı``, ``PASS``, bullet lists).
     """
     cleaned = (text or "").strip()
     toks = count_tokens(cleaned) if cleaned else 0
     sentences = _count_sentences(cleaned)
+    max_tokens = RULE_LINT_MAX_TOKENS_TR if _TR_LETTERS_RE.search(cleaned) else RULE_LINT_MAX_TOKENS
     reasons: list[str] = []
-    if toks > RULE_LINT_MAX_TOKENS:
-        reasons.append(f"too_long:{toks}tok>{RULE_LINT_MAX_TOKENS}")
+    if toks > max_tokens:
+        reasons.append(f"too_long:{toks}tok>{max_tokens}")
     if sentences > RULE_LINT_MAX_SENTENCES:
         reasons.append(f"too_many_sentences:{sentences}>{RULE_LINT_MAX_SENTENCES}")
     if _DATE_RE.search(cleaned):
@@ -391,6 +395,7 @@ __all__ = [
     "PRIVATE_PLACEHOLDER",
     "RULE_LINT_MAX_SENTENCES",
     "RULE_LINT_MAX_TOKENS",
+    "RULE_LINT_MAX_TOKENS_TR",
     "RuleLintResult",
     "card_expires_at",
     "card_path_globs",

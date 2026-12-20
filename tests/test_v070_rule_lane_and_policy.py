@@ -272,6 +272,22 @@ def test_retier_keeps_rules_md_db_parity_cli_and_mcp(tmp_path: Path) -> None:
         ws.retier_card(keep.card_id, "rule")
 
 
+def test_rule_lint_length_threshold_is_script_aware() -> None:
+    tr_rule = (
+        "Cem ile konuşurken samimi, kısa, direkt ve akıcı Türkçe kullan; kurumsal dolgu, gereksiz özür ve "
+        "uzun girişlerden kaçın, teknik terimleri gerektiğinde İngilizce bırak, örnekleri somut tut, cevapları şişirme"
+    )
+    en_rule = (
+        "When talking to the user always be warm, short, direct and fluent; avoid corporate filler, needless "
+        "apologies and long introductions, keep technical terms in English where needed, keep examples concrete, "
+        "prefer bullet-free prose, never pad answers, keep headings short, end each reply with one clear "
+        "conclusion and avoid repeating the question back to the user"
+    )
+    tr_res, en_res = lint_rule_text(tr_rule), lint_rule_text(en_rule)
+    assert 60 < tr_res.tokens <= 100 and tr_res.ok
+    assert en_res.tokens > 60 and not en_res.ok
+
+
 def test_importer_reuses_rule_shape_lint() -> None:
     from exomind.importer import is_constraint_item
 
