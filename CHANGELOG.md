@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.7.4] - 2026-12-21
 
+### Upgrading from 0.7.3 on Windows (pip installs)
+The 0.7.3 updater replaces the package from inside `exomind.exe`, which Windows keeps locked, so on a **pip**
+install `exomind update --yes` fails with WinError 32 and leaves exomind uninstalled (reproduced). Upgrade once
+with the interpreter instead; this works even while agents and the MCP server are running:
+
+```powershell
+python -m pip install -U exomind
+exomind update --yes   # migrates the workspace
+```
+
+The same `python -m pip install -U exomind` repairs an install that a 0.7.3 update already broke. uv tool
+installs (`uv tool install exomind`) are not affected. From 0.7.4 on, `exomind update --yes` is safe on every
+installer.
+
 ### Fixed
 - **`exomind update` no longer reports a false success (U1, high).** Right after a release, `pip install
   --upgrade exomind` could resolve the previous version from a stale index/CDN cache and exit 0 as a no-op;
