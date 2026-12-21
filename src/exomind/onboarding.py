@@ -180,7 +180,15 @@ def set_profile_value(profile: ExoMindProfile, key: str, value: Any) -> None:
 def _ensure_exomind_gitignore(exomind_root: Path) -> None:
     """Idempotently ensure `.exomind/.gitignore` ignores transient local files."""
     gi_path = exomind_root / ".gitignore"
-    entries = ("session-touched.json", "session-state/", ".antigravity_sessions.json", "*.sqlite-wal", "*.sqlite-shm")
+    entries = (
+        "session-touched.json",
+        "session-state/",
+        ".antigravity_sessions.json",
+        "*.sqlite-wal",
+        "*.sqlite-shm",
+        "update.log",
+        "update-rollback/",
+    )
     if gi_path.exists():
         lines = gi_path.read_text(encoding="utf-8", errors="replace").splitlines()
         existing = {ln.strip() for ln in lines}

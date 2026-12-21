@@ -80,7 +80,9 @@ def test_u1_pinned_argv_per_installer() -> None:
     assert _build_upgrade_command("pip", target="0.7.4") == [sys.executable, "-m", "pip", "install", "--upgrade", "exomind==0.7.4"]
     assert _build_upgrade_command("pip", target="0.7.4", refresh=True)[-2:] == ["exomind==0.7.4", "--no-cache-dir"]
     py_mm = f"{sys.version_info.major}.{sys.version_info.minor}"
-    assert _build_upgrade_command("uv-tool", target="0.7.4") == ["uv", "tool", "install", "exomind==0.7.4", "--python", py_mm]
+    assert _build_upgrade_command("uv-tool", target="0.7.4") == [
+        "uv", "pip", "install", "--python", sys.executable, "--upgrade", "exomind==0.7.4"
+    ]
     assert "--refresh" in _build_upgrade_command("uv-tool", target="0.7.4", refresh=True)
     assert _build_upgrade_command("pipx", target="0.7.4") == ["pipx", "runpip", "exomind", "install", "--upgrade", "exomind==0.7.4"]
     assert "--no-cache-dir" in _build_upgrade_command("pipx", target="0.7.4", refresh=True)
@@ -132,7 +134,7 @@ def test_u1_windows_locked_exe_gets_clear_message(tmp_path: Path) -> None:
 def test_u1_uv_tool_and_pipx_verify_with_running_interpreter(tmp_path: Path) -> None:
     res, calls = _update(tmp_path, installed_after=["0.9.9"], upgrade_procs=[_Proc(0)], available={"uv", "exomind"}, prefix="/x/uv/tools/exomind", no_migrate=True)
     assert res["package_upgraded"] is True, res
-    assert calls[0][:4] == ["uv", "tool", "install", "exomind==0.9.9"]
+    assert calls[0][:3] == ["uv", "pip", "install"] and "exomind==0.9.9" in calls[0]
     # gate (a): the probe uses THIS environment's interpreter, never `which exomind` (PATH may differ)
     assert calls[1][:2] == [sys.executable, "-c"] and "importlib.metadata" in calls[1][2]
     res2, calls2 = _update(tmp_path / "p", installed_after=["0.9.9"], upgrade_procs=[_Proc(0)], available={"pipx", "exomind"}, prefix="/x/pipx/venvs/exomind", no_migrate=True)
@@ -156,9 +158,11 @@ def test_gate_b1_uv_tool_receipt_keeps_extras_with_and_python(tmp_path: Path, mo
     )
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
     cmd = _build_upgrade_command("uv-tool", target="0.7.4")
-    assert cmd[3] == "exomind[nlp]==0.7.4"
-    assert cmd[cmd.index("--with") + 1] == "rich>=13"
-    assert cmd[cmd.index("--python") + 1] == f"{sys.version_info.major}.{sys.version_info.minor}"
+    # in place into the EXISTING tool env (never `uv tool install`, which recreates the env and broke the
+    # install while an MCP server held Scripts\python.exe); --with packages stay because the env is kept
+    assert cmd[:3] == ["uv", "pip", "install"] and "tool" not in cmd and "--force" not in cmd
+    assert "exomind[nlp]==0.7.4" in cmd
+    assert cmd[cmd.index("--python") + 1] == sys.executable
 
 
 def test_gate_b1b_subprocess_output_decoded_as_utf8(tmp_path: Path) -> None:
@@ -198,15 +202,15 @@ def test_gate_b2_windows_launcher_schedules_detached_helper(tmp_path: Path, monk
     assert res["status"] == "scheduled", res
     assert not any("pip" in c and "install" in c for c in calls), "no in-process upgrade while running from the exe"
     # helper runs on the BASE interpreter (uv/pipx may recreate the tool venv incl. its python.exe)
-    assert popen_calls and popen_calls[0][1] == "-c"
+    assert popen_calls and popen_calls[0][1:3] == ["-I", "-c"]  # isolated: vault cwd cannot shadow stdlib
     assert popen_calls[0][0] in (sys.executable, getattr(sys, "_base_executable", sys.executable))
-    cfg = json.loads(popen_calls[0][3])
+    cfg = json.loads(popen_calls[0][4])
     assert cfg["python"] == sys.executable  # verification still targets the env being upgraded
     assert cfg["cmds"][0][-1] == "exomind==0.9.9" and cfg["cmds"][1][-1] == "--no-cache-dir"
     assert cfg["rollback"] and not any("--force" == a for c in cfg["cmds"] for a in c)
     assert cfg["target"] == "0.9.9" and cfg["parent_pid"] and cfg["migrate"] and "--migrate-only" in cfg["migrate"]
     assert any("Update scheduled" in n for n in res["notes"])
-    compile(popen_calls[0][2], "helper", "exec")
+    compile(popen_calls[0][3], "helper", "exec")
 
 
 def test_gate_b2_doctor_surfaces_failed_background_update(tmp_path: Path) -> None:
@@ -275,3 +279,61 @@ def test_gate_c_gec_is_not_an_ack_word() -> None:
 
     assert "gec" in extract_substantive_topic_tokens("toplantıya geç kaldım")
     assert extract_substantive_topic_tokens("evet düzelt") == []
+
+
+def test_installer_detected_by_receipt_on_windows_default_and_custom_tool_dirs(tmp_path, monkeypatch) -> None:
+    """E2E finding: %APPDATA%\\uv\\data\\tools and custom UV_TOOL_DIR installs were detected as pip, so the
+    background update ran `python -m pip` in a pip-less uv env and failed."""
+    import sys as _sys
+    from unittest.mock import patch as _patch
+
+    from exomind.updater import detect_package_installer
+
+    def which(avail):
+        return lambda name: f"/bin/{name}" if name in avail else None
+
+    monkeypatch.setattr(_sys, "prefix", "C:\\Users\\u\\AppData\\Roaming\\uv\\data\\tools\\exomind")
+    with _patch("exomind.updater.shutil.which", side_effect=which({"uv"})):
+        assert detect_package_installer() == "uv-tool"
+
+    custom = tmp_path / "anywhere" / "exomind"
+    custom.mkdir(parents=True)
+    (custom / "uv-receipt.toml").write_text('[tool]\nrequirements = [{ name = "exomind" }]\n', encoding="utf-8")
+    monkeypatch.setattr(_sys, "prefix", str(custom))
+    with _patch("exomind.updater.shutil.which", side_effect=which({"uv"})):
+        assert detect_package_installer() == "uv-tool"
+
+    plain = tmp_path / "venv"
+    plain.mkdir()
+    monkeypatch.setattr(_sys, "prefix", str(plain))
+    with _patch("exomind.updater.shutil.which", side_effect=which({"uv"})), _patch(
+        "exomind.updater._env_has_pip", return_value=False
+    ):
+        assert detect_package_installer() == "uv-pip"
+    with _patch("exomind.updater.shutil.which", side_effect=which({"uv"})), _patch(
+        "exomind.updater._env_has_pip", return_value=True
+    ):
+        assert detect_package_installer() == "pip"
+
+
+def test_gate_nits_update_artifacts_ignored_and_stale_failure_superseded(tmp_path, monkeypatch) -> None:
+    import json as _json
+
+    from exomind import __version__
+    from exomind.updater import _DETACHED_HELPER, update_log_path
+
+    ws = init_exomind_workspace(tmp_path, ExoMindProfile(language="en", user_name="Dev", project_name="App"))
+    gi = (tmp_path / ".exomind" / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "update.log" in gi and "update-rollback/" in gi
+    # the helper reads the version from stdout only (a stderr warning used to become the "version")
+    assert "stdout_only" in _DETACHED_HELPER and "re.search" in _DETACHED_HELPER
+    compile(_DETACHED_HELPER.replace("__LOCK_MARKERS__", "()").replace("__LOCKED_HELP__", "''"), "h", "exec")
+    log = update_log_path(tmp_path)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(_json.dumps({"event": "finished", "status": "failed", "expected": __version__, "error": "x"}) + "\n",
+                   encoding="utf-8")
+    from exomind.doctor import run_doctor
+
+    rep = run_doctor(ws)
+    assert not any("Last background update failed" in w for w in rep.get("warnings", []))
+    del ws

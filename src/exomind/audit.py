@@ -50,15 +50,49 @@ def _is_path_like_ref(ref: str) -> bool:
     return ("/" in s) or ("\\" in s) or ("." in s)
 
 
-def _ref_exists(ref: str, project_root: Path, workspace_dir: Path) -> bool:
-    p = Path(ref)
+_POSIX_HOME_RE = re.compile(r"^/(?:home|Users)/[^/]+/(.+)$")
+_WIN_HOME_RE = re.compile(r"^[A-Za-z]:[\\/]+Users[\\/]+[^\\/]+[\\/]+(.+)$", re.IGNORECASE)
+_WIN_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _home_remap(ref: str) -> Path | None:
+    """Map another machine's home-dir path (/home/u/..., C:\\Users\\u\\...) onto this machine's home."""
+    m = _POSIX_HOME_RE.match(ref) or _WIN_HOME_RE.match(ref)
+    if not m:
+        return None
+    rest = [seg for seg in re.split(r"[\\/]+", m.group(1)) if seg]
+    return Path.home().joinpath(*rest) if rest else None
+
+
+def _ref_status(ref: str, project_root: Path, workspace_dir: Path) -> Literal["ok", "missing", "foreign"]:
+    """Resolve a file reference. ``foreign`` = absolute path of another OS/machine that cannot be checked here.
+
+    A vault synced between a Linux VPS and a Windows PC carries ``/home/<user>/...`` refs on Windows and
+    ``C:\\Users\\<user>\\...`` refs on Linux. Those used to be joined onto the vault root and reported as
+    missing on every doctor run; now they are remapped onto this machine's home, and skipped when they still
+    cannot be verified.
+    """
+    s = ref.strip()
+    import os as _os
+
+    native_win = _os.name == "nt"
+    foreign_abs = (native_win and s.startswith("/")) or (not native_win and bool(_WIN_ABS_RE.match(s)))
+    if foreign_abs:
+        mapped = _home_remap(s)
+        return "ok" if mapped is not None and mapped.exists() else "foreign"
+    p = Path(s)
     if p.is_absolute():
-        return p.exists()
-    if (project_root / ref).exists():
-        return True
-    if (workspace_dir / ref).exists():
-        return True
-    return False
+        if p.exists():
+            return "ok"
+        mapped = _home_remap(s)
+        return "ok" if mapped is not None and mapped.exists() else "missing"
+    if (project_root / s).exists() or (workspace_dir / s).exists():
+        return "ok"
+    return "missing"
+
+
+def _ref_exists(ref: str, project_root: Path, workspace_dir: Path) -> bool:
+    return _ref_status(ref, project_root, workspace_dir) != "missing"
 
 
 def _parse_rules_md_readonly(rules_path: Path) -> list[str]:
@@ -310,21 +344,29 @@ def run_audit(
         receipts_count = len(receipt_paths)
         for rpath in receipt_paths:
             rfiles = _extract_receipt_files(rpath)
-            for ref in rfiles:
-                if not _is_path_like_ref(ref):
-                    continue
-                if not _ref_exists(ref, project_root, ws.workspace_dir):
-                    findings.append(
-                        AuditFinding(
-                            code="missing_file_ref",
-                            severity="warning",
-                            source=f"receipts/{rpath.name}",
-                            location=rpath.name,
-                            message=f"Referenced file does not exist: {ref}",
-                            target=ref,
-                            recommendation=f"Verify moved or deleted file referenced in receipts/{rpath.name}.",
-                        )
+            missing = [
+                ref
+                for ref in rfiles
+                if _is_path_like_ref(ref) and not _ref_exists(ref, project_root, ws.workspace_dir)
+            ]
+            if missing:
+                # One finding per receipt: a moved repo used to print one doctor line per file (30+ lines).
+                shown = ", ".join(missing[:3]) + (f" (+{len(missing) - 3} more)" if len(missing) > 3 else "")
+                findings.append(
+                    AuditFinding(
+                        code="missing_file_ref",
+                        severity="warning",
+                        source=f"receipts/{rpath.name}",
+                        location=rpath.name,
+                        message=(
+                            f"Referenced file does not exist: {missing[0]}"
+                            if len(missing) == 1
+                            else f"{len(missing)} referenced files do not exist: {shown}"
+                        ),
+                        target=missing[0],
+                        recommendation=f"Verify moved or deleted files referenced in receipts/{rpath.name}.",
                     )
+                )
 
     # 2. Stale / Undated Open Threads
     if ws.threads_path.exists():

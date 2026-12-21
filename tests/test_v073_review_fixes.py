@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import json
 import re
 import time
@@ -846,7 +848,9 @@ def test_g7_user_prompt_latency_600_cards(tmp_path: Path) -> None:
     res = run_user_prompt(ws, prompt="kahve ve uyku hakkında ne karar aldık", stdin_payload={"session_id": "perf"})
     elapsed = time.perf_counter() - t0
     assert res["recalled_count"] >= 1
-    assert elapsed < 2.0, f"UserPromptSubmit took {elapsed:.2f}s at 600 cards"
+    # shared CI runners (esp. windows-latest) are several times slower than a dev machine
+    budget = 8.0 if os.environ.get("CI") else 2.0
+    assert elapsed < budget, f"UserPromptSubmit took {elapsed:.2f}s at 600 cards (budget {budget}s)"
 
 
 def test_g8_bridge_header_truncates_at_line_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

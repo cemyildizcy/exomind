@@ -174,3 +174,27 @@ def test_audit_edge_cases_sqlite_unreadable_migration_incomplete_and_cli_errors(
     assert "sqlite_unreadable" in text
     assert "migration_incomplete" in text
 
+
+
+def test_audit_foreign_machine_paths_are_remapped_or_skipped_and_grouped(tmp_path: Path, monkeypatch) -> None:
+    """v0.7.4: a vault synced between a Linux VPS and Windows must not flood doctor with foreign-OS paths."""
+    import os
+
+    ws = _init_ws(tmp_path)
+    home = tmp_path / "home"
+    (home / "Projects" / "repo").mkdir(parents=True)
+    (home / "Projects" / "repo" / "real.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    now = datetime.now(timezone.utc)
+    if os.name == "nt":
+        foreign = ["/home/someone/Projects/repo/real.py", "/home/someone/Projects/elsewhere/gone.py"]
+    else:
+        foreign = ["C:\\Users\\Someone\\Projects\\repo\\real.py", "C:\\Users\\Someone\\Projects\\elsewhere\\gone.py"]
+    record_receipt(ws, "Foreign paths only", files=foreign, now_dt=now)
+    rep = run_audit(ws, stale_days=14, no_git=True, now_dt=now)
+    assert not [f for f in rep["findings"] if f["code"] == "missing_file_ref"]
+
+    record_receipt(ws, "Many dead native refs", files=[f"src/dead_{i}.py" for i in range(6)], now_dt=now)
+    rep = run_audit(ws, stale_days=14, no_git=True, now_dt=now)
+    dead = [f for f in rep["findings"] if f["code"] == "missing_file_ref"]
+    assert len(dead) == 1 and "6 referenced files" in dead[0]["message"]

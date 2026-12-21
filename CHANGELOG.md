@@ -10,21 +10,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`exomind update` no longer reports a false success (U1, high).** Right after a release, `pip install
   --upgrade exomind` could resolve the previous version from a stale index/CDN cache and exit 0 as a no-op;
   ExoMind then printed "Upgraded exomind to X" and ran the migration under the old code. Now:
-  - every installer pins the target: `pip install --upgrade exomind==X`, `uv tool install --force
-    exomind==X`, `pipx install --force exomind==X`, and the `uv pip` fallback;
-  - after the installer exits, a fresh process verifies the installed version (`importlib.metadata`, or the
-    uv/pipx `exomind --version` shim);
+  - every installer pins the target: `pip install --upgrade exomind==X`, `uv pip install --python <tool env python> exomind==X`,
+    `pipx runpip exomind install --upgrade exomind==X`, and the `uv pip` fallback (never `--force`, see below);
+  - after the installer exits, a fresh process of the upgraded environment's own interpreter verifies the
+    installed version (`importlib.metadata`);
   - on a mismatch or a stale-index error it retries once with the cache bypassed (`--no-cache-dir` /
-    `--refresh` / `--pip-args=--no-cache-dir`), then returns `status=failed` with the installed vs expected
+    `--refresh`), then returns `status=failed` with the installed vs expected
     version and the exact manual command;
   - "Upgraded" is printed, and the post-upgrade migration runs (in the new package), only after verification;
   - on Windows, a locked `exomind.exe` (running MCP server or hook) gets a clear "close your agents and retry"
     message.
 - **Upgrades never break the install (gate B1/B2).**
-  - Never `--force`: uv tool installs use `uv tool install exomind[extras]==X --python <running major.minor>
-    [--with ...]` (extras/`--with` read from `uv-receipt.toml`), and pipx uses `pipx runpip exomind install
-    --upgrade exomind==X`. `--force` rebuilt the tool env, which deleted site-packages and then failed on
-    the locked Scripts dir.
+  - Never rebuild the tool env. uv tool installs are upgraded in place with `uv pip install --python <tool env
+    python> --upgrade exomind[extras]==X` (extras read from `uv-receipt.toml`; `--with` packages stay because
+    the env is kept), and pipx uses `pipx runpip exomind install --upgrade exomind==X`. Both `uv tool install
+    --force` and a plain pinned `uv tool install exomind==X` recreate the env: with an MCP server holding
+    `Scripts\python.exe`, uv deleted `site-packages`, failed on the locked Scripts dir (os error 5), and the
+    rollback could not run either. The receipt stays unpinned, so a later `uv tool upgrade` keeps working.
+  - The installer is detected from `uv-receipt.toml` / `pipx_metadata.json` in the running env, not from the
+    path. The Windows default uv tool dir (`%APPDATA%\uv\data\tools`) and a custom `UV_TOOL_DIR` were
+    detected as pip, so the update ran `python -m pip` in a pip-less env and failed. A pip-less plain venv
+    now uses `uv pip` when `uv` is on PATH.
   - On Windows, when running from the environment's own `exomind.exe` (pip, uv tool or pipx), the package is
     never replaced in-process. That process locks `Scripts\exomind.exe`, so pip uninstalled the old
     version and then hit WinError 32.
@@ -35,12 +41,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - If the upgrade cannot be verified, the helper reinstalls the previous version (a downloaded wheel is
     used when available) and logs a clear "close your agents and run `exomind update --yes` again"
     message. `exomind doctor` reports the last background update failure.
-  - Verified on real Windows sandboxes: a pip venv and an isolated uv tool, each 0.7.2 with the branch updater
-    overlaid, both end at a working 0.7.3. With an unreachable index the install stays intact and doctor
-    warns.
+  - Verified on real Windows sandboxes, each with a live `exomind.exe mcp` server holding the launcher open
+    (as Claude Code / Codex do): a pip venv and an isolated uv tool, both 0.7.2 with this updater overlaid,
+    both end at a working, verified 0.7.3 with the workspace migrated. With an unreachable index the install
+    stays intact, still imports and doctor passes.
   - Subprocess output is decoded as UTF-8 (cp1254 garbled uv output, so lock markers never matched), and the
     lock markers now include `os error 5/32`. The version probe and the post-upgrade migration always use the
     upgraded environment's interpreter, never a PATH lookup of `exomind`.
+- **`exomind doctor` / `audit` no longer flood a synced vault with false "missing file" warnings.** A vault
+  synced between a Linux VPS and Windows carries `/home/<user>/...` refs on Windows (and `C:\Users\...` refs
+  on Linux). They were joined onto the vault root and reported as missing (30 warnings on a real vault). Now
+  another machine's home path is remapped onto this machine's home and checked there, and skipped when it
+  cannot be verified. Missing refs of one receipt are grouped into a single finding.
+- **Test suite is isolated from the agent shell.** Run inside Claude Code, `EXOMIND_SESSION_ID` leaked into
+  the tests and bound CLI closeouts to the developer's live session (1 failure). `tests/conftest.py` clears
+  harness variables per test.
+- **Repository line endings normalized to LF** (`.gitattributes`); mixed CRLF/LF made every Windows edit a
+  whole-file diff.
 - **Imperative acks inject nothing (U2).** "Evet, düzelt" injected an unrelated card. "düzelt" counted as a
   topic word, and v0.7.3's single-keyword prefix pass matched it against "düzeltme" in that card. Bare
   imperatives (düzelt, hallet, güncelle, tamamla, fix, run, proceed, ...) are now ack words. ("geç" stays a topic word: it also means "late".) "evet düzelt",

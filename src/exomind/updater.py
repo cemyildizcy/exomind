@@ -545,11 +545,26 @@ def is_editable_install() -> bool:
 def detect_package_installer() -> str:
     """Return ``"uv-tool"``, ``"pipx"``, or ``"pip"`` based on the active interpreter prefix."""
     prefix = str(sys.prefix).replace("\\", "/").lower()
-    if "/uv/tools/" in prefix and shutil.which("uv"):
+    env_dir = Path(sys.prefix)
+    # v0.7.4: detect by the installer's own receipt, not by path. The Windows default uv tool dir is
+    # %APPDATA%\uv\data\tools (no "/uv/tools/"), and UV_TOOL_DIR / PIPX_HOME can point anywhere; such installs
+    # were treated as pip, and the update ran `python -m pip` in a pip-less env and failed.
+    if ((env_dir / "uv-receipt.toml").is_file() or "/uv/tools/" in prefix or "/uv/data/tools/" in prefix) and shutil.which("uv"):
         return "uv-tool"
-    if "/pipx/venvs/" in prefix and shutil.which("pipx"):
+    if ((env_dir / "pipx_metadata.json").is_file() or "/pipx/venvs/" in prefix) and shutil.which("pipx"):
         return "pipx"
+    if not _env_has_pip() and shutil.which("uv"):
+        return "uv-pip"
     return "pip"
+
+
+def _env_has_pip() -> bool:
+    try:
+        import importlib.util
+
+        return importlib.util.find_spec("pip") is not None
+    except Exception:
+        return True
 
 
 _SUBPROCESS_TEXT = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "check": False}
@@ -570,28 +585,25 @@ def _uv_tool_receipt() -> dict[str, Any]:
     return {}
 
 
-def _uv_tool_install_command(target: str, refresh: bool) -> list[str]:
-    """``uv tool install exomind[extras]==X --python <running major.minor> [--with ...]`` (NEVER --force).
+def _uv_tool_install_command(target: str, refresh: bool, *, reinstall: bool = False) -> list[str]:
+    """In-place pinned upgrade of the uv tool env: ``uv pip install --python <tool env python> exomind[extras]==X``.
 
-    v0.7.4 gate B1: ``--force`` rebuilds the whole tool env; run from the tool's own exomind.exe on Windows,
-    uv deleted site-packages and then failed on the locked Scripts dir, leaving exomind uninstallable.
-    A pinned install without --force upgrades in place and keeps the receipt's interpreter and extras.
+    v0.7.4 E2E (real Windows, MCP server running): ``uv tool install exomind==X`` -- with or without
+    ``--force`` -- sees a changed requirement and RECREATES the tool env. The running MCP server holds the env's
+    ``Scripts\\python.exe``, so uv removed ``Lib\\site-packages``, failed on the locked Scripts dir (os error 5),
+    and exomind was gone. ``uv pip install`` into the existing env replaces only the package (like pip), never
+    the env or its interpreter, and leaves ``uv-receipt.toml`` unpinned so a later ``uv tool upgrade`` works.
+    The receipt's extras are kept; ``--with`` packages stay installed because the env is not rebuilt.
     """
     rec = _uv_tool_receipt()
     extras: list[str] = []
-    withs: list[str] = []
     for req in rec.get("requirements") or []:
-        if not isinstance(req, dict):
-            continue
-        name = str(req.get("name") or "").strip()
-        if name == "exomind":
+        if isinstance(req, dict) and str(req.get("name") or "").strip() == "exomind":
             extras = [str(e) for e in (req.get("extras") or []) if str(e).strip()]
-        elif name:
-            withs.append(name + str(req.get("specifier") or ""))
     spec = f"exomind[{','.join(extras)}]=={target}" if extras else f"exomind=={target}"
-    cmd = ["uv", "tool", "install", spec, "--python", f"{sys.version_info.major}.{sys.version_info.minor}"]
-    for w in withs:
-        cmd.extend(["--with", w])
+    cmd = ["uv", "pip", "install", "--python", sys.executable, "--upgrade", spec]
+    if reinstall:
+        cmd.extend(["--reinstall-package", "exomind"])
     if refresh:
         cmd.append("--refresh")
     return cmd
@@ -762,15 +774,20 @@ def log(event, **kw):
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError:
         pass
-def run(cmd, timeout=900):
+import re
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+def run(cmd, timeout=900, stdout_only=False):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-        return p.returncode, (p.stdout or "") + (p.stderr or "")
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                           creationflags=NO_WINDOW)
+        return p.returncode, (p.stdout or "") if stdout_only else (p.stdout or "") + (p.stderr or "")
     except Exception as exc:
         return 99, str(exc)
 def installed():
-    rc, out = run([cfg["python"], "-c", "import importlib.metadata as m; print(m.version('exomind'))"], 120)
-    return out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else None
+    # stdout only: a warning on stderr must never be mistaken for the version (-> false failure + rollback)
+    rc, out = run([cfg["python"], "-c", "import importlib.metadata as m; print(m.version('exomind'))"], 120, True)
+    m = re.search(r"(\d+\.\d+\.\d+(?:[.\-+]?[0-9A-Za-z.]+)?)", out or "")
+    return m.group(1) if rc == 0 and m else None
 def wait_parent(pid, timeout_s=120):
     if os.name == "nt":
         try:
@@ -852,8 +869,10 @@ def _snapshot_current_wheel(root: Path) -> str | None:
         wheel_dir.mkdir(parents=True, exist_ok=True)
         if any(wheel_dir.glob(f"exomind-{__version__}-*.whl")):
             return str(wheel_dir)
+        # uv tool envs have no pip: download with the base interpreter's pip instead
+        pip_python = sys.executable if _env_has_pip() else str(getattr(sys, "_base_executable", "") or sys.executable)
         proc = subprocess.run(
-            [sys.executable, "-m", "pip", "download", "--no-deps", "--disable-pip-version-check",
+            [pip_python, "-m", "pip", "download", "--no-deps", "--disable-pip-version-check",
              f"exomind=={__version__}", "-d", str(wheel_dir)],
             timeout=120,
             **_SUBPROCESS_TEXT,
@@ -901,7 +920,7 @@ def schedule_detached_upgrade(
     helper_python = str(getattr(sys, "_base_executable", "") or sys.executable)
     if not Path(helper_python).exists():
         helper_python = sys.executable
-    proc = subprocess.Popen([helper_python, "-c", code, json.dumps(cfg)], **kwargs)
+    proc = subprocess.Popen([helper_python, "-I", "-c", code, json.dumps(cfg)], **kwargs)
     return {"helper_pid": proc.pid, "log": str(log_path)}
 
 
@@ -910,8 +929,11 @@ def _build_rollback_commands(installer: str, wheel_dir: str | None) -> list[list
     cur = __version__
     links = ["--find-links", wheel_dir] if wheel_dir else []
     if installer == "uv-tool":
-        cmd = _uv_tool_install_command(cur, False)
-        return [cmd + (["--find-links", wheel_dir] if wheel_dir else []), cmd + ["--reinstall"] + (["--find-links", wheel_dir] if wheel_dir else [])]
+        links_uv = ["--find-links", wheel_dir] if wheel_dir else []
+        return [
+            _uv_tool_install_command(cur, False) + links_uv,
+            _uv_tool_install_command(cur, False, reinstall=True) + links_uv,
+        ]
     if installer == "pipx":
         return [["pipx", "runpip", "exomind", "install", "--force-reinstall", "--no-deps", f"exomind=={cur}", *links]]
     if installer == "uv-pip":
@@ -1429,7 +1451,7 @@ def run_update(
                 result["status"] = "scheduled"
                 result["update_log"] = sched["log"]
                 result["notes"].append(
-                    f"Update scheduled — finishing in the background (exomind {__version__} -> {target}). "
+                    f"Update scheduled - finishing in the background (exomind {__version__} -> {target}). "
                     f"Check `exomind --version` in ~30s, or see {sched['log']}."
                 )
                 return result

@@ -104,7 +104,7 @@ def test_run_update_uses_uv_tool_and_records_installer(tmp_path: Path, monkeypat
     assert res["installer"] == "uv-tool"
     assert res["package_upgraded"] is True
     # v0.7.4: pinned, in place (never --force), keeps the running interpreter
-    assert calls == [["uv", "tool", "install", "exomind==99.0.0", "--python", f"{sys.version_info.major}.{sys.version_info.minor}"]]
+    assert calls == [["uv", "pip", "install", "--python", sys.executable, "--upgrade", "exomind==99.0.0"]]
 
 
 def test_run_update_uses_pipx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

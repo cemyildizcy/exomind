@@ -1105,6 +1105,15 @@ def run_doctor(
     except Exception:
         last_update = None
     if last_update and last_update.get("status") == "failed":
+        try:
+            from exomind import __version__ as _pkg_v
+            from exomind.updater import compare_versions as _cmpv
+
+            if last_update.get("expected") and _cmpv(_pkg_v, str(last_update["expected"])) >= 0:
+                last_update = {**last_update, "superseded": True}
+        except Exception:
+            pass
+    if last_update and last_update.get("status") == "failed" and not last_update.get("superseded"):
         warnings.append(
             f"Last background update failed at {last_update.get('at')}: {str(last_update.get('error') or '')[:300]} "
             f"(installed version: {last_update.get('version')})."
