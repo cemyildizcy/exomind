@@ -50,13 +50,26 @@ def _build_fts_query(query_text: str) -> str:
     return " OR ".join(f'"{tok}"' for tok in unique)
 
 
+class CorruptIndexError(ValueError):
+    """``memory.sqlite`` is damaged. It is a rebuildable index, so no memory is lost."""
+
+
 class SQLiteFTSStore:
     """SQLite + FTS5 persistent store with strict causal visibility enforcement."""
 
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._init_db()
+        try:
+            self._init_db()
+        except sqlite3.DatabaseError as exc:
+            msg = str(exc).lower()
+            if "not a database" in msg or "malformed" in msg:
+                raise CorruptIndexError(
+                    f"The search index {self.db_path.name} is damaged ({exc}). Your memories are safe in the "
+                    "Markdown files. Run `exomind doctor --fix` to rebuild the index."
+                ) from exc
+            raise
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)

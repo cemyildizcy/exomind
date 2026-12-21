@@ -16,6 +16,7 @@ from typing import Any, Sequence
 
 import yaml
 
+from exomind.locking import vault_locked
 from exomind.contracts import MemoryCard, MemoryTier
 from exomind.storage.markdown_cards import card_to_dict
 from exomind.storage.sqlite_fts import SQLiteFTSStore
@@ -611,6 +612,7 @@ def reconcile_markdown_if_changed(ws: ExoMindWorkspace) -> dict[str, Any] | None
             "rules_added": r_added, "rules_deactivated": r_deact, "rules_md_regenerated": regenerated}
 
 
+@vault_locked
 def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> dict[str, Any]:
     """Two-way Markdown <-> SQLite repair & synchronization (`exomind sync` / `exomind doctor --fix`).
 

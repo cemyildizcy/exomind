@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v0.7.5 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v1.0.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -2400,6 +2400,10 @@ def main(
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "bridge" or (args.command == "hook" and getattr(args, "harness", "default") != "default"):
+            from exomind.locking import HOOK_LOCK_TIMEOUT_S, set_lock_timeout
+
+            set_lock_timeout(HOOK_LOCK_TIMEOUT_S)
         if args.command is None:
             from exomind.onboarding import interactive_onboarding, load_active_workspace
 
@@ -2479,6 +2483,10 @@ def main(
     except ValueError as exc:
         output_fn(f"Error: {exc}")
         return 2
+    except OSError as exc:
+        # full disk, missing permission, unreadable file: say so instead of printing a traceback
+        output_fn(f"Error: {exc}")
+        return 1
 
 
 if __name__ == "__main__":

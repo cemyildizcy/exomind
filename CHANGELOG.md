@@ -4,6 +4,37 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-21
+
+First stable release. The CLI, MCP tools, HTTP API and vault format now follow Semantic Versioning (see
+"Stability, Upgrades & Uninstall" in the README). Nothing has to be changed by hand when upgrading from 0.7.x.
+
+### Fixed
+- **Agents that finish at the same time no longer erase each other's memory.** `Last-Session.md`, `Threads.md`,
+  `Rules.md` and `profile.yaml` were updated by read-modify-write without a lock, so the last writer won. When 8
+  `session-end` calls ran in parallel, 0.7.5 lost 1 to 6 of the 8 handoffs in each of three runs, without any
+  error; 1.0.0 lost none. All vault writers
+  (CLI, hooks, MCP, HTTP) now share one operating-system file lock per vault. It is released by the kernel when a
+  process dies, so a crash cannot leave a stale lock.
+- **A crash or a full disk cannot leave a half-written memory file.** Cards, rules, threads, handoffs and the
+  profile are written to a temporary file and swapped in.
+- **A damaged search index is explained.** `memory.sqlite` damage printed a Python traceback. The CLI and MCP now
+  say that the memories are safe in Markdown and that `exomind doctor --fix` rebuilds the index. File errors (full
+  disk, missing permission) are reported in one line too.
+
+### Security
+- **Everything returned by `exomind serve` is redacted.** Only the context bundle was; `recall` and `list` sent
+  stored API keys to the phone app as they were. `redact=false` is accepted but has no effect over HTTP. Local CLI
+  and `stdio` MCP output is unchanged.
+- Redaction also covers Stripe, AWS, GitLab, npm, PyPI and Hugging Face tokens, PEM private keys, and passwords in
+  connection URLs.
+- The rate limiter forgets idle clients, so many different addresses cannot grow its memory without limit.
+
+### Added
+- CI on macOS and on Python 3.13 and 3.14, and a smoke test that installs the built wheel with core dependencies
+  only. A release is published only when all of it passes and the tag matches the package version.
+- Uninstall steps and the stability promise in the README.
+
 ## [0.7.5] - 2026-12-21
 
 Findings from a natural-use E2E: real everyday Turkish prompts against a real 78-card vault, as a user types

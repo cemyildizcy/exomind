@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from exomind.locking import write_text_atomic
 from exomind.contracts import MemoryCard, MemoryTier, RuleProposition
 
 _FRONTMATTER_DELIM = "---"
@@ -138,7 +139,7 @@ class MarkdownCardStore:
         body = meta.pop("text")
         header = json.dumps(meta, ensure_ascii=False, indent=2, sort_keys=True)
         content = f"{_FRONTMATTER_DELIM}\n{header}\n{_FRONTMATTER_DELIM}\n\n{body}\n"
-        path.write_text(content, encoding="utf-8")
+        write_text_atomic(path, content)
         return path
 
     def load_path(self, path: Path) -> MemoryCard:

@@ -39,7 +39,7 @@ def _which(available: set[str]):
 def _update(tmp_path: Path, *, installed_after: list[str], upgrade_procs: list[_Proc], available=frozenset(), prefix="/plain/venv", no_migrate=False):
     if not (tmp_path / ".exomind").exists():
         init_exomind_workspace(tmp_path, ExoMindProfile(language="en", user_name="Dev", project_name="App"))
-    body = json.dumps({"info": {"version": "0.9.9"}}).encode("utf-8")
+    body = json.dumps({"info": {"version": "9.9.9"}}).encode("utf-8")
 
     class _Resp:
         def __enter__(self):
@@ -94,31 +94,31 @@ def test_u1_exit_zero_but_old_version_fails_without_migration(tmp_path: Path) ->
     res, calls = _update(tmp_path, installed_after=["0.7.2"], upgrade_procs=[_Proc(0, "Requirement already satisfied")])
     assert res["status"] == "failed"
     assert res["package_upgraded"] is False
-    assert "0.7.2" in res["error"] and "0.9.9" in res["error"]
+    assert "0.7.2" in res["error"] and "9.9.9" in res["error"]
     assert not any("Upgraded" in n for n in res["notes"])
     assert not any("--migrate-only" in c for c in calls)
     upgrades = [c for c in calls if not _is_version_probe(c)]
     assert len(upgrades) == 2  # pinned attempt + one cache-bypass retry
-    assert upgrades[0][-1] == "exomind==0.9.9" and upgrades[1][-1] == "--no-cache-dir"
+    assert upgrades[0][-1] == "exomind==9.9.9" and upgrades[1][-1] == "--no-cache-dir"
 
 
 def test_u1_retry_with_cache_bypass_then_verified_success_and_migration(tmp_path: Path) -> None:
     res, calls = _update(
         tmp_path,
-        installed_after=["0.7.2", "0.9.9"],
+        installed_after=["0.7.2", "9.9.9"],
         upgrade_procs=[_Proc(0, "ok"), _Proc(0, "ok")],
     )
     assert res["status"] == "updated", res
     assert res["package_upgraded"] is True
-    assert any("Upgraded exomind to 0.9.9" in n and "verified" in n for n in res["notes"])
+    assert any("Upgraded exomind to 9.9.9" in n and "verified" in n for n in res["notes"])
     mig_idx = next(i for i, c in enumerate(calls) if "--migrate-only" in c)
     last_probe = max(i for i, c in enumerate(calls) if _is_version_probe(c))
     assert last_probe < mig_idx  # migration only after verification
 
 
 def test_u1_stale_index_no_matching_distribution_retries_with_bypass(tmp_path: Path) -> None:
-    stale = _Proc(1, "", "ERROR: No matching distribution found for exomind==0.9.9")
-    res, calls = _update(tmp_path, installed_after=["0.9.9"], upgrade_procs=[stale, _Proc(0, "ok")], no_migrate=True)
+    stale = _Proc(1, "", "ERROR: No matching distribution found for exomind==9.9.9")
+    res, calls = _update(tmp_path, installed_after=["9.9.9"], upgrade_procs=[stale, _Proc(0, "ok")], no_migrate=True)
     assert res["status"] == "updated" or res["package_upgraded"] is True
     assert [c for c in calls if not _is_version_probe(c)][1][-1] == "--no-cache-dir"
 
@@ -132,14 +132,14 @@ def test_u1_windows_locked_exe_gets_clear_message(tmp_path: Path) -> None:
 
 
 def test_u1_uv_tool_and_pipx_verify_with_running_interpreter(tmp_path: Path) -> None:
-    res, calls = _update(tmp_path, installed_after=["0.9.9"], upgrade_procs=[_Proc(0)], available={"uv", "exomind"}, prefix="/x/uv/tools/exomind", no_migrate=True)
+    res, calls = _update(tmp_path, installed_after=["9.9.9"], upgrade_procs=[_Proc(0)], available={"uv", "exomind"}, prefix="/x/uv/tools/exomind", no_migrate=True)
     assert res["package_upgraded"] is True, res
-    assert calls[0][:3] == ["uv", "pip", "install"] and "exomind==0.9.9" in calls[0]
+    assert calls[0][:3] == ["uv", "pip", "install"] and "exomind==9.9.9" in calls[0]
     # gate (a): the probe uses THIS environment's interpreter, never `which exomind` (PATH may differ)
     assert calls[1][:2] == [sys.executable, "-c"] and "importlib.metadata" in calls[1][2]
-    res2, calls2 = _update(tmp_path / "p", installed_after=["0.9.9"], upgrade_procs=[_Proc(0)], available={"pipx", "exomind"}, prefix="/x/pipx/venvs/exomind", no_migrate=True)
+    res2, calls2 = _update(tmp_path / "p", installed_after=["9.9.9"], upgrade_procs=[_Proc(0)], available={"pipx", "exomind"}, prefix="/x/pipx/venvs/exomind", no_migrate=True)
     assert res2["package_upgraded"] is True
-    assert calls2[0] == ["pipx", "runpip", "exomind", "install", "--upgrade", "exomind==0.9.9"]
+    assert calls2[0] == ["pipx", "runpip", "exomind", "install", "--upgrade", "exomind==9.9.9"]
 
 
 def test_gate_b1_no_installer_argv_ever_uses_force(tmp_path: Path) -> None:
@@ -171,13 +171,13 @@ def test_gate_b1b_subprocess_output_decoded_as_utf8(tmp_path: Path) -> None:
 
     def _capture(cmd, **kw):
         seen.append(kw)
-        return _Proc(0, "0.9.9\n")
+        return _Proc(0, "9.9.9\n")
 
     init_exomind_workspace(tmp_path, ExoMindProfile(language="en", user_name="Dev", project_name="App"))
     from exomind.updater import _upgrade_and_verify
 
     with patch("exomind.updater.subprocess.run", side_effect=_capture):
-        ok, *_ = _upgrade_and_verify("pip", "0.9.9")
+        ok, *_ = _upgrade_and_verify("pip", "9.9.9")
     assert ok
     assert seen and all(k.get("encoding") == "utf-8" and k.get("errors") == "replace" for k in seen)
     del real
@@ -206,9 +206,9 @@ def test_gate_b2_windows_launcher_schedules_detached_helper(tmp_path: Path, monk
     assert popen_calls[0][0] in (sys.executable, getattr(sys, "_base_executable", sys.executable))
     cfg = json.loads(popen_calls[0][4])
     assert cfg["python"] == sys.executable  # verification still targets the env being upgraded
-    assert cfg["cmds"][0][-1] == "exomind==0.9.9" and cfg["cmds"][1][-1] == "--no-cache-dir"
+    assert cfg["cmds"][0][-1] == "exomind==9.9.9" and cfg["cmds"][1][-1] == "--no-cache-dir"
     assert cfg["rollback"] and not any("--force" == a for c in cfg["cmds"] for a in c)
-    assert cfg["target"] == "0.9.9" and cfg["parent_pid"] and cfg["migrate"] and "--migrate-only" in cfg["migrate"]
+    assert cfg["target"] == "9.9.9" and cfg["parent_pid"] and cfg["migrate"] and "--migrate-only" in cfg["migrate"]
     assert any("Update scheduled" in n for n in res["notes"])
     compile(popen_calls[0][3], "helper", "exec")
 
@@ -230,7 +230,7 @@ def test_gate_b2_doctor_surfaces_failed_background_update(tmp_path: Path) -> Non
 def test_u1_cli_never_prints_upgraded_on_failed_verification(tmp_path: Path) -> None:
     init_exomind_workspace(tmp_path, ExoMindProfile(language="en", user_name="Dev", project_name="App"))
     fake = {"status": "failed", "error": "installed 0.7.2", "notes": [], "package_upgraded": False}
-    with patch("exomind.updater.run_update", return_value={**fake, "current_version": "0.7.2", "latest_version": "0.9.9"}):
+    with patch("exomind.updater.run_update", return_value={**fake, "current_version": "0.7.2", "latest_version": "9.9.9"}):
         out: list[str] = []
         cli_main(["update", "--yes", "--dir", str(tmp_path)], output_fn=out.append)
     assert not any("Upgraded" in o for o in out)

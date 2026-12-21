@@ -15,6 +15,7 @@ from exomind.contracts import MemoryTier
 from exomind.tokenization import TiktokenCounter
 from exomind.continuity import _split_session_cards, upsert_thread
 from exomind.hooks import _strip_md_for_prompt, _truncate_at_boundary
+from exomind.locking import vault_locked
 from exomind.memory_policy import is_only_private, resolve_rule_lane_tokens, strip_private
 from exomind.onboarding import ExoMindWorkspace
 
@@ -30,6 +31,19 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b"), "[REDACTED]"),
     # 5. Slack tokens
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{10,}\b"), "[REDACTED]"),
+    # Other providers: Stripe, AWS, GitLab, npm, Hugging Face, PyPI
+    (re.compile(r"\b(?:sk|rk|whsec)_(?:live_|test_)?[A-Za-z0-9]{16,}\b"), "[REDACTED]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED]"),
+    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}"), "[REDACTED]"),
+    (re.compile(r"\b(?:npm|hf)_[A-Za-z0-9]{30,}\b"), "[REDACTED]"),
+    (re.compile(r"\bpypi-[A-Za-z0-9_\-]{50,}"), "[REDACTED]"),
+    # Password inside a connection URL (postgres://user:pass@host)
+    (re.compile(r"(\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@]{1,64}:)[^\s/@]{1,256}(@)"), r"\1[REDACTED]\2"),
+    # PEM private keys
+    (
+        re.compile(r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)", re.DOTALL),
+        "[REDACTED]",
+    ),
     # 6. Generic key/secret/token/password assignments
     (
         re.compile(
@@ -319,6 +333,7 @@ def _load_ingested_hashes(store_path: Path) -> dict[str, Any]:
     return default
 
 
+@vault_locked
 def ingest_inbox(
     ws: ExoMindWorkspace,
     inbox_path: Path | str,

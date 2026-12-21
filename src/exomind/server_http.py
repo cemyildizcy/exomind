@@ -22,6 +22,7 @@ from exomind.mcp_server import ExoMindMCPServer, _sanitize_remote_text
 
 MAX_BODY_BYTES = 65_536
 _OAUTH_MAX_CLIENTS = 64
+_RATE_LIMIT_MAX_BUCKETS = 4096
 _CSRF_TTL_S = 600.0
 _AUTH_CODE_TTL_S = 120.0
 _ACCESS_TOKEN_TTL_S = 3600.0
@@ -81,6 +82,9 @@ class _TokenBucketRateLimiter:
         capacity = float(max(1, self.rate_per_minute))
         refill_per_sec = self.rate_per_minute / 60.0
         with self._lock:
+            if len(self._buckets) >= _RATE_LIMIT_MAX_BUCKETS:
+                # a bucket idle for a minute is full again, so dropping it changes nothing for that client
+                self._buckets = {ip: b for ip, b in self._buckets.items() if t - b[1] < 60.0}
             tokens, last_t = self._buckets.get(client_ip, (capacity, t))
             elapsed = max(0.0, t - last_t)
             tokens = min(capacity, tokens + elapsed * refill_per_sec)
@@ -298,7 +302,12 @@ def build_openapi_spec(origin: str) -> dict[str, Any]:
                         {"name": "budget", "in": "query", "schema": {"type": "integer", "default": 4000}},
                         {"name": "format", "in": "query", "schema": {"type": "string", "enum": ["md", "json"], "default": "md"}},
                         {"name": "query", "in": "query", "schema": {"type": "string", "default": ""}},
-                        {"name": "redact", "in": "query", "schema": {"type": "boolean", "default": True}},
+                        {
+                            "name": "redact",
+                            "in": "query",
+                            "description": "Kept for compatibility: secrets are always redacted over HTTP.",
+                            "schema": {"type": "boolean", "default": True},
+                        },
                     ],
                     "responses": {"200": {"description": "Compiled context bundle"}},
                 }

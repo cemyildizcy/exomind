@@ -23,7 +23,7 @@ ExoMind keeps your project rules, decisions, open threads, and session handoffs 
 Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this 2-line prompt directly into your agent chat (full protocol: [setup.md](https://www.exomind.tr/setup.md) · [kurulum.md](https://www.exomind.tr/kurulum.md)):
 
 ```text
-Read https://www.exomind.tr/setup.md and follow the ExoMind v0.7.5 setup protocol completely.
+Read https://www.exomind.tr/setup.md and follow the ExoMind v1.0.0 setup protocol completely.
 Install anything missing (`uv`, Python 3.12, `exomind`) and run every command directly yourself (never send me to a terminal); walk through the setup wizard in chat with helpful suggestions, create my main folder at `~/Documents/<NameSurname>OS`, wire hooks + MCP (for Codex, add `trust_level = "trusted"` in `~/.codex/config.toml`), and tell me to open a NEW CHAT in that folder.
 ```
 
@@ -58,7 +58,7 @@ exomind prompt --agent gemini-mobile --lang en
 
 ## Why ExoMind?
 
-| Capability | Flat `CLAUDE.md` / `.cursorrules` | Mem0 / Supermemory / Basic Memory Cloud | Zep / Graphiti | **ExoMind `v0.7.5`** |
+| Capability | Flat `CLAUDE.md` / `.cursorrules` | Mem0 / Supermemory / Basic Memory Cloud | Zep / Graphiti | **ExoMind `v1.0`** |
 | --- | --- | --- | --- | --- |
 | **Price & Storage** | `$0`, local text file | `$10–$399/mo` cloud SaaS or paywalled mobile sync | Heavy Neo4j/FalkorDB + LLM extraction cost | **`$0` MIT, `<50 MB`, plain Markdown + SQLite (`git diff`-able)** |
 | **Rule Persistence** | Entire file dumped every turn; rules buried after compaction | Top-k vector search can drop or contradict constraints | Graph extraction without strict rule-lane budget | **Deterministic rule lane (every active rule injected in full, configurable `rule_lane_tokens`; `B_rule <= 250` benchmark invariant, `CR = 0.000`, auto-supersession)** |
@@ -204,6 +204,26 @@ pip install "exomind[nlp]"       # Stanza + zemberek-python morphological analyz
 pip install "exomind[research]"  # NetworkX, SciPy, Optuna, Statsmodels, plotting
 pip install "exomind[all]"       # Full dense + NLP + research stack
 ```
+
+## Stability, Upgrades & Uninstall
+
+Starting with `1.0.0`, ExoMind follows [Semantic Versioning](https://semver.org). Within `1.x`:
+
+- **Stable:** CLI commands and flags, MCP tool names and arguments, the HTTP API, and the `.exomind/` vault format. A `1.x` release always opens a vault written by an older release (`0.3` and later) and migrates it after taking a backup.
+- **Not covered:** importing `exomind` as a Python library, the exact wording of hook and CLI text, and the `[research]` tooling.
+- **Your data:** Markdown is the source of truth and `memory.sqlite` is a rebuildable index. Several agents can write to the same vault at the same time.
+- **Platforms:** every release is tested on Linux, Windows, and macOS, from Python 3.11 to 3.14.
+
+```bash
+exomind update --yes                       # upgrade; `exomind rollback --list` shows config snapshots
+
+# Uninstall: remove the hooks and MCP entries, then the package
+exomind hooks uninstall --mcp
+exomind bridge uninstall                   # only if you installed the global bridge
+uv tool uninstall exomind                  # or: pip uninstall exomind
+```
+
+Uninstalling never deletes `.exomind/`: your notes stay as plain Markdown until you remove the folder yourself.
 
 ---
 

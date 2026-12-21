@@ -24,6 +24,7 @@ from exomind.cognitive.importance import (
     extract_entities_and_roots,
 )
 from exomind.contracts import CausalQuery, DialogueTurn, GateDecision, MemoryCard, MemoryTier
+from exomind.locking import vault_locked, write_text_atomic
 from exomind.memory_policy import (
     is_card_expired,
     is_only_private,
@@ -746,11 +747,9 @@ class ExoMindWorkspace:
         raise RuntimeError("Could not allocate a unique card id.")  # pragma: no cover
 
     def _save_profile(self) -> None:
-        self.profile_path.write_text(
-            yaml.safe_dump(profile_to_mapping(self.profile), allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
-        )
+        write_text_atomic(self.profile_path, yaml.safe_dump(profile_to_mapping(self.profile), allow_unicode=True, sort_keys=False))
 
+    @vault_locked
     def sync_rules_files(self) -> None:
         """Synchronize ``Rules.md`` and ``profile.yaml`` from authoritative SQLite rule states."""
         all_cards = self.sqlite_store.get_causal_cards(
@@ -784,10 +783,7 @@ class ExoMindWorkspace:
                 superseded.append((raw_txt, sup_by))
 
         self.profile.rules = active_texts
-        self.rules_path.write_text(
-            _render_rules_md(self.profile, superseded_entries=superseded, rule_meta=rule_meta),
-            encoding="utf-8",
-        )
+        write_text_atomic(self.rules_path, _render_rules_md(self.profile, superseded_entries=superseded, rule_meta=rule_meta))
         self._save_profile()
         self._record_rules_snapshot(all_cards)
 
@@ -850,6 +846,7 @@ class ExoMindWorkspace:
             if _is_card_active(c)
         ]
 
+    @vault_locked
     def remember(
         self,
         text: str,
@@ -1111,6 +1108,7 @@ class ExoMindWorkspace:
             "metadata": dict(card.metadata),
         }
 
+    @vault_locked
     def supersede_card(
         self,
         identifier: str,
@@ -1162,6 +1160,7 @@ class ExoMindWorkspace:
             "tier": new_card.tier.value,
         }
 
+    @vault_locked
     def forget_card(
         self,
         identifier: str,
@@ -1229,6 +1228,7 @@ class ExoMindWorkspace:
         flagged.sort(key=lambda d: -int(d["tokens"]))
         return flagged
 
+    @vault_locked
     def retier_card(
         self,
         identifier: str,

@@ -85,7 +85,7 @@ def test_session_start_cached_update_notice_dismiss_and_env_opt_out(
     ws = _init_ws(tmp_path)
 
     state = read_version_state(tmp_path)
-    state["update_check"]["latest_version"] = "0.9.5"
+    state["update_check"]["latest_version"] = "9.9.5"
     write_version_state(tmp_path, state)
 
     # Strictly zero network calls!
@@ -93,7 +93,7 @@ def test_session_start_cached_update_notice_dismiss_and_env_opt_out(
         res = run_session_start(ws, budget=1000)
     assert res["update_notice"] is not None
     assert "Update available:" in res["update_notice"]
-    assert "0.9.5" in res["update_notice"]
+    assert "9.9.5" in res["update_notice"]
     assert res["update_notice"] in res["context_block"]
 
     # Budget == 0 omits notices cleanly
@@ -102,7 +102,7 @@ def test_session_start_cached_update_notice_dismiss_and_env_opt_out(
     assert res_zero["hygiene_notice"] is None
 
     # Dismiss suppresses notice
-    dismiss_update_version(tmp_path, "0.9.5")
+    dismiss_update_version(tmp_path, "9.9.5")
     res_dis = run_session_start(ws, budget=1000)
     assert res_dis["update_notice"] is None
 
