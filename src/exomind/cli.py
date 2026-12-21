@@ -1393,6 +1393,12 @@ def _cmd_sync(args: argparse.Namespace, output_fn: Callable[[str], None] = print
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
     res = sync_workspace(ws)
+    try:
+        from exomind.onboarding import prune_embedding_cache
+
+        res["embed_cache"] = prune_embedding_cache(ws)
+    except Exception:
+        pass
     if args.json:
         output_fn(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -1467,6 +1473,13 @@ def _cmd_compact(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
         closed_older_than_days=closed_days,
         archive_expired=bool(getattr(args, "expired", False)),
     )
+    if not args.dry_run:
+        try:
+            from exomind.onboarding import prune_embedding_cache
+
+            res["embed_cache"] = prune_embedding_cache(ws)
+        except Exception:
+            pass
     if args.json:
         output_fn(json.dumps(res, ensure_ascii=False, indent=2))
     else:

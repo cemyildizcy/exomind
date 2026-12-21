@@ -465,6 +465,17 @@ def _rule_subject_overlap(new_card: MemoryCard, old_card: MemoryCard) -> float:
     return shared / float(union) if union else 0.0
 
 
+# Re-gate N2: the cache file is versioned by algorithm + dimension, so a future change to the hash
+# embedder (or another dim) can never read stale vectors; bump the suffix when the algorithm changes.
+EMBED_CACHE_ALGO_VERSION = "v1"
+EMBED_CACHE_MODEL_TAG = f"hash-ngram-128-{EMBED_CACHE_ALGO_VERSION}"
+_EMBED_CACHE_MAX_ROWS = 50_000
+
+
+def _embed_cache_dir(workspace_dir: Path) -> Path:
+    return Path(workspace_dir) / "session-state" / "embed-cache"
+
+
 def _attach_embedding_cache(pipeline: Any, workspace_dir: Path) -> None:
     """Perf: reuse deterministic hash embeddings across hook calls (gitignored session-state/embed-cache).
 
@@ -476,9 +487,48 @@ def _attach_embedding_cache(pipeline: Any, workspace_dir: Path) -> None:
 
         emb = getattr(pipeline, "embedder", None)
         if isinstance(emb, HashEmbeddingProvider) and getattr(emb, "_cache", None) is None:
-            emb._cache = EmbeddingCache(Path(workspace_dir) / "session-state" / "embed-cache")
+            tag = f"hash-ngram-{int(emb.dimension)}-{EMBED_CACHE_ALGO_VERSION}"
+            emb._cache = EmbeddingCache(_embed_cache_dir(workspace_dir), db_filename=f"{tag}.db")
     except Exception:
         pass
+
+
+def prune_embedding_cache(ws: "ExoMindWorkspace") -> dict[str, int]:
+    """Drop cached vectors whose text is no longer an active card (bounded; called by sync/compact)."""
+    import sqlite3
+    from contextlib import closing
+
+    from exomind.embeddings.bge_m3 import text_sha256
+    from exomind.storage.markdown_cards import card_from_dict
+
+    db = _embed_cache_dir(ws.workspace_dir) / f"{EMBED_CACHE_MODEL_TAG}.db"
+    if not db.is_file():
+        return {"kept": 0, "removed": 0}
+    keep: set[str] = set()
+    try:
+        with closing(sqlite3.connect(f"file:{ws.sqlite_path.as_posix()}?mode=ro", uri=True)) as src:
+            for (cj,) in src.execute("SELECT card_json FROM cards WHERE dialogue_id = ?", (ws.dialogue_id,)):
+                try:
+                    card = card_from_dict(json.loads(cj))
+                except Exception:
+                    continue
+                if _is_card_active(card):
+                    keep.add(text_sha256("hash-ngram-128", card.text))
+    except Exception:
+        return {"kept": 0, "removed": 0}
+    with closing(sqlite3.connect(str(db), timeout=30.0)) as conn:
+        rows = [r[0] for r in conn.execute("SELECT cache_key FROM embedding_cache")]
+        stale = [k for k in rows if k not in keep]
+        for i in range(0, len(stale), 500):
+            chunk = stale[i : i + 500]
+            conn.execute(f"DELETE FROM embedding_cache WHERE cache_key IN ({','.join('?' for _ in chunk)})", chunk)
+        conn.commit()
+        kept = len(rows) - len(stale)
+        if kept > _EMBED_CACHE_MAX_ROWS:  # hard bound: start over rather than grow without limit
+            conn.execute("DELETE FROM embedding_cache")
+            conn.commit()
+            return {"kept": 0, "removed": len(rows)}
+    return {"kept": kept, "removed": len(stale)}
 
 
 class _SharedConnection:

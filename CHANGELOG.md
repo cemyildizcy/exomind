@@ -93,6 +93,19 @@ leaves a trace; rules are never silently cut; noise is filtered only when a prom
 - **Shell hook patterns (S5):** Claude `if` patterns cover `exomind *` and the resolved CLI form (absolute
   path / `uvx exomind`).
 
+### Re-gate fixes
+- **Unbound closeouts never sweep parallel sessions (F1):** `exomind receipt`, `hook session-end` and MCP
+  `exomind_session_end` without a resolvable session mark only `default`. With 2+ live sessions they never
+  clear another live session's dirty state or touched list, so its passive handoff is kept. The MCP tool's
+  optional `session_id` is documented.
+- Up to 3 exact FTS hits outside MCDM's selection are considered at large vault sizes, still through the
+  overlap gate.
+- The embedding cache is versioned (`hash-ngram-128-v1.db`) and pruned to active cards on `exomind sync` /
+  `exomind compact` (hard cap 50k rows).
+- Shell `if` patterns keep quoted paths that contain spaces.
+- The live-session registry is updated under a short file lock.
+- Suggestion sentences ("önerildi", "önerilir", "öneriyorum", "suggested") are not recorded as decisions.
+
 ### Release hygiene
 - `NOTICE` with the upstream MIT notice for AvenoxBeyin v3.29.0, plus attribution headers in ported modules (F11).
 - The PyPI publish workflow runs only after the full CI matrix (ubuntu/windows x py3.11/3.12) passes (F12).

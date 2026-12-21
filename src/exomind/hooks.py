@@ -766,12 +766,15 @@ def write_current_session_pointer(ws: ExoMindWorkspace, session_id: str, *, harn
     if not sid or sid == "default":
         return
     try:
-        live = _read_live_sessions(ws)
-        live[sid] = {"at": time.time(), "harness": harness}
-        _atomic_write_text(
-            session_state_dir(ws) / _CURRENT_SESSION_FILE,
-            json.dumps({"live": live}, ensure_ascii=False) + "\n",
-        )
+        # Re-gate N4: read-modify-write under a short exclusive lock so parallel SessionStarts never drop
+        # each other's entry (fail-open after ~2s: a missing entry only disables auto-binding).
+        with _registry_lock(session_state_dir(ws) / (_CURRENT_SESSION_FILE + ".lock")):
+            live = _read_live_sessions(ws)
+            live[sid] = {"at": time.time(), "harness": harness}
+            _atomic_write_text(
+                session_state_dir(ws) / _CURRENT_SESSION_FILE,
+                json.dumps({"live": live}, ensure_ascii=False) + "\n",
+            )
     except Exception:
         pass
     # Claude Code >= 2.1.296 also copies plain `export NAME='value'` lines into PowerShell tool commands
@@ -787,6 +790,43 @@ def write_current_session_pointer(ws: ExoMindWorkspace, session_id: str, *, harn
                     fh.write(("" if not existing or existing.endswith("\n") else "\n") + line + "\n")
         except Exception:
             pass
+
+
+class _registry_lock:
+    """Tiny cross-process lock via O_EXCL lock file (stale after 10s, gives up after ~2s)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.held = False
+
+    def __enter__(self) -> "_registry_lock":
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + 2.0
+        while True:
+            try:
+                fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+                self.held = True
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.path.stat().st_mtime > 10:
+                        self.path.unlink()
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() > deadline:
+                    return self
+                time.sleep(0.01)
+            except OSError:
+                return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if self.held:
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
 
 
 def _read_live_sessions(ws: ExoMindWorkspace) -> dict[str, dict[str, Any]]:
@@ -1015,14 +1055,33 @@ def read_recent_missing_receipts_count(ws: ExoMindWorkspace, *, now_ts: float | 
         return 0
 
 
+def _protected_live_sessions(ws: ExoMindWorkspace) -> set[str]:
+    """Sessions an UNBOUND closeout must never touch: all live sessions when 2+ run in parallel.
+
+    (With exactly one live session ``resolve_current_session_id`` already bound the closeout to it; with
+    none, the legacy sweep of stale dirty state is harmless.)
+    """
+    try:
+        live = {sid for sid in _read_live_sessions(ws) if read_session_state(ws, sid).get("ended_at") is None}
+    except Exception:
+        return set()
+    return live if len(live) >= 2 else set()
+
+
 def mark_session_receipt_recorded(ws: ExoMindWorkspace, session_id: str | None = None) -> None:
-    """Update ``last_receipt_at`` and clear ``dirty_since`` (and deferred reminder) after a receipt is written."""
+    """Update ``last_receipt_at`` and clear ``dirty_since`` (and deferred reminder) after a receipt is written.
+
+    With a session id only that session is marked. Without one, ``default`` is marked and stale dirty state
+    is swept, EXCEPT live parallel sessions (re-gate F1: A's unbound receipt must never mark B receipted).
+    """
     now_ts = time.time()
+    bound = isinstance(session_id, str) and bool(session_id.strip())
+    protected = set() if bound else _protected_live_sessions(ws)
     # N6: a receipt also settles the transient touched-files list of the same session (or an unowned one),
     # so the next SessionStart does not claim "edited without session-end receipt".
     try:
         t_sid = read_session_touched(ws).get("session_id")
-        if not (isinstance(session_id, str) and session_id.strip()) or not t_sid or t_sid == session_id.strip():
+        if (not bound and t_sid not in protected) or not t_sid or (bound and t_sid == session_id.strip()):
             clear_session_touched(ws)
     except Exception:
         pass
@@ -1051,6 +1110,8 @@ def mark_session_receipt_recorded(ws: ExoMindWorkspace, session_id: str | None =
                 raw_data = json.loads(p.read_text(encoding="utf-8-sig"))
                 if isinstance(raw_data, dict) and raw_data.get("dirty_since") is not None:
                     file_sid = str(raw_data.get("session_id") or "default").strip() or "default"
+                    if file_sid in protected:
+                        continue
                     norm = _normalize_session_state(raw_data, file_sid)
                     norm["last_receipt_at"] = now_ts
                     norm["memory_writes"] = []
@@ -1902,6 +1963,13 @@ _DECISION_FOLDED_RE = re.compile(
 )
 
 
+_SUGGESTION_FOLDED_RE = re.compile(
+    r"\boner(?:ildi|ilir|iyorum|iyoruz|ebilirim|isi|eririm|ilen)\b|\bsuggest(?:ed|s)?\b|\brecommend(?:ed|s)?\b"
+    r"|\bcould\s+use\b|\bmight\s+use\b",
+    re.IGNORECASE,
+)
+
+
 def _is_recap_text(text: str) -> bool:
     """True when a user turn only asks for a recap / continuity ("nerede kalmıştık, açık konular neler?")."""
     if not text:
@@ -1924,7 +1992,10 @@ def _extract_decision_sentences(texts: Sequence[str], *, limit: int = 3) -> list
     for txt in texts:
         for sent in re.split(r"(?<=[.!?])\s+|\n+", txt or ""):
             s = sent.strip()
-            if 12 <= len(s) and _DECISION_FOLDED_RE.search(_fold_tr(s)):
+            fs = _fold_tr(s)
+            if _SUGGESTION_FOLDED_RE.search(fs) and not re.search(r"\bkarar\b|\bdecided\b", fs):
+                continue  # re-gate N5: "önerildi / önerilir / öneriyorum" is a suggestion, not a decision
+            if 12 <= len(s) and _DECISION_FOLDED_RE.search(fs):
                 s = s if len(s) <= 160 else s[:157].rstrip() + "..."
                 if s not in out:
                     out.append(s)
@@ -2841,7 +2912,10 @@ def run_session_end(
         threads=[t["title"] for t in updated_threads],
     )
     auto_compact = compact_workspace(ws, keep=HYGIENE_LAST_SESSION_MAX_CARDS)
-    if not touched_is_other_session:
+    touched_is_live_other = bool(
+        not raw_sid and isinstance(touched_sid, str) and touched_sid.strip() in _protected_live_sessions(ws)
+    )
+    if not touched_is_other_session and not touched_is_live_other:
         clear_session_touched(ws)
 
     # Update per-session receipt timestamp and clear dirty/dedupe state
@@ -2857,8 +2931,10 @@ def run_session_end(
         sstate["scoped_rules_delivered"] = []
         write_session_state(ws, raw_sid, sstate)
     else:
+        # Unbound closeout (re-gate F1): never mark live parallel sessions receipted
+        protected = _protected_live_sessions(ws)
         target_sids = ["default"]
-        if isinstance(touched_sid, str) and touched_sid.strip():
+        if isinstance(touched_sid, str) and touched_sid.strip() and touched_sid.strip() not in protected:
             target_sids.append(touched_sid.strip())
         for tsid in dict.fromkeys(target_sids):
             sstate = read_session_state(ws, tsid)
@@ -2874,6 +2950,8 @@ def run_session_end(
                     raw_data = json.loads(p.read_text(encoding="utf-8"))
                     if isinstance(raw_data, dict) and raw_data.get("dirty_since") is not None:
                         file_sid = str(raw_data.get("session_id") or "default").strip() or "default"
+                        if file_sid in protected:
+                            continue
                         norm = _normalize_session_state(raw_data, file_sid)
                         norm["last_receipt_at"] = now_ts
                         norm["memory_writes"] = []
@@ -3318,21 +3396,22 @@ def run_user_prompt(
         # Cheap gate first: FTS5 card hits (+ vault FTS) decide whether the full MCDM recall is worth running
         fts_ids: set[str] = set()
         fts_top_id = ""
+        fts_live: list[MemoryCard] = []
+        try:
+            # gate text (topic words only on the mixed continuity path) keeps "ne yaptık" out of the query
+            fts_hits = ws.sqlite_store.search_fts(
+                ws.dialogue_id,
+                gate_prompt if recall_matched and gate_prompt != effective_prompt else effective_prompt,
+                1e12,
+                10**9,
+                limit=20,
+            )
+            fts_live = [c for c, _ in fts_hits if not is_card_expired(c) and _is_card_active(c)]
+        except Exception:
+            fts_live = []
         if not recall_matched:
-            try:
-                fts_hits = ws.sqlite_store.search_fts(
-                    ws.dialogue_id,
-                    effective_prompt,
-                    1e12,
-                    10**9,
-                    limit=20,
-                )
-                fts_live = [c for c, _ in fts_hits if not is_card_expired(c)]
-                fts_ids = {c.card_id for c in fts_live}
-                fts_top_id = fts_live[0].card_id if fts_live else ""
-            except Exception:
-                fts_ids = set()
-                fts_top_id = ""
+            fts_ids = {c.card_id for c in fts_live}
+            fts_top_id = fts_live[0].card_id if fts_live else ""
         # N3/B2/S4: FTS5 matches whole tokens only, so "vize" never hits "vizesi". A separate prefix pass
         # finds INFLECTION-ONLY hits; they never feed the exact-FTS agreement rules (no noise) and get
         # their own narrow admission below (short question, overlap gate, top 3 prefix hits only).
@@ -3372,9 +3451,31 @@ def run_user_prompt(
                     (c.card_id in fts_ids) or (not b.zero_seed_fallback and b.c_graph > 0.0)
                 ):
                     new_cards.append(c)
+            # Re-gate N1: at large vault sizes the top <= 3 EXACT FTS hits can fall outside MCDM's selection;
+            # consider them too (overlap gate still applies, same recall_matched semantics).
+            admitted = {c.card_id for c in new_cards}
+            selected_ids = {c.card_id for c in dec.selected_cards}
+            n_fts_added = 0
+            for fcard in fts_live[:3]:
+                if fcard.card_id in selected_ids or fcard.card_id in admitted or fcard.card_id in delivered:
+                    continue
+                if fcard.tier == MemoryTier.RULE:
+                    continue  # rules ride the rule lane, never the recall block
+                if not _passes_lexical_overlap_gate(
+                    gate_prompt,
+                    fcard.text,
+                    card_id=fcard.card_id,
+                    recall_matched=recall_matched,
+                    concept_roots=fcard.concept_roots,
+                ):
+                    continue
+                new_cards.append(fcard)
+                admitted.add(fcard.card_id)
+                n_fts_added += 1
+                if n_fts_added >= 2:
+                    break
             # B2: top prefix (inflection) hits are admitted even when MCDM under-scores them or they fell
             # out of dec.selected_cards at large vault sizes; the plain overlap gate still has to pass.
-            admitted = {c.card_id for c in new_cards}
             n_terms = len(extract_substantive_topic_tokens(gate_prompt))
             if prefix_hits and n_terms <= _PREFIX_MAX_TERMS:
                 n_added = 0
@@ -4238,9 +4339,12 @@ def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
 def _shell_cli_prefixes(cli_cmd: str) -> list[str]:
     """Command prefixes an agent may type for ExoMind: always ``exomind`` plus the resolved CLI form."""
     out = ["exomind"]
-    resolved = (cli_cmd or "").strip().replace('"', "").strip()
-    if resolved and resolved not in out:
-        out.append(resolved)
+    raw = (cli_cmd or "").strip()
+    unquoted = raw.replace('"', "").strip()
+    # Re-gate N3: an agent may type a spaced path quoted or not -> emit both forms
+    for cand in (raw, unquoted):
+        if cand and cand not in out:
+            out.append(cand)
     return out
 
 

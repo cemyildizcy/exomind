@@ -1258,3 +1258,143 @@ def test_s5_shell_if_patterns_follow_resolved_cli(tmp_path: Path, monkeypatch: p
     data = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
     ifs = {h.get("if") for g in data["hooks"]["PostToolUse"] for h in g["hooks"]}
     assert {"Bash(exomind *)", "PowerShell(exomind *)", "Bash(uvx exomind *)", "PowerShell(uvx exomind *)"} <= ifs
+
+
+# ---------------------------------------------------------------------------
+# Re-gate F1: unresolved closeouts never sweep other live sessions
+# ---------------------------------------------------------------------------
+
+_A_SID = "aaaaaaaa-1111-4111-8111-111111111111"
+_B_SID = "bbbbbbbb-2222-4222-8222-222222222222"
+
+
+def _two_live_with_b_dirty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("EXOMIND_SESSION_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
+    ws = _mert(tmp_path)
+    run_session_start(ws, stdin_payload={"session_id": _A_SID, "hook_event_name": "SessionStart"})
+    run_session_start(ws, stdin_payload={"session_id": _B_SID, "hook_event_name": "SessionStart"})
+    (tmp_path / "notlar.md").write_text("x", encoding="utf-8")
+    run_post_tool(ws, stdin_payload={"session_id": _B_SID, "tool_name": "Edit", "tool_input": {"file_path": str(tmp_path / "notlar.md")}})
+    assert read_session_state(ws, _B_SID)["dirty_since"] is not None
+    return ws
+
+
+def _b_passive_end(ws, tmp_path: Path) -> None:
+    tB = _write_transcript(
+        tmp_path / "tB2.jsonl",
+        [
+            {"type": "user", "message": {"role": "user", "content": "Bitirme projesinde MQTT broker seçimini konuşalım, Mosquitto mu HiveMQ mu?"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "HiveMQ Cloud kullanacağız, Mosquitto yerel test için kalsın; notlar.md dosyasını güncelledim."}]}},
+        ],
+    )
+    res = run_session_end(ws, stdin_payload={"session_id": _B_SID, "transcript_path": str(tB)}, harness="claude")
+    assert not res.get("skipped"), res
+    assert "Mosquitto" in ws.last_session_path.read_text(encoding="utf-8")
+
+
+def test_regate_f1_unbound_receipt_does_not_mark_other_live_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = _two_live_with_b_dirty(tmp_path, monkeypatch)
+    cli_main(["receipt", "--dir", str(tmp_path), "--summary", "Terminalden: A işi bitti"], output_fn=lambda _: None)
+    st = read_session_state(ws, _B_SID)
+    assert st["dirty_since"] is not None and st["last_receipt_at"] is None
+    from exomind.hooks import read_session_touched
+
+    assert read_session_touched(ws)["files"], "B's touched list must survive A's unbound receipt"
+    _b_passive_end(ws, tmp_path)
+
+
+def test_regate_f1_unbound_cli_session_end_does_not_mark_other_live_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = _two_live_with_b_dirty(tmp_path, monkeypatch)
+    cli_main(["hook", "session-end", "--dir", str(tmp_path), "--summary", "Terminalden: A vize planı bitti"], output_fn=lambda _: None)
+    st = read_session_state(ws, _B_SID)
+    assert st["dirty_since"] is not None and st["last_receipt_at"] is None
+    _b_passive_end(ws, tmp_path)
+
+
+def test_regate_f1_mcp_session_end_without_id_does_not_mark_other_live_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from exomind.mcp_server import ExoMindMCPServer
+
+    ws = _two_live_with_b_dirty(tmp_path, monkeypatch)
+    srv = ExoMindMCPServer(tmp_path)
+    resp = srv.handle_message(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": "exomind_session_end", "arguments": {"summary": "MCP: A tarafı kapanış"}}}
+    )
+    assert resp is not None and resp["result"]["isError"] is False
+    st = read_session_state(ws, _B_SID)
+    assert st["dirty_since"] is not None and st["last_receipt_at"] is None
+    _b_passive_end(ws, tmp_path)
+
+    # with an explicit session_id the MCP tool binds exactly that session
+    resp2 = srv.handle_message(
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "exomind_session_end", "arguments": {"summary": "MCP: A kapanış", "session_id": _A_SID}}}
+    )
+    assert resp2["result"]["isError"] is False
+    assert read_session_state(ws, _A_SID)["last_receipt_at"] is not None
+
+
+def test_regate_n1_exact_fts_hits_outside_mcdm_top_are_considered(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    ws.remember("Docker Compose ile Postgres ve Redis servislerini ayağa kaldırdık; Windows volume yolu düzeltildi.", force_semantic=True)
+    for i in range(600):
+        ws.remember(f"Not {i}: proje{i % 37} modülü için ölçüm{i} değeri {i * 7} ve parametre katsayı{i % 11} ayarlandı.", force_semantic=True)
+    res = run_user_prompt(ws, prompt="Docker konusunda ne yaptık?", stdin_payload={"session_id": "rg-n1"})
+    assert "Docker Compose" in res["context_block"], res
+
+
+def test_regate_n2_embedding_cache_is_versioned_and_pruned(tmp_path: Path) -> None:
+    from exomind.onboarding import EMBED_CACHE_MODEL_TAG, prune_embedding_cache
+
+    ws = _ws(tmp_path, lang="en")
+    card = ws.remember("Temporary note about the staging cluster rotation.", force_semantic=True)
+    ws.recall("staging cluster rotation")
+    assert "v1" in EMBED_CACHE_MODEL_TAG
+    removed_before = prune_embedding_cache(ws)
+    assert removed_before["kept"] >= 1
+    ws.forget_card(card.card_id, reason="test")
+    res = prune_embedding_cache(ws)
+    assert res["removed"] >= 1
+
+
+def test_regate_n3_if_patterns_quote_paths_with_spaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import exomind.hooks as hooks_mod
+
+    _ws(tmp_path, lang="en")
+    exe = r'"C:\Program Files\ExoMind\exomind.exe"'
+    monkeypatch.setattr(hooks_mod, "resolve_exomind_command", lambda **_: (exe, exe, []))
+    hooks_mod.install_agent_hooks(tmp_path, agent="claude")
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    ifs = {h.get("if") for g in data["hooks"]["PostToolUse"] for h in g["hooks"]}
+    assert 'Bash("C:\\Program Files\\ExoMind\\exomind.exe" *)' in ifs
+    assert "Bash(exomind *)" in ifs
+
+
+def test_regate_n4_concurrent_session_starts_keep_every_live_entry(tmp_path: Path) -> None:
+    import threading
+
+    from exomind.hooks import _read_live_sessions, write_current_session_pointer
+
+    ws = _ws(tmp_path, lang="en")
+    sids = [f"sess-{i:02d}-0000" for i in range(12)]
+    threads = [threading.Thread(target=write_current_session_pointer, args=(ws, s)) for s in sids]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert set(sids) <= set(_read_live_sessions(ws))
+
+
+def test_regate_n5_suggestions_are_not_decisions() -> None:
+    from exomind.hooks import _extract_decision_sentences
+
+    got = _extract_decision_sentences(
+        [
+            "Mosquitto önerildi ama henüz seçilmedi.",
+            "Bu durumda HiveMQ önerilir.",
+            "Ben Mosquitto öneriyorum.",
+            "Karar: HiveMQ Cloud kullanacağız.",
+        ]
+    )
+    assert got == ["Karar: HiveMQ Cloud kullanacağız."]

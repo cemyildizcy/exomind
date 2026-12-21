@@ -354,7 +354,14 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "facts": {"type": "array", "items": {"type": "string"}, "default": []},
                 "decisions": {"type": "array", "items": {"type": "string"}, "default": []},
                 "files": {"type": "array", "items": {"type": "string"}, "default": []},
-                "session_id": {"type": "string"},
+                "session_id": {
+                    "type": "string",
+                    "description": (
+                        "Agent session id (e.g. $EXOMIND_SESSION_ID). Optional: when omitted, the single live "
+                        "session is used; with parallel sessions nothing is guessed and no other session is "
+                        "marked receipted."
+                    ),
+                },
             },
             "required": ["summary"],
         },
