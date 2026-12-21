@@ -412,6 +412,23 @@ def _tokenize_vault_query(query_text: str) -> list[str]:
     return filtered or raw_tokens
 
 
+_TR_STEM_SUFFIXES = tuple(sorted({
+    "lerinde", "larinda", "lerine", "larina", "lerini", "larini", "lerin", "larin", "leri", "lari", "ler", "lar",
+    "sinde", "sinda", "sini", "sina", "nin", "nun", "dan", "den", "tan", "ten", "si", "su", "in", "un",
+    "da", "de", "ta", "te", "yi", "yu", "ya", "ye", "i", "u", "a", "e",
+}, key=len, reverse=True))
+
+
+def _tr_stem(folded: str) -> str:
+    """Strip one Turkish inflection suffix, keeping a >= 4-char stem ("saatleri" -> "saat", "notlarini" -> "not" is
+    too short so it stays "notlarini"). v0.7.5 natural-use E2E: "akşam çalışma saatleri" missed a note saying
+    "Çalışma saati: 21:00-23:00" because the old fallback only dropped the last two characters."""
+    for suf in _TR_STEM_SUFFIXES:
+        if folded.endswith(suf) and len(folded) - len(suf) >= 4:
+            return folded[: -len(suf)]
+    return folded
+
+
 def _build_vault_fts_query(tokens: Sequence[str]) -> str:
     terms: list[str] = []
     for tok in tokens:
@@ -426,6 +443,9 @@ def _build_vault_fts_query(tokens: Sequence[str]) -> str:
             terms.append(f'"{folded}"*')
         if len(folded) >= 6:
             terms.append(f'"{folded[:-2]}"*')
+        stem = _tr_stem(folded)
+        if stem != folded:
+            terms.append(f'"{stem}"*')
     unique = list(dict.fromkeys(terms))[:48]
     return " OR ".join(unique)
 

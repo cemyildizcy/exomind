@@ -68,3 +68,17 @@ def test_explicit_update_always_asks_pypi_and_ignores_stale_cache(tmp_path: Path
     with patch("exomind.updater.check_pypi_update", side_effect=fake_check):
         run_update(tmp_path, yes=True, no_migrate=True)
     assert seen["force"] is True
+
+
+def test_vault_note_found_through_turkish_plural(tmp_path: Path) -> None:
+    """'akşam çalışma saatleri' must find a note that says 'Çalışma saati: her gün 21:00-23:00'."""
+    from exomind.vault_index import _tr_stem, search_vault_docs
+
+    assert _tr_stem("saatleri") == "saat" and _tr_stem("vizesi") == "vize" and _tr_stem("aksam") == "aksam"
+    ws = init_exomind_workspace(tmp_path, ExoMindProfile(language="tr", user_name="Ece", project_name="Kasa"))
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "ders-plani.md").write_text(
+        "# Ders Planı\n\n> Çalışma saati: her gün 21:00-23:00 (gece verimli)\n", encoding="utf-8"
+    )
+    hits = search_vault_docs(ws, "akşam çalışma saatleri", limit=3)
+    assert any(h.path.endswith("ders-plani.md") for h in hits)

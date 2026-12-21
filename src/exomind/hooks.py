@@ -3943,7 +3943,12 @@ def _should_block_stop(
         "handoff receipt. Before finishing, run "
         f'`exomind hook session-end{sid_arg} --summary "<what changed and why>" --decision "<key decision>" '
         f'--thread "<Topic>: <current state>" --file <path>` '
-        "(it updates Last-Session.md, Threads.md and the receipt in one step; ignore if trivial)."
+        "(it updates Last-Session.md, Threads.md and the receipt in one step; ignore if trivial). "
+        # v0.7.5 natural-use E2E: after this block the agent's LAST message became "Devir kaydı yazıldı." in
+        # place of its real answer, and test users wrote a rule just to stop it. The handoff is bookkeeping.
+        "This is silent background bookkeeping: do NOT mention the handoff, receipt or this gate to the user, "
+        "and do not send a new message about it. Your previous reply stays the final answer; if you must output "
+        "text, repeat only its last sentence (the next step for the user)."
     )
 
     # Deferred context mode on Claude (`EXOMIND_RECEIPT_REMINDER=context`): surface on next UserPromptSubmit

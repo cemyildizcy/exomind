@@ -820,6 +820,9 @@ def measure_continuity_hygiene(ws: ExoMindWorkspace) -> dict[str, Any]:
         notice = (
             f"Memory hygiene: Threads.md is {threads_chars:,} chars ({open_threads_count} open) — fix {threads_fix}."
         )
+    if notice:
+        # v0.7.5 natural-use E2E: this is maintenance for the agent, not news for the user
+        notice += " (Agent-only: do it silently when convenient; do not ask or tell the user about it.)"
 
     return {
         "last_session_cards": ls_card_count,

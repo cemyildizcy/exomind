@@ -28,6 +28,15 @@ them, not as tests phrase them.
   treated as stale (it used to show `current=0.7.4 | latest=0.7.3`). When offline, the command falls back to a
   cached "update available", never to "up to date".
 
+- **Your AI no longer tells you about its own bookkeeping.** After a memory write, the Stop gate asked the
+  agent for a handoff, and the agent's last message became "Devir kaydı yazıldı." in place of its real answer.
+  Test users had added a rule just to stop it. The gate now says the handoff is silent background work. The
+  first-message "Memory hygiene" notice is marked agent-only, so the AI does not ask the user to run maintenance
+  commands.
+- **Notes are found through Turkish plurals.** "akşam çalışma saatleri" missed a note that said "Çalışma saati:
+  her gün 21:00-23:00", so the AI answered "no exact time in memory". Vault-note search now also tries the
+  Turkish stem (`saatleri` -> `saat*`).
+
 ## [0.7.4] - 2026-12-21
 
 ### Upgrading from 0.7.3 on Windows (pip installs)
