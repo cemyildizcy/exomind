@@ -65,9 +65,33 @@ leaves a trace; rules are never silently cut; noise is filtered only when a prom
   `exomind_receipt` and shell `exomind receipt` / `hook session-end` close the gate. Shell `exomind ...` commands
   reach PostToolUse through `if`-filtered Bash/PowerShell hook groups (N8). Prior-session "edited without
   receipt" notices honour recorded receipts (N6).
-- **Performance:** recall loads its throwaway index in one SQLite transaction. UserPromptSubmit at 600 cards
-  went from ~2.6-3.9 s to ~0.3-0.6 s (G7).
+- **Performance:** recall loads its throwaway index in one SQLite transaction (G7). Hash embeddings are cached in
+  the gitignored `session-state/embed-cache/`. Trivial or opt-out prompts skip the tokenizer load. Measured
+  UserPromptSubmit at 600 cards, end to end as a hook process (interpreter start included): ~3.6-3.9 s before,
+  ~1.0-1.5 s now on Windows; trivial prompts ~0.5 s. In-process repeat calls take ~0.3-0.6 s. What remains is
+  interpreter start plus the one-time cl100k tokenizer load (~0.4 s each).
 - The bridge header truncates on line boundaries (G8).
+
+### Final gate fixes (B1-B3, S1-S5)
+- **No cross-session receipts (B1):** CLI closeouts without `--session-id` bind to a live session only when
+  exactly one session is live (env `EXOMIND_SESSION_ID` first). With parallel sessions nothing is guessed, so one
+  session's receipt can never mark another as receipted and swallow its handoff. A harness SessionEnd marks
+  its session ended. The exported `EXOMIND_SESSION_ID='<id>'` is a plain assignment, so Claude Code
+  (>= 2.1.296) also passes it to PowerShell tool commands.
+- **Inflected single keywords (B2):** prefix FTS hits that differ only by inflection ("vize" -> "vizesi",
+  "vizem" -> "vizesi") are tracked separately (top 3). They are admitted for one- or two-keyword questions even
+  when MCDM under-scores them or they fall outside the selected cards. They never feed the exact-FTS agreement
+  rules (S4: "aralık ayı tatilleri", "sıcaklık kaç derece", "proje fikri ver" inject nothing). The one-shared-word
+  relaxation for top FTS hits is limited to <= 2-term questions.
+- **Transcript hygiene (B3):** only real user/assistant records are read. Non-turn records (`api-request-blob`,
+  attachments), "Tool loaded." text next to tool results, and `<system-reminder>` envelopes never become
+  handoff titles or summaries.
+- **Receipts leave a trace (S1):** `exomind receipt` for a known session refreshes that session's Last-Session
+  card. A decision updates the matching open thread. The Stop gate recommends `hook session-end ... --thread`.
+- **One-turn lookups (S2):** a single question with no edits, decisions or memory writes writes no passive handoff.
+- **Audit (S3):** two distinct harness session UUIDs are never reported as a duplicate handoff.
+- **Shell hook patterns (S5):** Claude `if` patterns cover `exomind *` and the resolved CLI form (absolute
+  path / `uvx exomind`).
 
 ### Release hygiene
 - `NOTICE` with the upstream MIT notice for AvenoxBeyin v3.29.0, plus attribution headers in ported modules (F11).

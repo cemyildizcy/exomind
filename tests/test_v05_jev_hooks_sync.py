@@ -394,7 +394,8 @@ def test_six_hooks_lifecycle_and_installer(tmp_path: Path) -> None:
     for ev in ("SessionStart", "UserPromptSubmit", "PostToolUse", "PreCompact", "Stop", "SessionEnd"):
         assert ev in settings["hooks"]
         # v0.7.3 N8: PostToolUse adds two `if`-filtered shell groups (Bash/PowerShell `exomind *`)
-        assert len(settings["hooks"][ev]) == (3 if ev == "PostToolUse" else 1)
+        assert len(settings["hooks"][ev]) >= 1
+        assert len([g for g in settings["hooks"][ev] if not any(h.get("if") for h in g["hooks"])]) == 1
     assert settings["hooks"]["PostToolUse"][0]["matcher"].startswith("Edit|Write|MultiEdit|NotebookEdit")
 
     hermes_yaml = (tmp_path / ".hermes" / "exomind-hooks.yaml").read_text(encoding="utf-8")

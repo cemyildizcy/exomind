@@ -87,7 +87,7 @@ _OPTOUT_RE = re.compile(r"\[(?:kaydetme|no-memory|nosave)\]", re.IGNORECASE)
 _SYNTHETIC_PROMPT_RE = re.compile(
     r"(?:<task-notification>|<system-reminder>|<agent-message|"
     r"<local-command-caveat>|<command-name>|<local-command-stdout>|"
-    r"Another Claude session sent a message:|"
+    r"Another Claude session sent a message:|\ATool loaded\.?\s*\Z|"
     r"This is an app-generated request for a suggested next user message\.)",
     re.IGNORECASE,
 )
@@ -219,7 +219,10 @@ _GLOBAL_SCOPE_NAMES: frozenset[str] = frozenset({"genel", "global", "all", "heps
 OVERLAP_MIN_SHARED = 2
 OVERLAP_COVERAGE_CAP = 4
 OVERLAP_FLOOR = 0.20
-TOP_FTS_MAX_TERMS = 4
+# Final gate S4: at 3-4 terms one shared word admitted noise ("aralık ayı tatilleri" -> exam card); the
+# G4 prompts are now covered by Turkish stem matching + lexical agreement, so the relaxation is limited
+# to <= 2-term questions.
+TOP_FTS_MAX_TERMS = 2
 LONG_PASTE_CHARS = 1500
 LONG_PASTE_KEEP = 12
 LONG_PASTE_MIN_SHARED = 4
@@ -763,12 +766,16 @@ def write_current_session_pointer(ws: ExoMindWorkspace, session_id: str, *, harn
     if not sid or sid == "default":
         return
     try:
+        live = _read_live_sessions(ws)
+        live[sid] = {"at": time.time(), "harness": harness}
         _atomic_write_text(
             session_state_dir(ws) / _CURRENT_SESSION_FILE,
-            json.dumps({"session_id": sid, "harness": harness, "at": time.time()}) + "\n",
+            json.dumps({"live": live}, ensure_ascii=False) + "\n",
         )
     except Exception:
         pass
+    # Claude Code >= 2.1.296 also copies plain `export NAME='value'` lines into PowerShell tool commands
+    # (only when every line in the env file is a plain assignment and the value has no / or \).
     env_file = os.environ.get("CLAUDE_ENV_FILE", "").strip()
     if env_file and _ENV_SAFE_SID_RE.match(sid):
         try:
@@ -782,25 +789,43 @@ def write_current_session_pointer(ws: ExoMindWorkspace, session_id: str, *, harn
             pass
 
 
+def _read_live_sessions(ws: ExoMindWorkspace) -> dict[str, dict[str, Any]]:
+    """Registry of started sessions within the TTL (older or malformed entries dropped)."""
+    ptr = session_state_dir(ws) / _CURRENT_SESSION_FILE
+    try:
+        data = json.loads(ptr.read_text(encoding="utf-8")) if ptr.is_file() else {}
+    except Exception:
+        data = {}
+    raw = data.get("live") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        # v0.7.3-dev single-pointer format {"session_id":..., "at":...}
+        raw = {data["session_id"]: {"at": data.get("at")}} if isinstance(data, dict) and data.get("session_id") else {}
+    now = time.time()
+    out: dict[str, dict[str, Any]] = {}
+    for sid, meta in raw.items():
+        at = meta.get("at") if isinstance(meta, dict) else None
+        if isinstance(sid, str) and sid.strip() and isinstance(at, (int, float)) and now - float(at) <= _CURRENT_SESSION_MAX_AGE_S:
+            out[sid.strip()] = {"at": float(at), "harness": (meta or {}).get("harness", "")}
+    return out
+
+
 def resolve_current_session_id(ws: ExoMindWorkspace) -> str | None:
-    """Live session for CLI commands: ``EXOMIND_SESSION_ID`` env, else a fresh, not-ended pointer."""
+    """Live session for CLI commands without --session-id (B1: never guess between parallel sessions).
+
+    1. ``EXOMIND_SESSION_ID`` (exported by SessionStart via ``CLAUDE_ENV_FILE``), else
+    2. the single started-and-not-ended session within 12 h. With zero or 2+ live sessions this returns
+       ``None`` and the caller keeps its pre-0.7.3 behaviour, so session A's receipt can never mark
+       session B as receipted.
+    """
     env_sid = os.environ.get("EXOMIND_SESSION_ID", "").strip()
     if env_sid:
         return env_sid
-    ptr = session_state_dir(ws) / _CURRENT_SESSION_FILE
-    try:
-        data = json.loads(ptr.read_text(encoding="utf-8")) if ptr.is_file() else None
-    except Exception:
-        data = None
-    if not isinstance(data, dict):
-        return None
-    sid = str(data.get("session_id") or "").strip()
-    at = data.get("at")
-    if not sid or not isinstance(at, (int, float)) or (time.time() - float(at)) > _CURRENT_SESSION_MAX_AGE_S:
-        return None
-    if read_session_state(ws, sid).get("ended_at") is not None:
-        return None
-    return sid
+    live = [
+        sid
+        for sid in _read_live_sessions(ws)
+        if read_session_state(ws, sid).get("ended_at") is None
+    ]
+    return live[0] if len(live) == 1 else None
 
 
 def session_state_path(ws: ExoMindWorkspace, session_id: str) -> Path:
@@ -1800,12 +1825,25 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
     substantive_assistant = ""
     substantive_user = ""
     for rec in records:
+        # B3: Claude writes non-conversation records (api-request-blob, attachment, system ...) whose inner
+        # message still says role=user; only real user/assistant turns are conversation.
+        rtype = str(rec.get("type") or "").strip().lower()
+        if rtype and rtype not in _TRANSCRIPT_TURN_TYPES:
+            continue
         msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
         role = str(msg.get("role") or rec.get("type") or "").lower()
-        txt = _extract_text_and_files(msg.get("content") or rec.get("text") or rec.get("summary") or "")
+        content = msg.get("content") or rec.get("text") or rec.get("summary") or ""
+        if isinstance(content, list) and any(isinstance(b_, dict) and b_.get("type") == "tool_result" for b_ in content):
+            # text next to a tool_result ("Tool loaded.") is harness plumbing, not the user speaking
+            _extract_text_and_files([b_ for b_ in content if isinstance(b_, dict) and b_.get("type") == "tool_use"])
+            continue
+        txt = _extract_text_and_files(content)
         if not txt:
             continue
+        txt = _SYSTEM_REMINDER_BLOCK_RE.sub(" ", txt)
         compact = re.sub(r"\s+", " ", txt).strip()
+        if not compact or _TOOL_LOADED_RE.match(compact):
+            continue
         if role in ("assistant", "model"):
             last_assistant_text = compact
             # G1: only an assistant turn that ANSWERS a substantive user turn counts (no small talk)
@@ -1835,9 +1873,14 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
         "substantive_summary": substantive,
         "memory_writes": list(dict.fromkeys(memory_writes))[-10:],
         "user_topics": user_topics[-6:] if substantive else [],
+        "user_turns": len(user_topics),
         "decisions": _extract_decision_sentences([*user_topics, *assistant_texts]) if substantive else [],
     }
 
+
+_TRANSCRIPT_TURN_TYPES: frozenset[str] = frozenset({"user", "assistant", "model", "message", "human", "ai"})
+_SYSTEM_REMINDER_BLOCK_RE = re.compile(r"<system-reminder>.*?(?:</system-reminder>|\Z)", re.IGNORECASE | re.DOTALL)
+_TOOL_LOADED_RE = re.compile(r"^\s*(?:tool\s+loaded\.?|\[request interrupted by user[^\]]*\])\s*$", re.IGNORECASE)
 
 _EDIT_TOOL_NAMES: frozenset[str] = frozenset(
     {
@@ -2645,6 +2688,16 @@ def run_session_end(
         ):
             lam = str(payload.get("last_assistant_message") or "").strip()
             cand = str(transcript_info.get("substantive_summary") or "").strip()
+            if (
+                cand
+                and int(transcript_info.get("user_turns") or 0) <= 1
+                and not transcript_info.get("files")
+                and not sstate.get("edited_files")
+                and not transcript_info.get("decisions")
+            ):
+                # S2: a single lookup ("src'de ne var?") with no edits/decisions is not worth a handoff;
+                # memory writes below can still make it one
+                cand = ""
             if not cand and lam and _is_substantive_turn_text(re.sub(r"\s+", " ", lam), min_tokens=4):
                 cand = lam if len(lam) <= 240 else lam[:237].rstrip() + "..."
             if cand and is_only_private(cand):
@@ -2795,6 +2848,8 @@ def run_session_end(
     now_ts = time.time()
     if raw_sid:
         sstate = read_session_state(ws, raw_sid)
+        if harness != "default":
+            sstate["ended_at"] = now_ts  # harness SessionEnd: the session is over (live registry ignores it)
         sstate["last_receipt_at"] = now_ts
         sstate["memory_writes"] = []
         sstate["dirty_since"] = None
@@ -2900,19 +2955,34 @@ def deliver_scoped_rules(
 _FTS_PREFIX_TOKEN_RE = re.compile(r"^[0-9a-zçğıöşü]{4,40}$")
 
 
+_PREFIX_MAX_TERMS = 2  # prefix admission is for single-keyword questions ("vize ne zaman?", "vizem ne zaman")
+
+
 def _fts_prefix_card_ids(ws: ExoMindWorkspace, prompt: str, *, limit: int = 10) -> list[str]:
-    """Prefix FTS5 lookup (``"vize"*``) for >= 4-char topic words; read-only, never raises."""
+    return [c.card_id for c in _fts_prefix_card_hits(ws, prompt, limit=limit)]
+
+
+def _fts_prefix_card_hits(ws: ExoMindWorkspace, prompt: str, *, limit: int = 10) -> list[MemoryCard]:
+    """Prefix FTS5 lookup (``"vize"*``) returning only INFLECTION hits: the card has a longer word that
+    starts with the query stem and no exact token equal to it. Read-only, never raises."""
     topics = set(extract_substantive_topic_tokens(prompt))
     if not topics:
         return []
     terms: list[str] = []
+    stems: set[str] = set()
     for w in re.findall(r"[^\s,.;:!?()\[\]\"'`]+", strip_voice_note(prompt)):
         low = w.casefold()
         folded = "".join(_WORD_ASCII_RE.findall(_fold_tr(w)))
         if folded in topics:
-            for cand in (low, folded):
+            variants = [low, folded]
+            # possessive / short suffix tolerance: "vizem" -> "vize", "vizemi" -> "vize"
+            for cut in (1, 2):
+                if len(folded) - cut >= 4:
+                    variants.append(folded[:-cut])
+            for cand in variants:
                 if _FTS_PREFIX_TOKEN_RE.match(cand) and cand not in terms:
                     terms.append(cand)
+                    stems.add(_fold_tr(cand))
     if not terms:
         return []
     match = " OR ".join(f'"{t}"*' for t in terms[:12])
@@ -2929,7 +2999,7 @@ def _fts_prefix_card_ids(ws: ExoMindWorkspace, prompt: str, *, limit: int = 10) 
         return []
     from exomind.storage.markdown_cards import card_from_dict
 
-    out: list[str] = []
+    out: list[MemoryCard] = []
     for r in rows:
         try:
             card = card_from_dict(json.loads(r["cj"]))
@@ -2937,7 +3007,11 @@ def _fts_prefix_card_ids(ws: ExoMindWorkspace, prompt: str, *, limit: int = 10) 
             continue
         if is_card_expired(card) or not _is_card_active(card):
             continue
-        out.append(card.card_id)
+        words = set(_WORD_ASCII_RE.findall(_fold_tr(card.text)))
+        if any(s in words for s in stems):
+            continue  # exact token present -> the regular FTS pass already handles this card
+        if any(any(w.startswith(s) and len(w) > len(s) for w in words) for s in stems):
+            out.append(card)
     return out
 
 
@@ -2974,6 +3048,18 @@ def _render_topic_anchor(
     if not snippet:
         return "", 0
     return f"### Topic Anchor (follow-up to the previous turn)\n{snippet}", len(lines)
+
+
+class _LazyTokenCounter:
+    """Defers the cl100k BPE load (~0.45s) until a token count is actually needed."""
+
+    def __init__(self) -> None:
+        self._real: TiktokenCounter | None = None
+
+    def __getattr__(self, name: str) -> Any:
+        if self._real is None:
+            self._real = TiktokenCounter("cl100k_base")
+        return getattr(self._real, name)
 
 
 def run_user_prompt(
@@ -3031,7 +3117,7 @@ def run_user_prompt(
     }:
         return _empty(reason="synthetic")
 
-    tok = TiktokenCounter("cl100k_base")
+    tok = _LazyTokenCounter()  # perf: trivial/opt-out turns never pay the ~0.45s BPE load
     parts: list[str] = []
     used_tokens = 0
     recalled_items: list[dict[str, Any]] = []
@@ -3247,16 +3333,14 @@ def run_user_prompt(
             except Exception:
                 fts_ids = set()
                 fts_top_id = ""
-            # N3: FTS5 matches whole tokens only, so "vize" never hits "vizesi"; add a prefix pass
-            prefix_ids = _fts_prefix_card_ids(ws, effective_prompt)
-            if prefix_ids:
-                if not fts_top_id:
-                    fts_top_id = prefix_ids[0]
-                fts_ids |= set(prefix_ids)
+        # N3/B2/S4: FTS5 matches whole tokens only, so "vize" never hits "vizesi". A separate prefix pass
+        # finds INFLECTION-ONLY hits; they never feed the exact-FTS agreement rules (no noise) and get
+        # their own narrow admission below (short question, overlap gate, top 3 prefix hits only).
+        prefix_hits = _fts_prefix_card_hits(ws, gate_prompt) if not recall_matched else []
 
         new_cards: list[MemoryCard] = []
         vault_hits: list[Any] = []
-        if (recall_matched or fts_ids) and (time.monotonic() - started_mono) < HOOK_BUDGET:
+        if (recall_matched or fts_ids or prefix_hits) and (time.monotonic() - started_mono) < HOOK_BUDGET:
             dec = ws.recall(effective_prompt, arm_id="arm5", budget_total=recall_budget, max_rule_tokens=0)
             b_map = {b.card_id: b for b in dec.ranked_breakdowns}
             raw_candidates = [c for c in dec.selected_cards if c.card_id not in delivered]
@@ -3288,10 +3372,25 @@ def run_user_prompt(
                     (c.card_id in fts_ids) or (not b.zero_seed_fallback and b.c_graph > 0.0)
                 ):
                     new_cards.append(c)
-                elif b is not None and fts_top_id and c.card_id == fts_top_id and b.score >= 0.2:
-                    # N3: the top lexical (prefix) hit that already passed the overlap gate is kept even
-                    # when MCDM under-scores an inflected single keyword ("vize" -> "vizesi")
-                    new_cards.append(c)
+            # B2: top prefix (inflection) hits are admitted even when MCDM under-scores them or they fell
+            # out of dec.selected_cards at large vault sizes; the plain overlap gate still has to pass.
+            admitted = {c.card_id for c in new_cards}
+            n_terms = len(extract_substantive_topic_tokens(gate_prompt))
+            if prefix_hits and n_terms <= _PREFIX_MAX_TERMS:
+                n_added = 0
+                for pcard in prefix_hits[:3]:
+                    if pcard.card_id in admitted or pcard.card_id in delivered:
+                        continue
+                    # one-keyword question: the inflection hit IS the overlap; two terms: the gate decides
+                    if n_terms > 1 and not _passes_lexical_overlap_gate(
+                        gate_prompt, pcard.text, card_id=pcard.card_id, concept_roots=pcard.concept_roots
+                    ):
+                        continue
+                    new_cards.append(pcard)
+                    admitted.add(pcard.card_id)
+                    n_added += 1
+                    if n_added >= 2:
+                        break
         elif (time.monotonic() - started_mono) < HOOK_BUDGET:
             try:
                 from exomind.vault_index import search_vault_docs
@@ -3694,8 +3793,9 @@ def _should_block_stop(
     reason = (
         f"ExoMind Stop Gate: {what} without a recorded "
         "handoff receipt. Before finishing, run "
-        f'`exomind hook session-end{sid_arg} --summary "<what changed and why>" --decision "<key decision>" --file <path>` '
-        f'(or `exomind receipt{sid_arg} --summary "<result>"`; ignore if trivial).'
+        f'`exomind hook session-end{sid_arg} --summary "<what changed and why>" --decision "<key decision>" '
+        f'--thread "<Topic>: <current state>" --file <path>` '
+        "(it updates Last-Session.md, Threads.md and the receipt in one step; ignore if trivial)."
     )
 
     # Deferred context mode on Claude (`EXOMIND_RECEIPT_REMINDER=context`): surface on next UserPromptSubmit
@@ -4135,6 +4235,15 @@ def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
     return "updated"
 
 
+def _shell_cli_prefixes(cli_cmd: str) -> list[str]:
+    """Command prefixes an agent may type for ExoMind: always ``exomind`` plus the resolved CLI form."""
+    out = ["exomind"]
+    resolved = (cli_cmd or "").strip().replace('"', "").strip()
+    if resolved and resolved not in out:
+        out.append(resolved)
+    return out
+
+
 def _install_claude_hooks(
     base_dir: Path,
     proj_flag: str,
@@ -4150,13 +4259,12 @@ def _install_claude_hooks(
             f"{cli_cmd} hook post-tool{proj_flag} --harness claude",
             CLAUDE_POST_TOOL_MATCHER,
         ),
-        # Shell `exomind remember|receipt|hook session-end` (N8): `if` keeps every other command hook-free
-        ("PostToolUse", f"{cli_cmd} hook post-tool{proj_flag} --harness claude", "Bash", "Bash(exomind *)"),
-        (
-            "PostToolUse",
-            f"{cli_cmd} hook post-tool{proj_flag} --harness claude",
-            "PowerShell",
-            "PowerShell(exomind *)",
+        # Shell `exomind remember|receipt|hook session-end` (N8): `if` keeps every other command hook-free.
+        # S5: patterns follow the resolved CLI too (absolute path, `uvx exomind`, `python -m exomind`).
+        *(
+            ("PostToolUse", f"{cli_cmd} hook post-tool{proj_flag} --harness claude", shell, f"{shell}({prefix} *)")
+            for prefix in _shell_cli_prefixes(cli_cmd)
+            for shell in ("Bash", "PowerShell")
         ),
         ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag} --harness claude", ""),
         ("Stop", f"{cli_cmd} hook stop{proj_flag} --harness claude", ""),

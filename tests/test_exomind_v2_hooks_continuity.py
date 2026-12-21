@@ -134,7 +134,11 @@ def test_hooks_session_start_end_receipt_install_and_doctor(
         # v0.7.3 N8: PostToolUse adds two `if`-filtered shell groups (Bash/PowerShell `exomind *`)
         main_groups = [g for g in settings["hooks"][ev] if not any(h.get("if") for h in g["hooks"])]
         assert len(main_groups) == 1
-        assert len(settings["hooks"][ev]) == (3 if ev == "PostToolUse" else 1)
+        if ev == "PostToolUse":  # extra groups are all `if`-filtered shell groups (count depends on the CLI form)
+            assert len(settings["hooks"][ev]) >= 3
+            assert all(h.get("if") for g in settings["hooks"][ev][1:] for h in g["hooks"])
+        else:
+            assert len(settings["hooks"][ev]) == 1
 
     # 2. Run session-end hook with rule, fact, thread, decision, file
     out.clear()

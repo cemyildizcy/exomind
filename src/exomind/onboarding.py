@@ -465,6 +465,22 @@ def _rule_subject_overlap(new_card: MemoryCard, old_card: MemoryCard) -> float:
     return shared / float(union) if union else 0.0
 
 
+def _attach_embedding_cache(pipeline: Any, workspace_dir: Path) -> None:
+    """Perf: reuse deterministic hash embeddings across hook calls (gitignored session-state/embed-cache).
+
+    The hash embedder is a pure function of the text, so cached vectors are bit-identical; ~0.5s of a
+    600-card UserPromptSubmit was spent re-embedding unchanged cards on every prompt.
+    """
+    try:
+        from exomind.embeddings.bge_m3 import EmbeddingCache, HashEmbeddingProvider
+
+        emb = getattr(pipeline, "embedder", None)
+        if isinstance(emb, HashEmbeddingProvider) and getattr(emb, "_cache", None) is None:
+            emb._cache = EmbeddingCache(Path(workspace_dir) / "session-state" / "embed-cache")
+    except Exception:
+        pass
+
+
 class _SharedConnection:
     """Proxy for one sqlite3 connection whose ``close``/``commit`` are deferred to the bulk session."""
 
@@ -1342,6 +1358,7 @@ class ExoMindWorkspace:
         from exomind.pipeline import create_offline_pipeline
 
         pipeline = create_offline_pipeline(dim=128, use_nlp_models=False)
+        _attach_embedding_cache(pipeline, self.workspace_dir)
         try:
             texts = [c.text for c in ordered]
             seen_turn_ids: set[str] = set()

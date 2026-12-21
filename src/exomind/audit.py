@@ -198,6 +198,7 @@ def _run_git_status_porcelain(project_root: Path) -> tuple[bool, dict[str, str]]
 
 _HEADING_TS_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+·")
 _WORD_RE = re.compile(r"[0-9a-zçğıöşü]{4,}")
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4,12}")
 
 
 def _summary_tokens(block: str) -> set[str]:
@@ -229,7 +230,9 @@ def _duplicate_session_handoffs(cards: list[tuple[str, str]]) -> list[AuditFindi
         close = ts_a is not None and ts_b is not None and abs((ts_a - ts_b).total_seconds()) <= 45 * 60
         union = tok_a | tok_b
         overlap = (len(tok_a & tok_b) / len(union)) if union else 0.0
-        if same_sid or (close and overlap >= 0.3):
+        # S3: two distinct harness session UUIDs are two real sessions, however close in time
+        both_harness = bool(_UUID_RE.match(sid_a) and _UUID_RE.match(sid_b))
+        if same_sid or (close and overlap >= 0.3 and not both_harness):
             out.append(
                 AuditFinding(
                     code="duplicate_session_handoff",

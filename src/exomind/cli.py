@@ -1264,6 +1264,24 @@ def _cmd_receipt(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
         session_id=sid,
     )
     mark_session_receipt_recorded(ws, sid)
+    if sid:
+        # S1: a receipt for a known session also refreshes that session's Last-Session card, so the next
+        # session never reads a stale handoff (the passive SessionEnd skips already-receipted sessions)
+        from exomind.continuity import upsert_last_session_card
+        from exomind.hooks import _apply_decisions_to_threads
+
+        try:
+            upsert_last_session_card(
+                ws,
+                summary=args.summary,
+                session_id=sid,
+                decisions=list(args.decision or ()),
+                refs=list(all_files),
+            )
+        except Exception:
+            pass
+        if args.decision and not getattr(args, "thread", None):
+            _apply_decisions_to_threads(ws, list(args.decision))
     # N4: `--thread "<Topic>: <state>"` keeps Threads.md in step with the receipt
     for raw in getattr(args, "thread", None) or []:
         if ":" in raw:
