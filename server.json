@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cemyildizcy/exomind",
   "title": "ExoMind",
-  "description": "Local-first second brain for AI agents & mobile (Markdown + SQLite + 13-tool stdio & Streamable HTTP MCP + OAuth 2.1 + OpenAPI 3.1)",
+  "description": "Local memory for AI coding agents: rules, decisions and handoffs in plain Markdown and SQLite",
   "version": "1.0.1",
   "repository": {
     "url": "https://github.com/cemyildizcy/exomind",

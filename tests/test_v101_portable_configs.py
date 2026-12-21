@@ -68,3 +68,16 @@ def test_migration_still_refreshes_absolute_commands(tmp_path: Path, monkeypatch
     migrate_workspace(tmp_path)
     assert all(old not in t for t in _texts(tmp_path).values())
     assert Path(json.loads(current)).name == Path(sys.executable).name
+
+
+def test_server_json_is_accepted_by_the_mcp_registry() -> None:
+    """The registry rejects descriptions over 100 characters and checks the marker in the PyPI README."""
+    import json
+
+    from exomind import __version__
+
+    root = Path(__file__).resolve().parent.parent
+    server = json.loads((root / "server.json").read_text(encoding="utf-8"))
+    assert 1 <= len(server["description"]) <= 100
+    assert server["version"] == server["packages"][0]["version"] == __version__
+    assert f"mcp-name: {server['name']}" in (root / "README.md").read_text(encoding="utf-8")

@@ -16,6 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 If 1.0.0 already changed your configs: run `exomind hooks install --auto --mcp` in a normal terminal, where
 `exomind --version` works, and commit the result.
 
+### Added
+- Each release is registered in the official MCP Registry as `io.github.cemyildizcy/exomind`.
+
 ## [1.0.0] - 2026-12-21
 
 First stable release. The CLI, MCP tools, HTTP API and vault format now follow Semantic Versioning (see
