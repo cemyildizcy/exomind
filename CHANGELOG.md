@@ -4,6 +4,47 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 0.7.3 (review + fresh-PC E2E fixes)
+
+v0.7.2 ported AvenoxBeyin v3.29.0 hook behaviour in "8 pillars". An independent review and a fresh-PC end-to-end
+test (PyPI 0.7.2, real Claude Code) showed that several pillars made memory worse than v0.7.0: real questions
+lost their recall and sessions stopped leaving a trace. 0.7.3 keeps what matches AvenoxBeyin's working behaviour
+and fixes the rest. The guiding goals: real questions always get relevant recall; every meaningful session
+leaves a trace; rules are never silently cut; noise is filtered only when a prompt is truly topicless.
+
+### Pillar decisions (keep / fix / revert)
+
+| Pillar (v0.7.2) | Decision | What 0.7.3 does |
+| --- | --- | --- |
+| 1. Strict prompt gating, continuity routing, topicless/deictic abstention, overlap gate | **Fix** | Only a continuity prompt with no topic ("nerede kaldık?") is routed to handoff-only. Continuity plus a topic ("Docker konusunda ne yaptık?") gets the handoff and normal recall (F1). The overlap gate is Turkish-inflection aware: question particles and request words are stripped; card `concept_roots` and buffer-vowel suffixes match; a card that is both an FTS hit and scored well by MCDM passes with one shared term when that term covers half the topic (F3/E2). The 20-minute topic anchor is now read: "bunu yap"/"devam et" re-inject the anchored cards (F4). Precision is unchanged (unrelated cards are still filtered). |
+| 2. Passive SessionEnd non-pollution + 7-day missing-receipt notice | **Fix** (v0.7.0 capture restored) | A passive SessionEnd records a handoff again when the transcript has a real exchange, or when the session stored memory through MCP or the shell. Greeting/ack-only, opted-out, unattended and already-receipted sessions are still skipped (F2/E3). Missing-receipt notice is kept. |
+| 3. Antigravity deferred notices, step-indexed non-human turns, own handoff card | **Keep** | The final output now respects the 9,500-char ceiling, including prepended notices (L2). |
+| 4. Shell-edit detection at Stop, receipt closes gate, deferred reminder mode | **Keep** | The Stop gate also nudges once when memory was written without a receipt (E3). Session ids are quoted when needed. |
+| 5. Project-scoped rules (`[kapsam: X]`, project `Kurallar.md`) | **Keep** | No change. |
+| 6/7. PostToolUse hygiene, OpenCode 2.x, Hermes, Windows timeouts, BOM | **Keep + fix** | PreCompact on Claude Code/Codex returns `{}` (Claude Code rejected `hookSpecificOutput` for PreCompact on every compaction, E1). SessionEnd timeout is 10 s (Claude Code's default budget is 1.5 s, E8). The Claude PostToolUse matcher also sees ExoMind MCP memory writes. |
+| 8. Global cross-project bridge | **Keep, strictly opt-in** | Never installed by `init`/`update`. Install now requires an ExoMind vault (F7). The rule lane is exempt from `--context-chars`, with an explicit "[+N more rules]" pointer (F6). Session ids are quoted (L1). The CLI hints use valid argv order (`exomind --dir <vault> receipt --project <slug>`). |
+
+### Fixed
+- **Rule auto-supersede (F13, high):** sharing one target term with opposite polarity (e.g. "gemini" in an agy
+  privacy rule vs. an Antigravity Gemini-Neon routing rule) no longer deactivates an unrelated rule. Auto-supersede
+  now needs the same subject: subject-word Jaccard >= 0.3, or the same canonical bucket. Weak overlaps are reported as
+  `[possible conflict] <id> stays active ... exomind supersede <id>` (`possible_conflict_card_ids` in JSON/MCP).
+- **SessionStart Goals (E4):** open items from `Goals.md` are injected as "Active Goals".
+- **Live handoff threads (E5):** a handoff's frozen `Open:` items are re-checked against `Threads.md` at injection;
+  threads closed since then show as `Closed since:`.
+- **No duplicate handoff (E6):** a continuity first prompt does not repeat the handoff SessionStart already injected
+  (reset on compaction).
+- **Previous handoff (E7):** SessionStart also shows the previous handoff compactly, so a trivial closeout no longer
+  hides the meaningful one. The protocol text says handoffs are for meaningful work only.
+- **Labels/sources (E9):** `exomind supersede` prints "New semantic card:" for non-rule cards. Local stdio MCP
+  writes are tagged `source=agent-mcp`.
+- **Last-Session titles (L3):** "ExoMind v0.7.2 ..." no longer becomes "ExoMind v0".
+- **`exomind doctor`** runs a hook-output schema probe for every event x claude/codex/antigravity.
+
+### Release hygiene
+- `NOTICE` with the upstream MIT notice for AvenoxBeyin v3.29.0, plus attribution headers in ported modules (F11).
+- The PyPI publish workflow runs only after the full CI matrix (ubuntu/windows x py3.11/3.12) passes (F12).
+
 ## [0.7.2] - 2026-12-21
 
 ### Added
