@@ -131,7 +131,10 @@ def test_hooks_session_start_end_receipt_install_and_doctor(
     assert "# Custom User Header" in agents_md.read_text(encoding="utf-8")
     settings = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
     for ev in ("SessionStart", "UserPromptSubmit", "PostToolUse", "PreCompact", "Stop", "SessionEnd"):
-        assert len(settings["hooks"][ev]) == 1
+        # v0.7.3 N8: PostToolUse adds two `if`-filtered shell groups (Bash/PowerShell `exomind *`)
+        main_groups = [g for g in settings["hooks"][ev] if not any(h.get("if") for h in g["hooks"])]
+        assert len(main_groups) == 1
+        assert len(settings["hooks"][ev]) == (3 if ev == "PostToolUse" else 1)
 
     # 2. Run session-end hook with rule, fact, thread, decision, file
     out.clear()

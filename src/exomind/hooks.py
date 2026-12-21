@@ -67,7 +67,13 @@ _RULE_PROMPT_RE = re.compile(
     r"(?:\bbundan\s+(?:sonra|böyle)\b|\bbunu\s+(?:böyle|bir\s+daha)\s+yapma\b|\bbir\s+daha\s+(?:asla\s+)?\S+(?:ma|me)\b|"
     r"\bartık\s+(?:hep|her\s+zaman|asla)\b|\bhep\s+böyle\s+yap\b|"
     r"\bfrom\s+now\s+on\b|\bgoing\s+forward\b|\bstop\s+doing\b|\bdon['’]?t\s+ever\b|\bdo\s+not\s+ever\b|"
-    r"\bnever\s+again\b|\bnever\s+do\s+(?:this|that)\b|\balways\s+do\s+(?:this|it\s+this\s+way)\b)",
+    r"\bnever\s+again\b|\bnever\s+do\s+(?:this|that)\b|\balways\s+do\s+(?:this|it\s+this\s+way)\b|"
+    # v0.7.3 N7: more durable-intent shapes (still imperative-only; "her zaman merak etmişimdir" is not a rule)
+    r"\bkal[ıi]c[ıi]\s+olsun\b|\b\S+(?:ip|ıp|up|üp)\s+durma\b|"
+    r"\b(?:asla|hi[çc]bir\s+zaman)\b[^.?!\n]{0,40}?\S+(?:ma|me)\b|"
+    r"\bher\s+zaman\b[^.?!\n]{0,40}?\b(?:ver|yap|kullan|yaz|tut|cevapla|ekle|[çc]al[ıi][şs]t[ıi]r|s[öo]yle|uygula|sun|koy|kontrol\s+et)\b(?![\wçğıöşü])|"
+    r"\balways\s+(?:use|write|answer|reply|respond|run|keep|add|put|speak|format|include|start|end|ask|check|test|commit|be)\b|"
+    r"\bnever\s+(?:use|write|answer|reply|respond|run|add|put|say|commit|push|delete|send|share|include|be)\b)",
     re.IGNORECASE,
 )
 _RULE_PROMPT_MAX_CHARS = 300
@@ -746,6 +752,57 @@ def session_state_dir(ws: ExoMindWorkspace) -> Path:
     return ws.workspace_dir / "session-state"
 
 
+_CURRENT_SESSION_FILE = "current-session.ptr"
+_CURRENT_SESSION_MAX_AGE_S = 12 * 3600
+_ENV_SAFE_SID_RE = re.compile(r"^[A-Za-z0-9_.:@+-]{3,128}$")
+
+
+def write_current_session_pointer(ws: ExoMindWorkspace, session_id: str, *, harness: str = "") -> None:
+    """Remember the live agent session for CLI closeouts and export it to Claude's Bash env (N1)."""
+    sid = (session_id or "").strip()
+    if not sid or sid == "default":
+        return
+    try:
+        _atomic_write_text(
+            session_state_dir(ws) / _CURRENT_SESSION_FILE,
+            json.dumps({"session_id": sid, "harness": harness, "at": time.time()}) + "\n",
+        )
+    except Exception:
+        pass
+    env_file = os.environ.get("CLAUDE_ENV_FILE", "").strip()
+    if env_file and _ENV_SAFE_SID_RE.match(sid):
+        try:
+            ef = Path(env_file)
+            existing = ef.read_text(encoding="utf-8") if ef.is_file() else ""
+            line = f"export EXOMIND_SESSION_ID='{sid}'"
+            if line not in existing:
+                with ef.open("a", encoding="utf-8") as fh:
+                    fh.write(("" if not existing or existing.endswith("\n") else "\n") + line + "\n")
+        except Exception:
+            pass
+
+
+def resolve_current_session_id(ws: ExoMindWorkspace) -> str | None:
+    """Live session for CLI commands: ``EXOMIND_SESSION_ID`` env, else a fresh, not-ended pointer."""
+    env_sid = os.environ.get("EXOMIND_SESSION_ID", "").strip()
+    if env_sid:
+        return env_sid
+    ptr = session_state_dir(ws) / _CURRENT_SESSION_FILE
+    try:
+        data = json.loads(ptr.read_text(encoding="utf-8")) if ptr.is_file() else None
+    except Exception:
+        data = None
+    if not isinstance(data, dict):
+        return None
+    sid = str(data.get("session_id") or "").strip()
+    at = data.get("at")
+    if not sid or not isinstance(at, (int, float)) or (time.time() - float(at)) > _CURRENT_SESSION_MAX_AGE_S:
+        return None
+    if read_session_state(ws, sid).get("ended_at") is not None:
+        return None
+    return sid
+
+
 def session_state_path(ws: ExoMindWorkspace, session_id: str) -> Path:
     """Return deterministic hashed path `.exomind/<project>/session-state/<sha256(session_id)[:24]>.json`."""
     sid = (session_id or "default").strip() or "default"
@@ -824,6 +881,7 @@ def _default_session_state(session_id: str = "default") -> dict[str, Any]:
         "missing_receipts_noticed": False,
         "memory_writes": [],
         "handoff_delivered": False,
+        "memory_nudged": False,
     }
 
 
@@ -878,6 +936,7 @@ def _normalize_session_state(raw: Any, session_id: str) -> dict[str, Any]:
     base["missing_receipts_noticed"] = bool(raw.get("missing_receipts_noticed", False))
     base["memory_writes"] = _str_list(raw.get("memory_writes"), 10)
     base["handoff_delivered"] = bool(raw.get("handoff_delivered", False))
+    base["memory_nudged"] = bool(raw.get("memory_nudged", False))
     return base
 
 
@@ -934,6 +993,14 @@ def read_recent_missing_receipts_count(ws: ExoMindWorkspace, *, now_ts: float | 
 def mark_session_receipt_recorded(ws: ExoMindWorkspace, session_id: str | None = None) -> None:
     """Update ``last_receipt_at`` and clear ``dirty_since`` (and deferred reminder) after a receipt is written."""
     now_ts = time.time()
+    # N6: a receipt also settles the transient touched-files list of the same session (or an unowned one),
+    # so the next SessionStart does not claim "edited without session-end receipt".
+    try:
+        t_sid = read_session_touched(ws).get("session_id")
+        if not (isinstance(session_id, str) and session_id.strip()) or not t_sid or t_sid == session_id.strip():
+            clear_session_touched(ws)
+    except Exception:
+        pass
     if isinstance(session_id, str) and session_id.strip():
         sid = session_id.strip()
         sstate = read_session_state(ws, sid)
@@ -1700,6 +1767,8 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
     last_user_text = ""
     touched_files: list[str] = []
     memory_writes: list[str] = []
+    user_topics: list[str] = []
+    assistant_texts: list[str] = []
 
     def _extract_text_and_files(content: Any) -> str:
         if isinstance(content, str):
@@ -1718,6 +1787,9 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
                         mem = detect_memory_write({"tool_name": block.get("name") or "", "tool_input": inp})
                         if mem is not None:
                             memory_writes.append(mem[:100] or "memory card")
+                        tname = str(block.get("name") or "").strip().lower()
+                        if tname and tname not in _EDIT_TOOL_NAMES:
+                            continue  # N6: Read/Grep/Glob paths are not edits and never become Refs
                         for key in ("file_path", "path", "TargetFile", "filename"):
                             val = inp.get(key)
                             if isinstance(val, str) and val.strip() and val.strip() not in touched_files:
@@ -1739,10 +1811,12 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
             # G1: only an assistant turn that ANSWERS a substantive user turn counts (no small talk)
             if substantive_user and _is_substantive_turn_text(compact, min_tokens=4):
                 substantive_assistant = compact
+                assistant_texts.append(compact)
         elif role == "user":
             last_user_text = compact
-            if _is_substantive_turn_text(compact, min_tokens=2):
+            if _is_substantive_turn_text(compact, min_tokens=2) and not _is_recap_text(compact):
                 substantive_user = compact
+                user_topics.append(compact)
 
     def _clip(s: str) -> str:
         return s[:237].rstrip() + "..." if len(s) > 240 else s
@@ -1750,12 +1824,88 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
     chosen = _clip(last_assistant_text or last_user_text)
     # Passive SessionEnd capture: the last *meaningful* assistant turn of a session that had a real user turn
     substantive = _clip(substantive_assistant) if substantive_user and substantive_assistant else ""
+    if substantive and user_topics:
+        # N2: summarise the ask AND the answer, not just the tail of the last reply
+        ask = user_topics[0] if len(user_topics[0]) <= 90 else user_topics[0][:87].rstrip() + "..."
+        ans = substantive_assistant if len(substantive_assistant) <= 150 else substantive_assistant[:147].rstrip() + "..."
+        substantive = f"{ask} → {ans}"
     return {
         "summary": chosen,
         "files": touched_files[:20],
         "substantive_summary": substantive,
         "memory_writes": list(dict.fromkeys(memory_writes))[-10:],
+        "user_topics": user_topics[-6:] if substantive else [],
+        "decisions": _extract_decision_sentences([*user_topics, *assistant_texts]) if substantive else [],
     }
+
+
+_EDIT_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "edit", "write", "multiedit", "notebookedit", "write_file", "edit_file", "replace_file_content",
+        "multi_replace_file_content", "write_to_file", "apply_patch", "code_action", "str_replace_editor",
+        "create_file",
+    }
+)
+_RECAP_FOLDED_RE = re.compile(
+    r"\b(?:acik\s+(?:konu|konular|konulari|is|isler|isleri)|ozet(?:le|ler)?|recap|status|durum(?:u|umuz)?|"
+    r"open\s+(?:threads|topics|items)|what'?s\s+open|neler\s+var|ne\s+durumda(?:yiz)?)\b",
+    re.IGNORECASE,
+)
+_DECISION_FOLDED_RE = re.compile(
+    r"(?:\bkarar\s*(?::|verdik|verildi|kesinlesti|aldik)|\bsectik\b|\bsecildi\b|\bkullanacagiz\b|"
+    r"\bkullaniyoruz\b|\bgidecegiz\b|\bgecildi\b|\bgecilecek\b|\bertelendi\b|\bdecided\b|"
+    r"\bwe(?:'ll|\s+will)\s+use\b|\bgoing\s+with\b|\bwe\s+chose\b|\bswitch(?:ed)?\s+to\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_recap_text(text: str) -> bool:
+    """True when a user turn only asks for a recap / continuity ("nerede kalmıştık, açık konular neler?")."""
+    if not text:
+        return False
+    folded = _fold_tr(strip_voice_note(text))
+    if not (_CONTINUITY_FOLDED_RE.search(folded) or _RECAP_FOLDED_RE.search(folded)):
+        return False
+    residual = _RECAP_FOLDED_RE.sub(" ", _CONTINUITY_FOLDED_RE.sub(" ", folded))
+    rest = [
+        t
+        for t in extract_substantive_topic_tokens(residual)
+        if t not in _CONTINUITY_META_WORDS and t not in _SMALL_TALK_WORDS and t not in {"neler", "ne", "var"}
+    ]
+    return not rest
+
+
+def _extract_decision_sentences(texts: Sequence[str], *, limit: int = 3) -> list[str]:
+    """Sentences that state a decision ("HiveMQ Cloud kullanacağız", "we decided ...")."""
+    out: list[str] = []
+    for txt in texts:
+        for sent in re.split(r"(?<=[.!?])\s+|\n+", txt or ""):
+            s = sent.strip()
+            if 12 <= len(s) and _DECISION_FOLDED_RE.search(_fold_tr(s)):
+                s = s if len(s) <= 160 else s[:157].rstrip() + "..."
+                if s not in out:
+                    out.append(s)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _topic_title(user_texts: Sequence[str], names: Sequence[str] = (), *, max_words: int = 4) -> str:
+    """Handoff title from the user's substantive topic words (no greetings, no addressing by name)."""
+    name_tokens = {t for n in names for t in _WORD_ASCII_RE.findall(_fold_tr(str(n or ""))) if len(t) >= 2}
+    for txt in user_texts:
+        topics = set(extract_substantive_topic_tokens(txt))
+        picked: list[str] = []
+        for w in re.findall(r"[^\s,.;:!?()\[\]\"'`]+", txt):
+            f = _fold_tr(w)
+            fw = "".join(_WORD_ASCII_RE.findall(f))
+            if fw in topics and fw not in _SMALL_TALK_WORDS and fw not in name_tokens:
+                picked.append(w)
+            if len(picked) >= max_words:
+                break
+        if picked:
+            return " ".join(picked)[:44]
+    return ""
 
 
 def _is_substantive_turn_text(text: str, *, min_tokens: int) -> bool:
@@ -2162,7 +2312,13 @@ def run_session_start(
         if (budget > 0 and is_compact)
         else None
     )
-    prior_touched = read_session_touched(ws).get("files", [])
+    prior_state = read_session_touched(ws)
+    prior_touched = prior_state.get("files", [])
+    prior_sid = prior_state.get("session_id")
+    if prior_touched and prior_sid:
+        p_state = read_session_state(ws, prior_sid)
+        if p_state.get("dirty_since") is None and p_state.get("last_receipt_at") is not None:
+            prior_touched = []  # N6: that session did record a receipt
     prior_touched_notice: str | None = (
         f"[Notice] Prior session edited {len(prior_touched)} file(s) without session-end receipt."
         if (budget > 0 and prior_touched)
@@ -2229,7 +2385,7 @@ def run_session_start(
         # 2b. Active Goals (E4: wizard goals were collected but never injected); open items only
         goals_body = _render_open_goals(ws)
         if goals_body:
-            asm.add("goals", "Active Goals", goals_body, 120, hint="read Goals.md")
+            asm.add("goals", "Active Goals", goals_body, _GOALS_TOKEN_BUDGET, hint="read Goals.md")
 
         # 3. Latest Last-Session Handoff Card (+ post-compaction own handoff card recovery)
         if ws.last_session_path.exists():
@@ -2340,6 +2496,7 @@ def run_session_start(
         asm.truncated.append({"section": "context", "reason": "char_ceiling", "omitted": 1})
 
     if explicit_sid:
+        write_current_session_pointer(ws, explicit_sid)
         sstate = read_session_state(ws, explicit_sid)
         changed = False
         if sstate.get("started_at") is None:
@@ -2440,6 +2597,12 @@ def run_session_end(
                 raw_sid = str(val).strip()
                 break
 
+    if not raw_sid and harness == "default":
+        # N1: CLI closeouts without --session-id bind to the live agent session (EXOMIND_SESSION_ID exported
+        # by SessionStart via CLAUDE_ENV_FILE, else the vault's current-session pointer) instead of a
+        # summary slug, so the passive SessionEnd for the same session dedupes against this handoff.
+        raw_sid = resolve_current_session_id(ws)
+
     # Passive harness SessionEnd (no explicit summary/flags and no real payload summary): finalize quietly
     has_explicit_cli = bool(
         (isinstance(summary, str) and summary.strip())
@@ -2497,6 +2660,11 @@ def run_session_end(
                 cand = (cand + f" | Stored memory: {stored}") if cand else f"{_MEMORY_ONLY_SUMMARY_PREFIX}{len(writes)} memory item(s): {stored}"
             if cand:
                 passive_auto_summary = cand
+                title = _topic_title(transcript_info.get("user_topics") or [], _profile_names(ws))
+                if title and (tag or "session").strip().lower() == "session":
+                    tag = title
+                if not decisions:
+                    decisions = [strip_private(d) for d in transcript_info.get("decisions") or [] if d]
         if passive_auto_summary:
             is_passive_harness_end = False
     if is_passive_harness_end:
@@ -2553,11 +2721,13 @@ def run_session_end(
         touched_files = own_files + ([] if touched_is_other_session else list(touched_files))
     merged_files = list(
         dict.fromkeys(
-            [
-                *(f.strip() for f in files if f.strip()),
+            (_normalize_touched_file(ws, f) or f.strip())
+            for f in [
+                *(f for f in files if f.strip()),
                 *transcript_info.get("files", []),
                 *touched_files,
             ]
+            if isinstance(f, str) and f.strip()
         )
     )
 
@@ -2586,6 +2756,9 @@ def run_session_end(
         else:
             t_title, t_body = raw, resolved_summary
         updated_threads.append(upsert_thread(ws, t_title.strip(), t_body.strip(), status="open"))
+
+    if decisions and not threads:
+        updated_threads.extend(_apply_decisions_to_threads(ws, decisions))
 
     receipt = record_receipt(
         ws,
@@ -2722,6 +2895,50 @@ def deliver_scoped_rules(
     sstate["scoped_rules_delivered"] = merged[-_MAX_DELIVERED_IDS:]
     write_session_state(ws, session_id, sstate)
     return _render_scoped_rules(hits), ids
+
+
+_FTS_PREFIX_TOKEN_RE = re.compile(r"^[0-9a-zçğıöşü]{4,40}$")
+
+
+def _fts_prefix_card_ids(ws: ExoMindWorkspace, prompt: str, *, limit: int = 10) -> list[str]:
+    """Prefix FTS5 lookup (``"vize"*``) for >= 4-char topic words; read-only, never raises."""
+    topics = set(extract_substantive_topic_tokens(prompt))
+    if not topics:
+        return []
+    terms: list[str] = []
+    for w in re.findall(r"[^\s,.;:!?()\[\]\"'`]+", strip_voice_note(prompt)):
+        low = w.casefold()
+        folded = "".join(_WORD_ASCII_RE.findall(_fold_tr(w)))
+        if folded in topics:
+            for cand in (low, folded):
+                if _FTS_PREFIX_TOKEN_RE.match(cand) and cand not in terms:
+                    terms.append(cand)
+    if not terms:
+        return []
+    match = " OR ".join(f'"{t}"*' for t in terms[:12])
+    try:
+        from contextlib import closing
+
+        with closing(ws.sqlite_store._connect()) as conn:
+            rows = conn.execute(
+                "SELECT c.card_id AS cid, c.card_json AS cj FROM cards_fts JOIN cards c ON c.card_id = cards_fts.card_id "
+                "WHERE c.dialogue_id = ? AND cards_fts MATCH ? ORDER BY bm25(cards_fts) LIMIT ?",
+                (ws.dialogue_id, match, int(limit)),
+            ).fetchall()
+    except Exception:
+        return []
+    from exomind.storage.markdown_cards import card_from_dict
+
+    out: list[str] = []
+    for r in rows:
+        try:
+            card = card_from_dict(json.loads(r["cj"]))
+        except Exception:
+            continue
+        if is_card_expired(card) or not _is_card_active(card):
+            continue
+        out.append(card.card_id)
+    return out
 
 
 def _render_topic_anchor(
@@ -3030,6 +3247,12 @@ def run_user_prompt(
             except Exception:
                 fts_ids = set()
                 fts_top_id = ""
+            # N3: FTS5 matches whole tokens only, so "vize" never hits "vizesi"; add a prefix pass
+            prefix_ids = _fts_prefix_card_ids(ws, effective_prompt)
+            if prefix_ids:
+                if not fts_top_id:
+                    fts_top_id = prefix_ids[0]
+                fts_ids |= set(prefix_ids)
 
         new_cards: list[MemoryCard] = []
         vault_hits: list[Any] = []
@@ -3065,6 +3288,10 @@ def run_user_prompt(
                     (c.card_id in fts_ids) or (not b.zero_seed_fallback and b.c_graph > 0.0)
                 ):
                     new_cards.append(c)
+                elif b is not None and fts_top_id and c.card_id == fts_top_id and b.score >= 0.2:
+                    # N3: the top lexical (prefix) hit that already passed the overlap gate is kept even
+                    # when MCDM under-scores an inflected single keyword ("vize" -> "vizesi")
+                    new_cards.append(c)
         elif (time.monotonic() - started_mono) < HOOK_BUDGET:
             try:
                 from exomind.vault_index import search_vault_docs
@@ -3085,7 +3312,7 @@ def run_user_prompt(
 
         new_vault_hits = []
         for vh in vault_hits:
-            if vh.path in delivered:
+            if vh.path in delivered or _is_empty_vault_note(vh):
                 continue
             vh_blob = f"{vh.path} {vh.title} {vh.snippet}"
             if not _passes_lexical_overlap_gate(
@@ -3316,6 +3543,46 @@ def _live_handoff_body(ws: ExoMindWorkspace, body: str) -> str:
     return "\n".join(out_lines)
 
 
+_GOALS_TOKEN_BUDGET = 260  # N9: three full goals must fit without a truncation marker
+
+
+def _is_empty_vault_note(vh: Any) -> bool:
+    """True for empty / template-only vault notes (frontmatter + headings + links only) (N9)."""
+    snippet = str(getattr(vh, "snippet", "") or "")
+    body = _FRONTMATTER_RE.sub("", snippet)
+    body = re.sub(r"#+", " ", body)  # snippets are whitespace-collapsed: drop heading markers, keep text
+    body = re.sub(r"\[\[[^\]]*\]\]|[`*_>\-|]", " ", body)
+    title = str(getattr(vh, "title", "") or "")
+    body = body.replace(title, " ")
+    return len(re.sub(r"[^0-9A-Za-zÇĞİÖŞÜçğıöşü]", "", body)) < 12
+
+
+def _apply_decisions_to_threads(ws: ExoMindWorkspace, decisions: Sequence[str]) -> list[dict[str, Any]]:
+    """N4: a recorded decision updates the open thread it is about (shared >= 5-char topic word)."""
+    if not ws.threads_path.exists():
+        return []
+    try:
+        items = [t for t in parse_threads(ws.threads_path.read_text(encoding="utf-8-sig")) if t.section == "open"]
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for dec in decisions:
+        d_toks = {t for t in _WORD_ASCII_RE.findall(_fold_tr(dec)) if len(t) >= 5}
+        best = None
+        best_shared = 0
+        for t in items:
+            t_toks = {x for x in _WORD_ASCII_RE.findall(_fold_tr(t.title)) if len(x) >= 5}
+            shared = sum(1 for x in t_toks if any(y.startswith(x[:5]) for y in d_toks))
+            if shared > best_shared:
+                best, best_shared = t, shared
+        if best is not None and best_shared >= 1:
+            try:
+                out.append(upsert_thread(ws, best.title, f"Karar: {dec.strip()}", status="open"))
+            except Exception:
+                pass
+    return out
+
+
 def _render_open_goals(ws: ExoMindWorkspace, *, max_items: int = 8) -> str:
     """Open goals from Goals.md as compact bullets (done ``- [x]`` items and placeholders skipped)."""
     path = getattr(ws, "goals_path", None) or (ws.workspace_dir / "Goals.md")
@@ -3410,6 +3677,11 @@ def _should_block_stop(
 
     edited = list(sstate.get("edited_files") or read_session_touched(ws).get("files", []))
     mem_writes = list(sstate.get("memory_writes") or [])
+    memory_only = bool(mem_writes) and not sstate.get("edited_files")
+    if memory_only and sstate.get("memory_nudged"):
+        return False, ""  # N8: memory-write nudge fires at most once per session
+    if memory_only:
+        sstate["memory_nudged"] = True
     files_preview = ", ".join(edited[:5]) if edited else "edited workspace files"
     if len(edited) > 5:
         files_preview += f", +{len(edited) - 5} more"
@@ -3525,12 +3797,30 @@ def _extract_post_tool_candidates(
 
 
 # File edits + ExoMind MCP memory writes (E3: a session that only stored memory still owes a handoff)
-CLAUDE_POST_TOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|mcp__.*exomind_(?:remember|supersede|retier)"
+CLAUDE_POST_TOOL_MATCHER = (
+    "Edit|Write|MultiEdit|NotebookEdit|mcp__.*exomind_(?:remember|supersede|retier|session_end|receipt)"
+)
 _SHELL_MEMORY_WRITE_RE = re.compile(
     r"\bexomind(?:\.exe)?\b(?:\s+--dir\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+(remember|supersede|retier)\b(.*)",
     re.IGNORECASE | re.DOTALL,
 )
 _QUOTED_ARG_RE = re.compile(r"\"((?:[^\"\\]|\\.)+)\"|'([^']+)'")
+
+
+_SHELL_RECEIPT_RE = re.compile(
+    r"\bexomind(?:\.exe)?\b(?:\s+--dir\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+(?:receipt\b|hook\s+session-end\b)",
+    re.IGNORECASE,
+)
+
+
+def detect_receipt_write(payload: dict[str, Any]) -> bool:
+    """True when a PostToolUse payload recorded a handoff (MCP exomind_session_end/receipt or shell CLI)."""
+    tool_name = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
+    if "exomind_session_end" in tool_name or "exomind_receipt" in tool_name:
+        return True
+    tin = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    cmd = tin.get("command")
+    return isinstance(cmd, str) and bool(_SHELL_RECEIPT_RE.search(cmd))
 
 
 def detect_memory_write(payload: dict[str, Any]) -> str | None:
@@ -3586,6 +3876,9 @@ def run_post_tool(
 
     # E3: memory writes (exomind remember/supersede/retier via MCP or shell) mark the session as having
     # durable changes, so Stop nudges once for a receipt and a passive SessionEnd can leave a handoff.
+    if detect_receipt_write(payload):
+        # N8: exomind_session_end / exomind_receipt (MCP or shell) settle this harness session
+        mark_session_receipt_recorded(ws, sid if sid != "default" else None)
     mem_text = detect_memory_write(payload)
     if mem_text is not None:
         sstate_m = read_session_state(ws, sid)
@@ -3680,6 +3973,8 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
             "yalnızca anlamlı bir iş bitince (tek satırlık/önemsiz düzenlemeler için değil) son yanıttan önce somut bir devir kaydı yaz (asla genel \"dosyalar güncellendi\" yazma):\n"
             f"   `{cli_cmd} hook session-end{proj_flag} --summary \"<ne değişti ve neden>\" --decision \"<temel karar>\" "
             "--thread \"<Konu>: <güncel durum>\" --file <yol>`\n"
+            "   (Oturum kimliği `EXOMIND_SESSION_ID` üzerinden otomatik bağlanır; biliyorsan `--session-id <id>` ekle. "
+            "Aynı oturum için ikinci bir devir kaydı yazma.)\n"
             f"4. **Konu Yönetimi:** Biten konuları `{cli_cmd} thread close \"<Konu>\" --note \"<sonuç>\"` ile kapat; "
             f"açık konuları `{cli_cmd} threads` ile gör.\n"
             "5. **Kasa ve Bilgi Notları:** `recall` sonucu `[VAULT & KNOWLEDGE NOTES]` / `vault_notes` döndürdüğünde, "
@@ -3701,6 +3996,8 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
         "before your final reply, only when meaningful work finished (not for one-line/trivial edits), record a concrete handoff (never generic \"updated files\"):\n"
         f"   `{cli_cmd} hook session-end{proj_flag} --summary \"<what changed & why>\" --decision \"<key decision>\" "
         "--thread \"<Topic>: <current state>\" --file <path>`\n"
+        "   (The session is bound automatically via `EXOMIND_SESSION_ID`; add `--session-id <id>` when you know it. "
+        "Never write a second handoff for the same session.)\n"
         f"4. **Manage Threads:** Close completed topics with `{cli_cmd} thread close \"<Topic>\" --note \"<outcome>\"`. "
         f"Inspect open work with `{cli_cmd} threads`.\n"
         "5. **Vault & Knowledge Notes:** When `recall` returns `[VAULT & KNOWLEDGE NOTES]` / `vault_notes`, "
@@ -3737,7 +4034,7 @@ def _platform_hook_timeout(event_name: str) -> int:
 
 def _upsert_hooks_json(
     path: Path,
-    events: Sequence[tuple[str, str, str]],
+    events: Sequence[tuple[str, ...]],
     *,
     timeout: int | None = None,
     extra_handler_fields: dict[str, dict[str, Any]] | None = None,
@@ -3756,7 +4053,7 @@ def _upsert_hooks_json(
         hooks = {}
         data["hooks"] = hooks
 
-    def _upsert_event(event_name: str, cmd: str, matcher: str = "") -> None:
+    def _upsert_event(event_name: str, cmd: str, matcher: str = "", handler_if: str | None = None) -> None:
         entries = hooks.get(event_name)
         if not isinstance(entries, list):
             entries = []
@@ -3771,7 +4068,7 @@ def _upsert_hooks_json(
             for h in sub_hooks:
                 if not isinstance(h, dict):
                     continue
-                if "exomind hook" in str(h.get("command", "")):
+                if "exomind hook" in str(h.get("command", "")) and h.get("if") == handler_if:
                     h["type"] = "command"
                     h["command"] = cmd
                     if ev_timeout is not None:
@@ -3780,13 +4077,16 @@ def _upsert_hooks_json(
                     entry["matcher"] = matcher
                     return
         handler: dict[str, Any] = {"type": "command", "command": cmd}
+        if handler_if:
+            handler["if"] = handler_if
         if ev_timeout is not None:
             handler["timeout"] = ev_timeout
         handler.update((extra_handler_fields or {}).get(event_name, {}))
         entries.append({"matcher": matcher, "hooks": [handler]})
 
-    for event_name, cmd, matcher in events:
-        _upsert_event(event_name, cmd, matcher)
+    for ev in events:
+        event_name, cmd, matcher = ev[0], ev[1], ev[2]
+        _upsert_event(event_name, cmd, matcher, ev[3] if len(ev) > 3 else None)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return "updated" if existed else "configured"
 
@@ -3850,6 +4150,14 @@ def _install_claude_hooks(
             f"{cli_cmd} hook post-tool{proj_flag} --harness claude",
             CLAUDE_POST_TOOL_MATCHER,
         ),
+        # Shell `exomind remember|receipt|hook session-end` (N8): `if` keeps every other command hook-free
+        ("PostToolUse", f"{cli_cmd} hook post-tool{proj_flag} --harness claude", "Bash", "Bash(exomind *)"),
+        (
+            "PostToolUse",
+            f"{cli_cmd} hook post-tool{proj_flag} --harness claude",
+            "PowerShell",
+            "PowerShell(exomind *)",
+        ),
         ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag} --harness claude", ""),
         ("Stop", f"{cli_cmd} hook stop{proj_flag} --harness claude", ""),
         ("SessionEnd", f"{cli_cmd} hook session-end{proj_flag} --harness claude", ""),
@@ -3857,7 +4165,7 @@ def _install_claude_hooks(
     _upsert_hooks_json(
         settings_path,
         claude_events,
-        event_timeouts={ev: _platform_hook_timeout(ev) for ev, _, _ in claude_events},
+        event_timeouts={ev[0]: _platform_hook_timeout(ev[0]) for ev in claude_events},
     )
 
     claude_md = base_dir / "CLAUDE.md"

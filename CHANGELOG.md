@@ -41,6 +41,34 @@ leaves a trace; rules are never silently cut; noise is filtered only when a prom
 - **Last-Session titles (L3):** "ExoMind v0.7.2 ..." no longer becomes "ExoMind v0".
 - **`exomind doctor`** runs a hook-output schema probe for every event x claude/codex/antigravity.
 
+### Gate review + E2E re-run fixes (G1-G8, N1-N9)
+- **Passive handoffs carry real content:** small talk ("selam nasılsın", "iyiyim sağol", "thanks, see you") and
+  recap-only sessions ("nerede kalmıştık, açık konular neler?") no longer write handoffs. Titles come from the
+  user's topic words (never greetings or the user's name). Decision sentences ("HiveMQ Cloud kullanacağız",
+  "we decided ...") are stored as `Decision:`. The summary pairs the user's ask with the answer. Refs come only
+  from the session's own edits (no Read/Grep paths, no other session's files, no abs/rel duplicates) (G1/G5/N2/N6).
+- **One handoff per session:** SessionStart exports `EXOMIND_SESSION_ID` (via `CLAUDE_ENV_FILE`) and writes a
+  current-session pointer. `exomind hook session-end` / `exomind receipt` without `--session-id` bind to the live
+  session, so the passive SessionEnd dedupes. `exomind audit` reports `duplicate_session_handoff` (N1).
+- **Recall:** temporal/function words and the user/agent names never make a continuity prompt topical ("dün akşam
+  ne yaptık" is handoff-only) (G2). The top-ranked FTS hit needs one >= 4-char shared word on short questions.
+  4-char concept roots are allowed, all-caps acronyms (CAN) survive stopwords, and a prefix FTS pass finds
+  inflected single keywords ("vize" -> "vizesi") (G4/N3). The topic anchor follows the latest concrete turn and
+  never repeats cards still in context (G3). Empty/template vault notes are not injected (N9).
+- **SessionStart:** a memory-writes-only handoff stays compact and the last meaningful handoff keeps the full
+  slot (G6). The goals sub-budget fits three full goals (N9).
+- **Threads stay current:** `exomind receipt --thread "<Topic>: <state>"`, and `--decision` on session-end updates
+  the matching open thread (N4).
+- **Rules:** repeatable `exomind init --rule "<rule with ; inside>"` (N5). The rule-intent hint also catches
+  "kalıcı olsun", "... deyip durma", "asla ... -ma/-me", "her zaman ... yap/ver/kullan", "always/never <verb>" (N7).
+- **Stop gate:** the memory-write nudge fires at most once per session. MCP `exomind_session_end` /
+  `exomind_receipt` and shell `exomind receipt` / `hook session-end` close the gate. Shell `exomind ...` commands
+  reach PostToolUse through `if`-filtered Bash/PowerShell hook groups (N8). Prior-session "edited without
+  receipt" notices honour recorded receipts (N6).
+- **Performance:** recall loads its throwaway index in one SQLite transaction. UserPromptSubmit at 600 cards
+  went from ~2.6-3.9 s to ~0.3-0.6 s (G7).
+- The bridge header truncates on line boundaries (G8).
+
 ### Release hygiene
 - `NOTICE` with the upstream MIT notice for AvenoxBeyin v3.29.0, plus attribution headers in ported modules (F11).
 - The PyPI publish workflow runs only after the full CI matrix (ubuntu/windows x py3.11/3.12) passes (F12).

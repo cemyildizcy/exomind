@@ -295,7 +295,7 @@ def _cmd_init(
             agent_tone=args.tone or ("doğrudan, yüksek sinyal" if lang == "tr" else "direct, concise, high-signal"),
             project_name=args.project or default_proj,
             goals=_split_items(args.goal or ""),
-            rules=_split_items(args.rules or ""),
+            rules=[*_split_items(args.rules or ""), *(r.strip() for r in (getattr(args, "rule_items", None) or []) if r.strip())],
             obsidian=bool(args.obsidian),
         )
         ws = init_exomind_workspace(base_dir, profile, force=force)
@@ -1250,15 +1250,28 @@ def _cmd_receipt(args: argparse.Namespace, output_fn: Callable[[str], None] = pr
     if ws is None:
         output_fn("No ExoMind workspace initialized here. Run `exomind init` first.")
         return 1
+    from exomind.continuity import upsert_thread
+    from exomind.hooks import resolve_current_session_id
+
     all_files = [*(args.files or ()), *(getattr(args, "file", None) or ())]
+    # N1: bind to the live agent session when --session-id is omitted
+    sid = args.session_id or resolve_current_session_id(ws)
     rec = record_receipt(
         ws,
         summary=args.summary,
         files=all_files,
         decisions=args.decision or (),
-        session_id=args.session_id,
+        session_id=sid,
     )
-    mark_session_receipt_recorded(ws, args.session_id)
+    mark_session_receipt_recorded(ws, sid)
+    # N4: `--thread "<Topic>: <state>"` keeps Threads.md in step with the receipt
+    for raw in getattr(args, "thread", None) or []:
+        if ":" in raw:
+            t_title, t_body = raw.split(":", 1)
+        else:
+            t_title, t_body = raw, args.summary
+        if t_title.strip():
+            upsert_thread(ws, t_title.strip(), t_body.strip() or args.summary, status="open")
     if args.json:
         output_fn(json.dumps(rec, ensure_ascii=False, indent=2))
     else:
@@ -1905,6 +1918,13 @@ def build_parser() -> argparse.ArgumentParser:
     init_p.add_argument("--project", default="")
     init_p.add_argument("--goal", default="", help="Goals separated by ';'.")
     init_p.add_argument("--rules", default="", help="Initial invariant rules (omega=5.0) separated by ';'.")
+    init_p.add_argument(
+        "--rule",
+        action="append",
+        default=[],
+        dest="rule_items",
+        help="One initial rule, kept verbatim (repeatable; use this when a rule itself contains ';').",
+    )
     obs_grp = init_p.add_mutually_exclusive_group()
     obs_grp.add_argument("--obsidian", action="store_true", default=False, help="Enable optional Obsidian Vault config.")
     obs_grp.add_argument("--no-obsidian", action="store_false", dest="obsidian", help="Disable Obsidian Vault config (default).")
@@ -2245,6 +2265,12 @@ def build_parser() -> argparse.ArgumentParser:
     rcp_p.add_argument("--file", action="append", default=[])
     rcp_p.add_argument("--decision", action="append", default=[])
     rcp_p.add_argument("--session-id", default=None)
+    rcp_p.add_argument(
+        "--thread",
+        action="append",
+        default=[],
+        help='Update an open thread: "<Topic>: <current state>" (repeatable).',
+    )
     _add_common_dir_arg(rcp_p)
     rcp_p.add_argument("--project", default=None)
     rcp_p.add_argument("--json", action="store_true")

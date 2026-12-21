@@ -867,3 +867,239 @@ def test_g8_bridge_header_truncates_at_line_boundary(tmp_path: Path, monkeypatch
     for ln in lines[:-1]:
         assert any(ln.startswith(f) for f in full), ln
         assert ln.endswith("`") or ln.endswith("-->") or ln.endswith(").")
+
+
+# ---------------------------------------------------------------------------
+# E2E re-run findings (N1-N9)
+# ---------------------------------------------------------------------------
+
+
+def test_n1_cli_session_end_and_receipt_resolve_current_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from exomind.hooks import resolve_current_session_id
+
+    ws = _ws(tmp_path)
+    env_file = tmp_path / "claude_env.sh"
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(env_file))
+    monkeypatch.delenv("EXOMIND_SESSION_ID", raising=False)
+    run_session_start(ws, stdin_payload={"session_id": "3f2a9c1e-uuid-0001", "hook_event_name": "SessionStart"})
+    assert "EXOMIND_SESSION_ID" in env_file.read_text(encoding="utf-8")
+    assert resolve_current_session_id(ws) == "3f2a9c1e-uuid-0001"
+
+    out: list[str] = []
+    cli_main(
+        ["hook", "session-end", "--dir", str(tmp_path), "--summary", "Broker seçimi kesinleşti: HiveMQ.", "--json"],
+        output_fn=out.append,
+    )
+    assert json.loads(out[-1])["session_id"].startswith("3f2a9c1e")
+    # the passive SessionEnd for the same session does not add a second card
+    tr = _write_transcript(
+        tmp_path / "t.jsonl",
+        [
+            {"type": "user", "message": {"role": "user", "content": "MQTT broker olarak hangisini seçelim?"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "HiveMQ Cloud seçildi; Mosquitto yerel test için kalacak, karar kesinleşti."}]}},
+        ],
+    )
+    run_session_end(ws, stdin_payload={"session_id": "3f2a9c1e-uuid-0001", "transcript_path": str(tr)}, harness="claude")
+    from exomind.continuity import _split_session_cards
+
+    _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8"))
+    assert sum(1 for _sid, body in cards if "HiveMQ" in body) == 1
+
+    # environment variable wins (Bash commands launched by Claude inherit it via CLAUDE_ENV_FILE)
+    monkeypatch.setenv("EXOMIND_SESSION_ID", "env-sess-42")
+    assert resolve_current_session_id(ws) == "env-sess-42"
+    cli_main(["receipt", "--dir", str(tmp_path), "--summary", "env receipt"], output_fn=lambda _: None)
+    assert read_session_state(ws, "env-sess-42")["last_receipt_at"] is not None
+
+
+def test_n1_audit_flags_duplicate_handoffs_for_one_session(tmp_path: Path) -> None:
+    from exomind.audit import run_audit
+
+    ws = _ws(tmp_path)
+    upsert_last_session_card(ws, "Broker seçimi kesinleşti: HiveMQ Cloud kullanılacak.", session_id="broker-secimi-kesinlesti-hivemq")
+    upsert_last_session_card(ws, "HiveMQ Cloud broker seçimi kesinleşti, Mosquitto yerel testte.", session_id="3f2a9c1e-uuid-0001")
+    rep = run_audit(ws, no_git=True)
+    assert any(f["code"] == "duplicate_session_handoff" for f in rep["findings"]), rep["findings"]
+
+
+def test_n2_passive_handoff_title_decisions_and_recap_skip(tmp_path: Path) -> None:
+    ws = init_exomind_workspace(tmp_path, ExoMindProfile(language="tr", user_name="Mert", project_name="MertOS"))
+    tr = _write_transcript(
+        tmp_path / "n2.jsonl",
+        [
+            {"type": "user", "message": {"role": "user", "content": "selam"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Selam Mert! Bugün ne yapalım?"}]}},
+            {"type": "user", "message": {"role": "user", "content": "IoT projesi için MQTT broker seçimini yapalım"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Karşılaştırdım. HiveMQ Cloud kullanacağız çünkü ücretsiz katman yeterli. Mosquitto yerel testte kalacak."}]}},
+        ],
+    )
+    res = run_session_end(ws, stdin_payload={"session_id": "n2-sess", "transcript_path": str(tr)}, harness="claude")
+    assert not res.get("skipped")
+    card_hdr = res["last_session"]["heading"] if "heading" in res["last_session"] else ""
+    text = ws.last_session_path.read_text(encoding="utf-8")
+    header = next(ln for ln in text.splitlines() if ln.startswith("## ") and "n2-sess" in ln)
+    assert "Selam" not in header and "Mert" not in header
+    assert "MQTT" in header or "broker" in header.lower()
+    assert "HiveMQ Cloud kullanacağız" in text.split(header, 1)[1].split("\n## ", 1)[0]
+    assert "**Decision" in text.split(header, 1)[1].split("\n## ", 1)[0]
+    del card_hdr
+
+    # A session whose only substantive turns are recap/continuity questions writes nothing
+    before = ws.last_session_path.read_text(encoding="utf-8")
+    tr2 = _write_transcript(
+        tmp_path / "recap.jsonl",
+        [
+            {"type": "user", "message": {"role": "user", "content": "nerede kalmıştık, açık konular neler?"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Son oturumda MQTT broker olarak HiveMQ Cloud seçildi; açık konu: sensör firmware güncellemesi."}]}},
+        ],
+    )
+    res2 = run_session_end(ws, stdin_payload={"session_id": "recap-sess", "transcript_path": str(tr2)}, harness="claude")
+    assert res2.get("skipped") is True
+    assert ws.last_session_path.read_text(encoding="utf-8") == before
+
+
+def test_n3_single_keyword_turkish_possessive_recall(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    ws.remember("Sinyaller ve Sistemler vizesi: 24 Aralık 2026 Perşembe.", force_semantic=True)
+    ws.remember("Rover motor sürücüsü CAN bus 500 kbps kullanıyor.", force_semantic=True)
+    for prompt in ("vize ne zaman?", "vize için çalışma planı yapalım"):
+        res = run_user_prompt(ws, prompt=prompt, stdin_payload={"session_id": "n3-" + str(abs(hash(prompt)))})
+        assert "24 Aralık" in res["context_block"], (prompt, res)
+        assert "Rover" not in res["context_block"]
+
+
+def test_n4_receipt_thread_and_decision_update_thread_state(tmp_path: Path) -> None:
+    from exomind.continuity import parse_threads
+
+    ws = _ws(tmp_path)
+    upsert_thread(ws, "MQTT Broker", "Sonraki adım: broker seçimi", status="open")
+    cli_main(
+        ["receipt", "--dir", str(tmp_path), "--summary", "Broker seçildi", "--thread", "MQTT Broker: HiveMQ Cloud seçildi"],
+        output_fn=lambda _: None,
+    )
+    th = {t.title: t for t in parse_threads(ws.threads_path.read_text(encoding="utf-8"))}
+    assert "HiveMQ Cloud seçildi" in th["MQTT Broker"].state
+    upsert_thread(ws, "Sensör Firmware", "Sonraki adım: sürüm seçimi", status="open")
+    run_session_end(ws, summary="Firmware işi", decisions=["Sensör firmware v2.3 sürümüne geçildi"], session_id="n4")
+    th2 = {t.title: t for t in parse_threads(ws.threads_path.read_text(encoding="utf-8"))}
+    assert "v2.3" in th2["Sensör Firmware"].state
+
+
+def test_n5_init_repeatable_rule_flag_keeps_semicolons(tmp_path: Path) -> None:
+    out: list[str] = []
+    rc = cli_main(
+        [
+            "init", "--dir", str(tmp_path), "--non-interactive", "--name", "Mert", "--project", "MertOS",
+            "--rule", "Commit mesajı Türkçe olsun; İngilizce terim parantezde", "--rule", "Emoji kullanma",
+        ],
+        output_fn=out.append,
+    )
+    assert rc == 0, out
+    rules = (tmp_path / ".exomind" / "mertos" / "Rules.md").read_text(encoding="utf-8")
+    assert "Commit mesajı Türkçe olsun; İngilizce terim parantezde" in rules
+    assert "Emoji kullanma" in rules
+
+
+def test_n6_receipt_clears_prior_session_notice_and_refs_only_edits(tmp_path: Path) -> None:
+    from exomind.hooks import extract_from_transcript
+
+    ws = _ws(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    run_post_tool(ws, stdin_payload={"session_id": "n6", "tool_input": {"file_path": "src/a.py"}})
+    cli_main(["receipt", "--dir", str(tmp_path), "--session-id", "n6", "--summary", "done"], output_fn=lambda _: None)
+    ss = run_session_start(ws, stdin_payload={"session_id": "n6-next"})
+    assert "Prior session edited" not in ss["context_block"]
+
+    tr = _write_transcript(
+        tmp_path / "n6.jsonl",
+        [
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "name": "Read", "input": {"file_path": str(tmp_path / "README.md")}},
+                        {"type": "tool_use", "name": "Edit", "input": {"file_path": str(tmp_path / "src" / "a.py")}},
+                    ],
+                },
+            }
+        ],
+    )
+    info = extract_from_transcript(tr)
+    assert all("README.md" not in f for f in info["files"])
+    run_post_tool(ws, stdin_payload={"session_id": "n6b", "tool_input": {"file_path": "src/a.py"}})
+    res = run_session_end(ws, summary="edit", files=[str(tmp_path / "src" / "a.py"), "src/a.py"], session_id="n6b")
+    refs = [r for r in res["receipt"].get("files", []) if r.endswith("a.py")]
+    assert len(refs) == 1, res["receipt"]
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        ("bu kalıcı olsun: cevapları kısa tut", True),
+        ("özür dileyip durma", True),
+        ("asla emoji kullanma", True),
+        ("her zaman Türkçe cevap ver", True),
+        ("always answer in English", True),
+        ("never use emojis", True),
+        ("from now on reply briefly", True),
+        ("bunu her zaman merak etmişimdir, nasıl çalışıyor?", False),
+        ("Docker konusunda ne yaptık?", False),
+    ],
+)
+def test_n7_rule_intent_detection(tmp_path: Path, prompt: str, expected: bool) -> None:
+    ws = _ws(tmp_path)
+    res = run_user_prompt(ws, prompt=prompt, stdin_payload={"session_id": "n7"})
+    assert bool(res["rule_reminder"]) is expected
+
+
+def test_n8_memory_nudge_once_per_session_and_mcp_receipt_closes(tmp_path: Path) -> None:
+    from exomind.hooks import run_stop
+
+    ws = _ws(tmp_path)
+    mem = {"tool_name": "mcp__exomind__exomind_remember", "tool_input": {"text": "Mert HiveMQ seçti"}}
+    run_post_tool(ws, stdin_payload={"session_id": "n8", **mem})
+    assert run_stop(ws, stdin_payload={"session_id": "n8"}, harness="claude")["decision"] == "block"
+    run_post_tool(ws, stdin_payload={"session_id": "n8", "tool_name": "mcp__exomind__exomind_remember", "tool_input": {"text": "ikinci not"}})
+    assert run_stop(ws, stdin_payload={"session_id": "n8"}, harness="claude")["decision"] == "allow"
+
+    run_post_tool(ws, stdin_payload={"session_id": "n8b", **mem})
+    run_post_tool(
+        ws,
+        stdin_payload={"session_id": "n8b", "tool_name": "mcp__exomind__exomind_session_end", "tool_input": {"summary": "x"}},
+    )
+    assert run_stop(ws, stdin_payload={"session_id": "n8b"}, harness="claude")["decision"] == "allow"
+
+
+def test_n8_bash_exomind_commands_reach_post_tool(tmp_path: Path) -> None:
+    from exomind.hooks import install_agent_hooks
+
+    _ws(tmp_path, lang="en")
+    install_agent_hooks(tmp_path, agent="claude")
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    groups = data["hooks"]["PostToolUse"]
+    ifs = [h.get("if") for g in groups for h in g["hooks"]]
+    assert "Bash(exomind *)" in ifs and "PowerShell(exomind *)" in ifs
+    install_agent_hooks(tmp_path, agent="claude")  # idempotent
+    data2 = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert len(data2["hooks"]["PostToolUse"]) == len(groups)
+
+
+def test_n9_three_goals_fit_and_empty_vault_notes_skipped(tmp_path: Path) -> None:
+    goals = [
+        "Sinyaller ve Sistemler vizesinden en az 85 almak ve ödevleri zamanında teslim etmek",
+        "IoT sera projesinde MQTT tabanlı sensör ağını Ocak sonuna kadar çalışır hale getirmek",
+        "Haftada üç gün 5 km koşu yapmak ve uyku düzenini gece 12'den önce yatacak şekilde korumak",
+    ]
+    ws = init_exomind_workspace(tmp_path, ExoMindProfile(language="tr", user_name="Mert", project_name="MertOS", goals=goals))
+    res = run_session_start(ws, budget=1000)
+    for g in goals:
+        assert g in res["context_block"]
+    assert not any(t.get("section") == "goals" for t in res["truncated_sections"])
+
+    kdir = ws.workspace_dir / "knowledge"
+    kdir.mkdir(exist_ok=True)
+    (kdir / "index.md").write_text("---\ntitle: Knowledge Index\n---\n\n# Knowledge Index\n\n", encoding="utf-8")
+    up = run_user_prompt(ws, prompt="knowledge index içinde ne var", stdin_payload={"session_id": "n9"})
+    assert "index.md" not in up["context_block"]

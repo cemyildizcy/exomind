@@ -196,6 +196,61 @@ def _run_git_status_porcelain(project_root: Path) -> tuple[bool, dict[str, str]]
     return True, status_map
 
 
+_HEADING_TS_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+·")
+_WORD_RE = re.compile(r"[0-9a-zçğıöşü]{4,}")
+
+
+def _summary_tokens(block: str) -> set[str]:
+    for ln in block.splitlines():
+        s = ln.strip()
+        if s.startswith("- **Summary:**"):
+            return set(_WORD_RE.findall(s[len("- **Summary:**") :].casefold()))
+    return set()
+
+
+def _duplicate_session_handoffs(cards: list[tuple[str, str]]) -> list[AuditFinding]:
+    """Flag adjacent Last-Session cards that look like the same session recorded twice."""
+    out: list[AuditFinding] = []
+    parsed: list[tuple[str, datetime | None, set[str], str]] = []
+    for sid, block in cards[:20]:
+        first = block.splitlines()[0].strip() if block.splitlines() else ""
+        m = _HEADING_TS_RE.match(first)
+        ts = None
+        if m:
+            try:
+                ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M")
+            except ValueError:
+                ts = None
+        parsed.append((sid, ts, _summary_tokens(block), first))
+    for i in range(len(parsed) - 1):
+        sid_a, ts_a, tok_a, head_a = parsed[i]
+        sid_b, ts_b, tok_b, head_b = parsed[i + 1]
+        same_sid = sid_a == sid_b
+        close = ts_a is not None and ts_b is not None and abs((ts_a - ts_b).total_seconds()) <= 45 * 60
+        union = tok_a | tok_b
+        overlap = (len(tok_a & tok_b) / len(union)) if union else 0.0
+        if same_sid or (close and overlap >= 0.3):
+            out.append(
+                AuditFinding(
+                    code="duplicate_session_handoff",
+                    severity="warning",
+                    source="Last-Session.md",
+                    location=head_a,
+                    message=(
+                        f"Handoff cards '{sid_a}' and '{sid_b}' look like one session recorded twice "
+                        f"(same session id, or written {int(abs((ts_a - ts_b).total_seconds()) // 60) if close else '?'} "
+                        f"min apart with {overlap:.0%} summary overlap)."
+                    ),
+                    target=sid_b,
+                    recommendation=(
+                        "Keep the more concrete card (edit Last-Session.md), then `exomind sync`. Pass "
+                        "`--session-id` (or rely on EXOMIND_SESSION_ID) when closing out from the CLI."
+                    ),
+                )
+            )
+    return out
+
+
 def run_audit(
     ws: ExoMindWorkspace,
     *,
@@ -242,6 +297,9 @@ def run_audit(
                             recommendation="Update or archive stale reference in Last-Session.md.",
                         )
                     )
+
+        # 1a. N1: two handoff cards written for ONE session (CLI slug id + harness id, within 45 minutes)
+        findings.extend(_duplicate_session_handoffs(cards))
 
     # 1b. Missing File Refs in most recent 50 receipts
     if ws.receipts_dir.is_dir():
