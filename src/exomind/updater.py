@@ -552,6 +552,51 @@ def detect_package_installer() -> str:
     return "pip"
 
 
+_SUBPROCESS_TEXT = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "check": False}
+
+
+def _uv_tool_receipt() -> dict[str, Any]:
+    """Read ``uv-receipt.toml`` of the running uv tool env (extras / --with requirements), best effort."""
+    try:
+        import tomllib
+
+        path = Path(sys.prefix) / "uv-receipt.toml"
+        if path.is_file():
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            tool = data.get("tool")
+            return tool if isinstance(tool, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def _uv_tool_install_command(target: str, refresh: bool) -> list[str]:
+    """``uv tool install exomind[extras]==X --python <running major.minor> [--with ...]`` (NEVER --force).
+
+    v0.7.4 gate B1: ``--force`` rebuilds the whole tool env; run from the tool's own exomind.exe on Windows,
+    uv deleted site-packages and then failed on the locked Scripts dir, leaving exomind uninstallable.
+    A pinned install without --force upgrades in place and keeps the receipt's interpreter and extras.
+    """
+    rec = _uv_tool_receipt()
+    extras: list[str] = []
+    withs: list[str] = []
+    for req in rec.get("requirements") or []:
+        if not isinstance(req, dict):
+            continue
+        name = str(req.get("name") or "").strip()
+        if name == "exomind":
+            extras = [str(e) for e in (req.get("extras") or []) if str(e).strip()]
+        elif name:
+            withs.append(name + str(req.get("specifier") or ""))
+    spec = f"exomind[{','.join(extras)}]=={target}" if extras else f"exomind=={target}"
+    cmd = ["uv", "tool", "install", spec, "--python", f"{sys.version_info.major}.{sys.version_info.minor}"]
+    for w in withs:
+        cmd.extend(["--with", w])
+    if refresh:
+        cmd.append("--refresh")
+    return cmd
+
+
 def _build_upgrade_command(
     installer: str | None = None, *, target: str | None = None, refresh: bool = False
 ) -> list[str]:
@@ -559,18 +604,19 @@ def _build_upgrade_command(
 
     v0.7.4 (U1): with ``target`` the install is PINNED (``exomind==<target>``) so a stale index / CDN cache
     can no longer resolve the old version and exit 0 as a silent no-op; ``refresh`` adds the installer's
-    cache bypass for the single retry.
+    cache bypass for the single retry. No installer path ever uses ``--force`` (gate B1).
     """
     kind = installer or detect_package_installer()
     spec = f"exomind=={target}" if target else "exomind"
     if kind == "uv-tool":
         if not target:
             return ["uv", "tool", "upgrade", "exomind"]
-        return ["uv", "tool", "install", "--force", spec, *(["--refresh"] if refresh else [])]
+        return _uv_tool_install_command(target, refresh)
     if kind == "pipx":
         if not target:
             return ["pipx", "upgrade", "exomind"]
-        return ["pipx", "install", "--force", spec, *(["--pip-args=--no-cache-dir"] if refresh else [])]
+        # in-place pinned upgrade inside the pipx venv (no venv rebuild)
+        return ["pipx", "runpip", "exomind", "install", "--upgrade", spec, *(["--no-cache-dir"] if refresh else [])]
     if kind == "uv-pip":
         return _build_uv_pip_fallback_command(target=target, refresh=refresh)
     return [sys.executable, "-m", "pip", "install", "--upgrade", spec, *(["--no-cache-dir"] if refresh else [])]
@@ -585,6 +631,8 @@ _VERSION_IN_TEXT_RE = re.compile(r"(\d+\.\d+\.\d+(?:[.\-+]?[0-9A-Za-z.]+)?)")
 _LOCKED_EXE_MARKERS = (
     "winerror 32",
     "winerror 5",
+    "os error 32",
+    "os error 5",
     "being used by another process",
     "access is denied",
     "permissionerror",
@@ -592,23 +640,27 @@ _LOCKED_EXE_MARKERS = (
     "başka bir işlem tarafından kullanıldığından",
 )
 _STALE_INDEX_MARKERS = ("no matching distribution", "could not find a version", "no solution found", "not found in the package registry")
+_VERSION_PROBE_CODE = "import importlib.metadata as m; print(m.version('exomind'))"
 
 
-def _probe_installed_version(installer: str) -> str | None:
-    """Installed exomind version as seen by a FRESH process (never this interpreter's imported module)."""
-    if installer in ("uv-tool", "pipx"):
-        shim = shutil.which("exomind")
-        cmd = [shim, "--version"] if shim else None
-    else:
-        cmd = None
-    if cmd is None:
-        cmd = [sys.executable, "-c", "import importlib.metadata as m; print(m.version('exomind'))"]
+def _probe_installed_version(installer: str = "pip") -> str | None:
+    """Installed exomind version as seen by a FRESH process of THIS environment's interpreter.
+
+    (gate a: ``shutil.which("exomind")`` could find another install earlier on PATH; the running tool/venv
+    interpreter is always the environment that was just upgraded.)
+    """
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+        proc = subprocess.run([sys.executable, "-c", _VERSION_PROBE_CODE], timeout=60, **_SUBPROCESS_TEXT)
     except Exception:
         return None
     m = _VERSION_IN_TEXT_RE.search(f"{proc.stdout or ''}")
     return m.group(1) if m else None
+
+
+_LOCKED_HELP = (
+    "the exomind executable is locked by a running process (an MCP server or an agent hook of an open "
+    "Claude/Codex/Antigravity session). Close your agents, then run `exomind update --yes` again."
+)
 
 
 def _upgrade_and_verify(installer: str, target: str) -> tuple[bool, str, str, str | None]:
@@ -620,30 +672,16 @@ def _upgrade_and_verify(installer: str, target: str) -> tuple[bool, str, str, st
     installed: str | None = None
     last_err = ""
     for refresh in (False, True):
-        proc = subprocess.run(
-            _build_upgrade_command(used, target=target, refresh=refresh), capture_output=True, text=True, check=False
-        )
+        proc = subprocess.run(_build_upgrade_command(used, target=target, refresh=refresh), **_SUBPROCESS_TEXT)
         out = f"{proc.stderr or ''}{proc.stdout or ''}"
         if proc.returncode != 0 and used == "pip" and "No module named pip" in out and shutil.which("uv"):
             used = "uv-pip"
-            proc = subprocess.run(
-                _build_uv_pip_fallback_command(target=target, refresh=refresh),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            proc = subprocess.run(_build_uv_pip_fallback_command(target=target, refresh=refresh), **_SUBPROCESS_TEXT)
             out = f"{proc.stderr or ''}{proc.stdout or ''}"
         if proc.returncode != 0:
             low = out.lower()
             if any(mk in low for mk in _LOCKED_EXE_MARKERS):
-                return (
-                    False,
-                    used,
-                    "Upgrade failed: the exomind executable is locked by a running process (an MCP server or an "
-                    "agent hook). Close the coding agents / IDE sessions that run ExoMind, then retry "
-                    "`exomind update --yes`. Details: " + out.strip()[-400:],
-                    None,
-                )
+                return False, used, f"Upgrade failed: {_LOCKED_HELP} Details: " + out.strip()[-400:], None
             last_err = out.strip() or f"{used} exited {proc.returncode}"
             if not refresh and any(mk in low for mk in _STALE_INDEX_MARKERS):
                 continue  # stale index: retry once with cache bypass
@@ -660,13 +698,234 @@ def _upgrade_and_verify(installer: str, target: str) -> tuple[bool, str, str, st
     return False, used, last_err + " Retry later or run the pinned install manually.", installed
 
 
+# ---------------------------------------------------------------------------
+# Windows: never replace the package from inside the venv's own exomind.exe (gate B2)
+# ---------------------------------------------------------------------------
+
+UPDATE_LOG_NAME = "update.log"
+
+
+def _running_from_launcher_exe() -> bool:
+    """True when this process is the venv/Scripts ``exomind(.exe)`` console launcher (not ``python -m``)."""
+    try:
+        argv0 = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
+    except Exception:
+        return False
+    if argv0 is None:
+        return False
+    return argv0.stem.lower() == "exomind" and argv0.suffix.lower() in ("", ".exe")
+
+
+def _must_detach_upgrade(installer: str) -> bool:
+    forced = os.environ.get("EXOMIND_UPDATE_DETACH", "").strip()
+    if forced == "1":
+        return True
+    if forced == "0":
+        return False
+    # Windows: pip replaces Scripts\exomind.exe and uv/pipx may rebuild the env (deleting site-packages and the
+    # running python) -> never do that from inside the process that is running from that very env.
+    return os.name == "nt" and _running_from_launcher_exe()
+
+
+def update_log_path(project_root: Path | str) -> Path:
+    return Path(project_root) / ".exomind" / UPDATE_LOG_NAME
+
+
+def read_last_update_log(project_root: Path | str) -> dict[str, Any] | None:
+    """Last JSON line of ``.exomind/update.log`` (background update result), or ``None``."""
+    path = update_log_path(project_root)
+    try:
+        lines = [ln for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    except OSError:
+        return None
+    for ln in reversed(lines):
+        try:
+            obj = json.loads(ln)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("event") == "finished":
+            return obj
+    return None
+
+
+# Stdlib-only helper run by the BASE interpreter after the parent exomind.exe has exited. It must not import
+# exomind (the package is being replaced underneath it).
+_DETACHED_HELPER = r"""
+import json, os, subprocess, sys, time
+cfg = json.loads(sys.argv[1])
+log_path = cfg["log"]
+def log(event, **kw):
+    rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": event, **kw}
+    try:
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+def run(cmd, timeout=900):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except Exception as exc:
+        return 99, str(exc)
+def installed():
+    rc, out = run([cfg["python"], "-c", "import importlib.metadata as m; print(m.version('exomind'))"], 120)
+    return out.strip().splitlines()[-1].strip() if rc == 0 and out.strip() else None
+def wait_parent(pid, timeout_s=120):
+    if os.name == "nt":
+        try:
+            import ctypes
+            k = ctypes.windll.kernel32
+            h = k.OpenProcess(0x00100000, False, int(pid))
+            if h:
+                k.WaitForSingleObject(h, int(timeout_s * 1000))
+                k.CloseHandle(h)
+        except Exception:
+            time.sleep(3)
+    else:
+        end = time.time() + timeout_s
+        while time.time() < end:
+            try:
+                os.kill(int(pid), 0)
+            except OSError:
+                break
+            time.sleep(0.2)
+    time.sleep(0.5)
+def exe_locked(path):
+    if not path or not os.path.exists(path):
+        return False
+    probe = path + ".exomind-lockprobe"
+    try:
+        os.replace(path, probe)
+        os.replace(probe, path)
+        return False
+    except OSError:
+        return True
+LOCK_MARKERS = __LOCK_MARKERS__
+log("started", target=cfg["target"], current=cfg["current"], pid=os.getpid())
+wait_parent(cfg["parent_pid"])
+for attempt in range(10):
+    if not exe_locked(cfg.get("exe")):
+        break
+    time.sleep(1.0)
+else:
+    log("finished", status="failed", version=installed(), error="LOCKED: " + __LOCKED_HELP__)
+    sys.exit(2)
+ok = False
+err = ""
+for cmd in cfg["cmds"]:
+    rc, out = run(cmd)
+    log("install", cmd=cmd, rc=rc, tail=out[-600:])
+    if rc == 0 and installed() == cfg["target"]:
+        ok = True
+        break
+    err = out[-600:]
+    if any(m in out.lower() for m in LOCK_MARKERS):
+        err = "LOCKED: " + __LOCKED_HELP__ + " | " + err
+        break
+if not ok:
+    now = installed()
+    if now != cfg["current"] and cfg.get("rollback"):
+        # never leave the install broken: put the previous version back
+        for rb in cfg["rollback"]:
+            rc, out = run(rb)
+            log("rollback", cmd=rb, rc=rc, tail=out[-400:], version=installed())
+            if installed() == cfg["current"]:
+                break
+    log("finished", status="failed", version=installed(), expected=cfg["target"], error=err or "version mismatch")
+    sys.exit(1)
+if cfg.get("migrate"):
+    rc, out = run(cfg["migrate"])
+    log("migrate", rc=rc, tail=out[-600:])
+    if rc != 0:
+        log("finished", status="failed", version=installed(), error="migration failed: " + out[-400:])
+        sys.exit(1)
+log("finished", status="updated", version=installed(), expected=cfg["target"])
+"""
+
+
+def _snapshot_current_wheel(root: Path) -> str | None:
+    """Best effort: keep a wheel of the running version so a failed background upgrade can roll back even
+    when that version is no longer (or never was) on the index. Returns the wheel dir or ``None``."""
+    wheel_dir = root / ".exomind" / "update-rollback"
+    try:
+        wheel_dir.mkdir(parents=True, exist_ok=True)
+        if any(wheel_dir.glob(f"exomind-{__version__}-*.whl")):
+            return str(wheel_dir)
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "download", "--no-deps", "--disable-pip-version-check",
+             f"exomind=={__version__}", "-d", str(wheel_dir)],
+            timeout=120,
+            **_SUBPROCESS_TEXT,
+        )
+        return str(wheel_dir) if proc.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def schedule_detached_upgrade(
+    root: Path, target: str, *, migrate_cmd: list[str] | None, installer: str = "pip"
+) -> dict[str, Any]:
+    """Spawn the stdlib helper (base interpreter) that upgrades AFTER this exomind.exe exits."""
+    log_path = update_log_path(root)
+    wheel_dir = _snapshot_current_wheel(root)
+    cmds = [_build_upgrade_command(installer, target=target, refresh=r) for r in (False, True)]
+    rollback = _build_rollback_commands(installer, wheel_dir)
+    cfg = {
+        "python": sys.executable,  # the env being upgraded (verification runs a FRESH process of it)
+        "target": target,
+        "current": __version__,
+        "parent_pid": os.getpid(),
+        "log": str(log_path),
+        "exe": str(Path(sys.argv[0]).with_suffix(".exe")) if sys.argv and sys.argv[0] else "",
+        "migrate": migrate_cmd,
+        "cmds": cmds,
+        "rollback": rollback,
+        "installer": installer,
+    }
+    code = _DETACHED_HELPER.replace("__LOCK_MARKERS__", repr(_LOCKED_EXE_MARKERS)).replace(
+        "__LOCKED_HELP__", repr(_LOCKED_HELP)
+    )
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+        "cwd": str(root),
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED | NEW_GROUP | NO_WINDOW
+    else:
+        kwargs["start_new_session"] = True
+    # Run the helper on the BASE interpreter: uv/pipx may delete and recreate the tool venv (incl. its python)
+    helper_python = str(getattr(sys, "_base_executable", "") or sys.executable)
+    if not Path(helper_python).exists():
+        helper_python = sys.executable
+    proc = subprocess.Popen([helper_python, "-c", code, json.dumps(cfg)], **kwargs)
+    return {"helper_pid": proc.pid, "log": str(log_path)}
+
+
+def _build_rollback_commands(installer: str, wheel_dir: str | None) -> list[list[str]]:
+    """Commands that put the RUNNING version back if the background upgrade could not be verified."""
+    cur = __version__
+    links = ["--find-links", wheel_dir] if wheel_dir else []
+    if installer == "uv-tool":
+        cmd = _uv_tool_install_command(cur, False)
+        return [cmd + (["--find-links", wheel_dir] if wheel_dir else []), cmd + ["--reinstall"] + (["--find-links", wheel_dir] if wheel_dir else [])]
+    if installer == "pipx":
+        return [["pipx", "runpip", "exomind", "install", "--force-reinstall", "--no-deps", f"exomind=={cur}", *links]]
+    if installer == "uv-pip":
+        return [["uv", "pip", "install", "--python", sys.executable, "--reinstall", "--no-deps", f"exomind=={cur}", *links]]
+    return [[sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--force-reinstall", "--no-deps",
+             f"exomind=={cur}", *links]]
+
 def _build_migrate_command(installer: str, root: Path, project_slug: str | None) -> list[str]:
-    """Build the post-upgrade ``--migrate-only`` argv (prefers the ``exomind`` shim for uv/pipx installs)."""
+    """Build the post-upgrade ``--migrate-only`` argv.
+
+    v0.7.4: always the upgraded environment's own interpreter (``python -m exomind``). A PATH lookup of the
+    ``exomind`` shim can resolve a DIFFERENT installation earlier on PATH (gate a).
+    """
     base: list[str] = [sys.executable, "-m", "exomind"]
-    if installer in ("uv-tool", "pipx"):
-        shim = shutil.which("exomind")
-        if shim:
-            base = [shim]
     cmd = [*base, "update", "--yes", "--migrate-only", "--dir", str(root)]
     if project_slug:
         cmd.extend(["--project", project_slug])
@@ -1158,6 +1417,22 @@ def run_update(
 
             installer = str(result["installer"])
             target = str(pypi_info["latest_version"])
+            if _must_detach_upgrade(installer):
+                # gate B2: pip would replace Scripts\exomind.exe while THIS exomind.exe runs (WinError 32 after
+                # uninstalling the old version -> broken install). Hand off to a detached helper instead.
+                mig = (
+                    _build_migrate_command(installer, root, project_slug)
+                    if not no_migrate and (root / ".exomind").is_dir()
+                    else None
+                )
+                sched = schedule_detached_upgrade(root, target, migrate_cmd=mig, installer=installer)
+                result["status"] = "scheduled"
+                result["update_log"] = sched["log"]
+                result["notes"].append(
+                    f"Update scheduled — finishing in the background (exomind {__version__} -> {target}). "
+                    f"Check `exomind --version` in ~30s, or see {sched['log']}."
+                )
+                return result
             ok, installer, err, installed = _upgrade_and_verify(installer, target)
             result["installer"] = installer
             result["installed_version"] = installed
@@ -1174,7 +1449,7 @@ def run_update(
 
             if not no_migrate and (root / ".exomind").is_dir():
                 mig_cmd = _build_migrate_command(installer, root, project_slug)
-                mproc = subprocess.run(mig_cmd, capture_output=True, text=True, check=False)
+                mproc = subprocess.run(mig_cmd, **_SUBPROCESS_TEXT)
                 if mproc.returncode != 0:
                     result["status"] = "failed"
                     result["error"] = (mproc.stderr or mproc.stdout or f"migration exited {mproc.returncode}").strip()

@@ -164,7 +164,7 @@ _TOPICLESS_STRIP_WORDS: frozenset[str] = frozenset(
         # v0.7.4 U2: bare imperatives ("Evet, düzelt", "tamam hallet", "ok fix it") are acks, never topics
         "duzelt", "duzeltir", "duzeltelim", "duzeltin", "hallet", "halledelim", "halledin", "guncelle",
         "guncelleyelim", "degistir", "degistirelim", "calistir", "calistiralim", "baslat", "baslayalim",
-        "basla", "bitir", "bitirelim", "tamamla", "tamamlayalim", "gonder", "ilerle", "ilerleyelim", "gec",
+        "basla", "bitir", "bitirelim", "tamamla", "tamamlayalim", "gonder", "ilerle", "ilerleyelim",
         "gecelim", "yapalim", "yapin", "yapiver", "devamke", "fix", "run", "apply", "proceed", "start", "finish",
         "update", "change", "sure", "yep", "yeah", "yup",
     }
@@ -807,7 +807,8 @@ class _registry_lock:
 
     def __enter__(self) -> "_registry_lock":
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + 5.0
+        # never outlive the hook: Windows hooks get 20s, POSIX 5s -> min(5, timeout - 2)
+        deadline = time.monotonic() + min(5.0, float(_platform_hook_timeout("SessionStart")) - 2.0)
         while True:
             try:
                 fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)

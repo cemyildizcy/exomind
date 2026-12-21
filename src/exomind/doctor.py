@@ -1097,6 +1097,20 @@ def run_doctor(
             warnings.append(f"Global bridge issue: {iss}")
         recommendations.append("Run `exomind bridge status` or reinstall with `exomind bridge install`.")
 
+    # 11b. Last background (Windows detached) update result from .exomind/update.log (v0.7.4)
+    try:
+        from exomind.updater import read_last_update_log
+
+        last_update = read_last_update_log(root_dir)
+    except Exception:
+        last_update = None
+    if last_update and last_update.get("status") == "failed":
+        warnings.append(
+            f"Last background update failed at {last_update.get('at')}: {str(last_update.get('error') or '')[:300]} "
+            f"(installed version: {last_update.get('version')})."
+        )
+        recommendations.append("Close running agents (MCP servers / hooks), then run `exomind update --yes` again.")
+
     # 12. Hook output schema probe: run every lifecycle event in a throwaway workspace per harness and
     #     validate the stdout envelope against the agent's hook schema (catches E1-style PreCompact errors)
     hook_schema_check = probe_hook_output_schema()
@@ -1130,6 +1144,7 @@ def run_doctor(
             "version": version_check,
             "executability": executability_probes,
             "hook_output_schema": hook_schema_check,
+            "last_update": last_update,
             "locks_and_corruption": locks_and_corruption,
             "hygiene": {
                 "last_session_cards": ls_cards_cnt,

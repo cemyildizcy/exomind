@@ -52,7 +52,8 @@ def test_migrate_command_prefers_shim_for_uv_and_pipx() -> None:
     root = Path("/tmp/ws")
     with patch("exomind.updater.shutil.which", return_value="/bin/exomind"):
         cmd = _build_migrate_command("uv-tool", root, "proj")
-        assert cmd[0] == "/bin/exomind"
+        # v0.7.4: never a PATH shim (could be another install) -> the upgraded env's own interpreter
+        assert cmd[:3] == [sys.executable, "-m", "exomind"]
         assert "--migrate-only" in cmd and cmd[-2:] == ["--project", "proj"]
         assert _build_migrate_command("pip", root, None)[:3] == [sys.executable, "-m", "exomind"]
     with patch("exomind.updater.shutil.which", return_value=None):
@@ -102,14 +103,15 @@ def test_run_update_uses_uv_tool_and_records_installer(tmp_path: Path, monkeypat
     res, calls = _run_non_editable(tmp_path, [_Proc()], {"uv"}, "/x/uv/tools/exomind")
     assert res["installer"] == "uv-tool"
     assert res["package_upgraded"] is True
-    assert calls == [["uv", "tool", "install", "--force", "exomind==99.0.0"]]  # v0.7.4: pinned
+    # v0.7.4: pinned, in place (never --force), keeps the running interpreter
+    assert calls == [["uv", "tool", "install", "exomind==99.0.0", "--python", f"{sys.version_info.major}.{sys.version_info.minor}"]]
 
 
 def test_run_update_uses_pipx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EXOMIND_NO_UPDATE_CHECK", raising=False)
     res, calls = _run_non_editable(tmp_path, [_Proc()], {"pipx"}, "/x/pipx/venvs/exomind")
     assert res["installer"] == "pipx"
-    assert calls == [["pipx", "install", "--force", "exomind==99.0.0"]]  # v0.7.4: pinned
+    assert calls == [["pipx", "runpip", "exomind", "install", "--upgrade", "exomind==99.0.0"]]  # v0.7.4: pinned, in place
 
 
 def test_run_update_pip_and_uv_pip_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

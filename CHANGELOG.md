@@ -20,9 +20,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - "Upgraded" is printed, and the post-upgrade migration runs (in the new package), only after verification;
   - on Windows, a locked `exomind.exe` (running MCP server or hook) gets a clear "close your agents and retry"
     message.
+- **Upgrades never break the install (gate B1/B2).**
+  - Never `--force`: uv tool installs use `uv tool install exomind[extras]==X --python <running major.minor>
+    [--with ...]` (extras/`--with` read from `uv-receipt.toml`), and pipx uses `pipx runpip exomind install
+    --upgrade exomind==X`. `--force` rebuilt the tool env, which deleted site-packages and then failed on
+    the locked Scripts dir.
+  - On Windows, when running from the environment's own `exomind.exe` (pip, uv tool or pipx), the package is
+    never replaced in-process. That process locks `Scripts\exomind.exe`, so pip uninstalled the old
+    version and then hit WinError 32.
+  - Instead, `exomind update` schedules a detached stdlib helper on the base interpreter. The helper waits for
+    the parent to exit, checks the exe is free, runs the pinned install (plus one cache-bypass retry), verifies
+    the version in a fresh process, and runs `--migrate-only` with the new package.
+  - The parent exits 0 with `status=scheduled`. Each step is logged to `.exomind/update.log`.
+  - If the upgrade cannot be verified, the helper reinstalls the previous version (a downloaded wheel is
+    used when available) and logs a clear "close your agents and run `exomind update --yes` again"
+    message. `exomind doctor` reports the last background update failure.
+  - Verified on real Windows sandboxes: a pip venv and an isolated uv tool, each 0.7.2 with the branch updater
+    overlaid, both end at a working 0.7.3. With an unreachable index the install stays intact and doctor
+    warns.
+  - Subprocess output is decoded as UTF-8 (cp1254 garbled uv output, so lock markers never matched), and the
+    lock markers now include `os error 5/32`. The version probe and the post-upgrade migration always use the
+    upgraded environment's interpreter, never a PATH lookup of `exomind`.
 - **Imperative acks inject nothing (U2).** "Evet, düzelt" injected an unrelated card. "düzelt" counted as a
   topic word, and v0.7.3's single-keyword prefix pass matched it against "düzeltme" in that card. Bare
-  imperatives (düzelt, hallet, güncelle, tamamla, fix, run, proceed, ...) are now ack words. "evet düzelt",
+  imperatives (düzelt, hallet, güncelle, tamamla, fix, run, proceed, ...) are now ack words. ("geç" stays a topic word: it also means "late".) "evet düzelt",
   "tamam yap", "olur devam", "ok fix it" inject nothing, and they never overwrite the last real topic's anchor.
 
 ## [0.7.3] - 2026-12-21
