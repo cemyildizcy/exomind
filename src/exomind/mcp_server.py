@@ -690,7 +690,11 @@ class ExoMindMCPServer:
                     "error": {"code": -32602, "message": str(exc)},
                 }
             except Exception as exc:
-                err_msg = _sanitize_remote_text(str(exc)) if self.remote_mode else str(exc)
+                from exomind.storage.sqlite_fts import describe_database_error, is_corruption_error
+
+                err_msg = describe_database_error(exc) if is_corruption_error(exc) else str(exc)
+                if self.remote_mode:
+                    err_msg = _sanitize_remote_text(err_msg)
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,

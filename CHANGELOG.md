@@ -30,6 +30,10 @@ First stable release. The CLI, MCP tools, HTTP API and vault format now follow S
   connection URLs.
 - The rate limiter forgets idle clients, so many different addresses cannot grow its memory without limit.
 
+### Changed
+- `recall` is faster on small and medium vaults: it used to open and commit the database once per returned card.
+  A recall can also no longer bring back a card that another agent forgot at the same moment.
+
 ### Added
 - CI on macOS and on Python 3.13 and 3.14, and a smoke test that installs the built wheel with core dependencies
   only. A release is published only when all of it passes and the tag matches the package version.

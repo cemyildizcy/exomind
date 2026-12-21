@@ -54,6 +54,21 @@ class CorruptIndexError(ValueError):
     """``memory.sqlite`` is damaged. It is a rebuildable index, so no memory is lost."""
 
 
+def is_corruption_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return isinstance(exc, sqlite3.DatabaseError) and ("not a database" in msg or "malformed" in msg)
+
+
+def describe_database_error(exc: BaseException, name: str = "memory.sqlite") -> str:
+    """One-line, actionable text for a SQLite error."""
+    if is_corruption_error(exc):
+        return (
+            f"The search index {name} is damaged ({exc}). Your memories are safe in the Markdown files. "
+            "Run `exomind doctor --fix` to rebuild the index."
+        )
+    return f"The search index {name} could not be used: {exc}"
+
+
 class SQLiteFTSStore:
     """SQLite + FTS5 persistent store with strict causal visibility enforcement."""
 
@@ -63,12 +78,8 @@ class SQLiteFTSStore:
         try:
             self._init_db()
         except sqlite3.DatabaseError as exc:
-            msg = str(exc).lower()
-            if "not a database" in msg or "malformed" in msg:
-                raise CorruptIndexError(
-                    f"The search index {self.db_path.name} is damaged ({exc}). Your memories are safe in the "
-                    "Markdown files. Run `exomind doctor --fix` to rebuild the index."
-                ) from exc
+            if is_corruption_error(exc):
+                raise CorruptIndexError(describe_database_error(exc, self.db_path.name)) from exc
             raise
 
     def _connect(self) -> sqlite3.Connection:

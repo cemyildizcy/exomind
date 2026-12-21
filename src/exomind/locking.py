@@ -21,10 +21,12 @@ F = TypeVar("F", bound=Callable[..., Any])
 
 # How long a writer waits before it goes on without the lock (losing the write would be worse).
 DEFAULT_LOCK_TIMEOUT_S = 30.0
-# Lifecycle hooks are killed by the harness after 5s (POSIX) / 20s (Windows), so they wait less.
+# Lifecycle hooks are killed by the harness after 5-20s and take the lock several times, so this is the
+# budget for ALL waits of the hook process together.
 HOOK_LOCK_TIMEOUT_S = 3.0
 
 _timeout_s = DEFAULT_LOCK_TIMEOUT_S
+_wait_budget_s: float | None = None
 _registry_guard = threading.Lock()
 _registry: dict[str, "_LockState"] = {}
 
@@ -36,10 +38,16 @@ class _LockState:
         self.fh: Any = None
 
 
-def set_lock_timeout(seconds: float) -> None:
-    """Set how long this process waits for the vault lock."""
-    global _timeout_s
-    _timeout_s = max(0.0, float(seconds))
+def set_total_wait_budget(seconds: float | None) -> None:
+    """Limit how long all vault lock waits of this process may take together (``None``: no total limit)."""
+    global _wait_budget_s
+    _wait_budget_s = None if seconds is None else max(0.0, float(seconds))
+
+
+def _spend_wait_budget(seconds: float) -> None:
+    global _wait_budget_s
+    if _wait_budget_s is not None:
+        _wait_budget_s = max(0.0, _wait_budget_s - seconds)
 
 
 if os.name == "nt":
@@ -83,7 +91,16 @@ class vault_lock:
         self._entered = False
 
     def __enter__(self) -> "vault_lock":
+        start = time.monotonic()
+        try:
+            return self._acquire()
+        finally:
+            _spend_wait_budget(time.monotonic() - start)
+
+    def _acquire(self) -> "vault_lock":
         wait = _timeout_s if self.timeout is None else self.timeout
+        if _wait_budget_s is not None:
+            wait = min(wait, _wait_budget_s)
         deadline = time.monotonic() + wait
         st = self._state
         if not st.rlock.acquire(timeout=wait):
@@ -144,9 +161,14 @@ def write_text_atomic(path: Path | str, text: str) -> None:
     be replaced because another program holds it open (Windows), it is written in place instead.
     """
     target = Path(os.path.realpath(path))
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    tmp = target.with_name(f".{secrets.token_hex(4)}.tmp")  # short: Windows paths may be near 260 characters
     try:
-        with open(tmp, "w", encoding="utf-8") as fh:
+        try:
+            fh = open(tmp, "w", encoding="utf-8")
+        except OSError:
+            target.write_text(text, encoding="utf-8")
+            return
+        with fh:
             fh.write(text)
             fh.flush()
             try:
@@ -167,6 +189,8 @@ def write_text_atomic(path: Path | str, text: str) -> None:
         target.write_text(text, encoding="utf-8")
     finally:
         try:
-            tmp.unlink(missing_ok=True)
+            if tmp.exists():
+                os.chmod(tmp, 0o600)  # copied from a read-only target: Windows cannot delete it otherwise
+                tmp.unlink()
         except OSError:
             pass

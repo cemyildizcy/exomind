@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from exomind.cli import main
+from exomind import locking
+from exomind.doctor import reconcile_markdown_if_changed, sync_workspace
 from exomind.locking import vault_lock, write_text_atomic
 from exomind.mcp_server import ExoMindMCPServer
 from exomind.onboarding import ExoMindProfile, ExoMindWorkspace, init_exomind_workspace, load_active_workspace
@@ -159,5 +161,123 @@ def test_more_secret_formats_are_redacted(secret: str) -> None:
 
 def test_connection_url_password_is_redacted_and_plain_text_is_kept() -> None:
     assert redact_secrets("postgres://app:hunter2@db:5432/x")[0] == "postgres://app:[REDACTED]@db:5432/x"
+    assert redact_secrets("redis://:hunter2@db")[0] == "redis://:[REDACTED]@db"
+    assert redact_secrets("postgres://u:p@ss@db")[0] == "postgres://u:[REDACTED]@db"
+    for text in (
+        "http://localhost:3000,me@x.com",
+        "sk-learn-pipeline-components-guide",
+        "a -----BEGIN PRIVATE KEY----- header marks a secret file, so never commit it",
+        "password: required field",
+    ):
+        assert redact_secrets(text) == (text, 0)
     plain = "See https://www.exomind.tr:443/docs, sk_learn_pipeline and card_app_t1_b0259274"
     assert redact_secrets(plain) == (plain, 0)
+
+
+@pytest.mark.parametrize("name", ["STRIPE_API_KEY", "AWS_SECRET_ACCESS_KEY", "client_secret", "password"])
+def test_prefixed_assignments_are_redacted(name: str) -> None:
+    out, _n = redact_secrets(f"{name}=Zx9aZx9aZx9aZx9a end")
+    assert "Zx9a" not in out and out.endswith("end")
+    assert "P@ss" not in redact_secrets('"password": "P@ssw0rd!"')[0]
+
+
+def test_damaged_pages_are_explained_too(tmp_path: Path) -> None:
+    ws = initialize_workspace(tmp_path, project_name="pages")
+    for i in range(30):
+        ws.remember(f"Fact {i}: host{i} listens on port {4000 + i}.")
+    import sqlite3
+
+    with sqlite3.connect(ws.sqlite_path) as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    data = bytearray(ws.sqlite_path.read_bytes())
+    data[4096:] = b"\xff" * (len(data) - 4096)
+    ws.sqlite_path.write_bytes(bytes(data))
+    for suffix in ("-wal", "-shm"):
+        Path(str(ws.sqlite_path) + suffix).unlink(missing_ok=True)
+    out: list[str] = []
+    assert main(["recall", "host3 port", "--dir", str(tmp_path)], output_fn=out.append) == 2
+    assert "exomind doctor --fix" in out[-1]
+
+
+def test_hook_waits_share_one_budget(tmp_path: Path) -> None:
+    ctx = mp.get_context("spawn")
+    ready = ctx.Event()
+    p = ctx.Process(target=_holder, args=(str(tmp_path), ready))
+    p.start()
+    try:
+        assert ready.wait(30)
+        locking.set_total_wait_budget(0.5)
+        start = time.monotonic()
+        for _ in range(6):
+            with vault_lock(tmp_path):
+                pass
+        assert time.monotonic() - start < 2
+    finally:
+        locking.set_total_wait_budget(None)
+        p.kill()
+        p.join(10)
+
+
+def _is_free(workspace_dir: Path) -> bool:
+    got: list[bool] = []
+
+    def probe() -> None:
+        with vault_lock(workspace_dir, timeout=0.05) as lk:
+            got.append(lk._entered)
+
+    t = threading.Thread(target=probe)
+    t.start()
+    t.join()
+    return got[0]
+
+
+def test_reconcile_holds_the_lock_and_note_indexing_does_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import exomind.doctor as doctor
+    import exomind.vault_index as vault_index
+
+    ws = initialize_workspace(tmp_path, project_name="scope")
+    ws.remember("Always run the tests.", force_rule=True)
+    free: dict[str, bool] = {}
+    real_cards, real_docs = doctor._sync_cards_from_markdown, vault_index.sync_vault_docs
+    monkeypatch.setattr(
+        doctor,
+        "_sync_cards_from_markdown",
+        lambda w: (free.__setitem__("cards", _is_free(w.workspace_dir)), real_cards(w))[1],
+    )
+    monkeypatch.setattr(
+        vault_index,
+        "sync_vault_docs",
+        lambda w: (free.__setitem__("docs", _is_free(w.workspace_dir)), real_docs(w))[1],
+    )
+    assert reconcile_markdown_if_changed(ws) is not None
+    assert free.pop("cards") is False
+    sync_workspace(ws)
+    assert free == {"cards": False, "docs": True}
+
+
+def test_recall_never_revives_a_card_forgotten_meanwhile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import exomind.pipeline as pipeline
+
+    ws = initialize_workspace(tmp_path, project_name="race")
+    gone = ws.remember("The staging server listens on port 4005.")
+    kept = ws.remember("The staging server runs Debian.")
+    real = pipeline.create_offline_pipeline
+    monkeypatch.setattr(
+        pipeline, "create_offline_pipeline", lambda **kw: (ws.forget_card(gone.card_id), real(**kw))[1]
+    )
+    ws.recall("staging server port")
+    assert [c.card_id for c in ws.list_cards()] == [kept.card_id]
+    assert ws.sqlite_store.get_card(kept.card_id).retrieval_count > 0
+
+
+def test_atomic_write_read_only_target_leaves_no_temp_file(tmp_path: Path) -> None:
+    target = tmp_path / "ro.md"
+    target.write_text("old", encoding="utf-8")
+    os.chmod(target, 0o444)
+    try:
+        write_text_atomic(target, "new")
+    except PermissionError:
+        pass
+    os.chmod(target, 0o644)
+    assert [p.name for p in tmp_path.iterdir()] == ["ro.md"]

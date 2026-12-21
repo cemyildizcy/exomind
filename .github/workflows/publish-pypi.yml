@@ -25,7 +25,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Tag must match the package version
-        if: startsWith(github.ref, 'refs/tags/')
         run: |
           grep -qx "version = \"${GITHUB_REF_NAME#v}\"" pyproject.toml
           grep -qx "__version__ = \"${GITHUB_REF_NAME#v}\"" src/exomind/__init__.py

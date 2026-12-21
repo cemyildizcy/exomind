@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Callable, Sequence
@@ -2401,9 +2402,9 @@ def main(
 
     try:
         if args.command == "bridge" or (args.command == "hook" and getattr(args, "harness", "default") != "default"):
-            from exomind.locking import HOOK_LOCK_TIMEOUT_S, set_lock_timeout
+            from exomind.locking import HOOK_LOCK_TIMEOUT_S, set_total_wait_budget
 
-            set_lock_timeout(HOOK_LOCK_TIMEOUT_S)
+            set_total_wait_budget(HOOK_LOCK_TIMEOUT_S)
         if args.command is None:
             from exomind.onboarding import interactive_onboarding, load_active_workspace
 
@@ -2487,6 +2488,11 @@ def main(
         # full disk, missing permission, unreadable file: say so instead of printing a traceback
         output_fn(f"Error: {exc}")
         return 1
+    except sqlite3.DatabaseError as exc:
+        from exomind.storage.sqlite_fts import describe_database_error
+
+        output_fn(f"Error: {describe_database_error(exc)}")
+        return 2
 
 
 if __name__ == "__main__":

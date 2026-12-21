@@ -189,6 +189,7 @@ def _ensure_exomind_gitignore(exomind_root: Path) -> None:
         "*.sqlite-shm",
         "update.log",
         "update-rollback/",
+        ".*.tmp",
     )
     if gi_path.exists():
         lines = gi_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -565,14 +566,15 @@ class _SharedConnection:
 class _bulk_store_session:
     """Context manager: route a store's per-call connections through one connection + one commit."""
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: Any, *, durable: bool = False) -> None:
         self._store = store
+        self._durable = durable  # True for the user's own index: normal fsync and an exclusive transaction
         self._conn: Any = None
 
     def __enter__(self) -> None:
         try:
             self._conn = self._store._connect()
-            self._conn.execute("PRAGMA synchronous=OFF;")
+            self._conn.execute("BEGIN IMMEDIATE;" if self._durable else "PRAGMA synchronous=OFF;")
         except Exception:
             self._conn = None
             return None
@@ -1446,14 +1448,15 @@ class ExoMindWorkspace:
             vecs = pipeline.embedder.encode(texts)
             pipeline.hnsw_index.add_cards(ordered, vecs, turn_indices=tidx_list)
 
-            decision = pipeline.select_memory(
-                query,
-                arm_id=arm_id,
-                budget_total=budget_total,
-                max_rule_tokens=0,
-                reinforce_selected=True,
-                lexical_scores=lexical_scores or None,
-            )
+            with _bulk_store_session(pipeline.sqlite_store):
+                decision = pipeline.select_memory(
+                    query,
+                    arm_id=arm_id,
+                    budget_total=budget_total,
+                    max_rule_tokens=0,
+                    reinforce_selected=True,
+                    lexical_scores=lexical_scores or None,
+                )
             if arm_id == "arm5":
                 decision.pinned_rules = product_pinned
                 decision.budget_rule_used = sum(c.token_count for c in product_pinned)
@@ -1473,8 +1476,12 @@ class ExoMindWorkspace:
                 decision.jev_report = jev_report
 
             # Git-sync-safe telemetry: reinforce ONLY final selected_cards in local SQLite (never dirty cards/*.md)
-            for sc in decision.selected_cards:
-                self.sqlite_store.upsert_card(sc)
+            with _bulk_store_session(self.sqlite_store, durable=True):
+                for sc in decision.selected_cards:
+                    # Another agent may have forgotten or replaced the card since it was read: never undo that
+                    current = self.sqlite_store.get_card(sc.card_id)
+                    if current is not None and _is_card_active(current) and current.text == sc.text:
+                        self.sqlite_store.upsert_card(sc)
             decision.vault_hits = vault_hits
             return decision
         finally:
