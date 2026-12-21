@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Found while preparing the product film: its questions are now part of the test suite, next to prompts that must stay
   silent.
 
+### Changed
+- The README now starts with what ExoMind does and how to install it. The phone setup, the command reference and the
+  scope of each benchmark number moved to `docs/`.
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed
