@@ -4,6 +4,22 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-22
+
+### Fixed
+- **Short questions about a stored decision are answered from memory.** After "We're taking payments with Stripe", the
+  question "how are we handling payments?" recalled nothing: the automatic recall counted "how" and "handling" as topics,
+  so "payments" was only one word out of three. English question and helper words no longer count.
+- **Turkish questions match across suffixes.** "ödemeyi nasıl yapıyorduk?" finds "Ödemeleri Stripe ile alacağız", and
+  "kardeşime ne alsam?" finds "Kardeşimin doğum günü". Two forms of one word match when they share a stem of at least four
+  letters and both endings are real Turkish suffixes, so "soru" (question) and "sorun" (problem) stay apart.
+- Found while preparing the product film: its questions are now part of the test suite, next to prompts that must stay
+  silent.
+
+### Changed
+- The README now starts with what ExoMind does and how to install it. The phone setup, the command reference and the
+  scope of each benchmark number moved to `docs/`.
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed
