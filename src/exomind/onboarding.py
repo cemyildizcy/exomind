@@ -7,6 +7,7 @@ import re
 import secrets
 import shutil
 import time
+import unicodedata
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
@@ -417,39 +418,98 @@ def _card_plain_text(card: MemoryCard) -> str:
     return txt
 
 
-def _rules_conflict(new_card: MemoryCard, old_card: MemoryCard) -> bool:
-    """Return True if ``new_card`` directly contradicts or supersedes ``old_card``."""
+_RULE_SUBJECT_STOPWORDS: frozenset[str] = frozenset(
+    {
+        # English polarity / function words
+        "always", "never", "use", "using", "used", "dont", "don", "not", "and", "the", "for", "with", "from",
+        "into", "this", "that", "these", "those", "instead", "only", "all", "any", "every", "must", "should",
+        "can", "are", "was", "were", "you", "your", "our", "its", "his", "her", "their", "has", "have", "had",
+        "will", "would", "when", "then", "than", "but", "also", "via", "per", "out", "off", "too", "very",
+        # Turkish polarity / function words (ASCII-folded)
+        "her", "zaman", "asla", "hep", "kullan", "kullanma", "kullanin", "ile", "icin", "veya", "ama", "fakat",
+        "gibi", "daha", "cok", "bir", "bu", "su", "olarak", "olan", "yap", "yapma", "etme", "degil", "sadece",
+        "yerine", "once", "sonra", "kadar", "hic", "bunu", "onu", "dosya",
+    }
+)
+# Jaccard similarity of the two rules' subject words required to auto-supersede on a shared target term.
+_RULE_SUPERSEDE_MIN_SUBJECT_OVERLAP = 0.3
+
+
+def _rule_subject_tokens(text: str) -> set[str]:
+    """ASCII-folded content words (>= 3 chars) of a rule, minus polarity/function words."""
+    folded = _ascii_fold_text(text)
+    return {
+        w
+        for w in re.findall(r"[a-z0-9]+", folded)
+        if len(w) >= 3 and w not in _RULE_SUBJECT_STOPWORDS and not w.isdigit()
+    }
+
+
+def _ascii_fold_text(text: str) -> str:
+    return unicodedata.normalize("NFKD", str(text or "").translate(_TR_ASCII_MAP)).encode(
+        "ascii", "ignore"
+    ).decode("ascii").lower()
+
+
+def _rule_subject_overlap(new_card: MemoryCard, old_card: MemoryCard) -> float:
+    """Prefix-tolerant Jaccard similarity of the two rules' subject words (Turkish inflection aware)."""
+    a = _rule_subject_tokens(_card_raw_rule_text(new_card))
+    b = _rule_subject_tokens(_card_raw_rule_text(old_card))
+    if not a or not b:
+        return 0.0
+    shared = 0
+    for t in a:
+        if t in b or (len(t) >= 5 and any(len(u) >= 5 and (u.startswith(t[:5]) and t.startswith(u[:5])) for u in b)):
+            shared += 1
+    union = len(a) + len(b) - shared
+    return shared / float(union) if union else 0.0
+
+
+def _rules_conflict_strength(new_card: MemoryCard, old_card: MemoryCard) -> str | None:
+    """Classify a rule pair: ``"strong"`` (same subject, contradictory -> auto-supersede), ``"weak"``
+    (one shared target with opposite polarity but different subject -> report only) or ``None``.
+
+    v0.7.3: a single shared target term ("gemini") is no longer enough to deactivate an unrelated rule.
+    """
     if new_card.card_id == old_card.card_id:
-        return False
+        return None
     if new_card.tier != MemoryTier.RULE or old_card.tier != MemoryTier.RULE:
-        return False
+        return None
     np_prop = new_card.rule_prop
     op_prop = old_card.rule_prop
     if np_prop is None or op_prop is None or not op_prop.active:
-        return False
+        return None
 
     new_mand = {t.lower() for t in np_prop.mandatory_terms}
     new_forb = {t.lower() for t in np_prop.forbidden_terms}
     old_mand = {t.lower() for t in op_prop.mandatory_terms}
     old_forb = {t.lower() for t in op_prop.forbidden_terms}
-
-    # 1. Explicit polarity inversion on shared target terms (e.g. old mandates postgresql, new forbids postgresql)
-    if (new_forb & old_mand) or (new_mand & old_forb):
-        return True
-
-    # 2. Same canonical domain bucket (e.g. database/language/format) with conflicting targets or polarity
     new_key = np_prop.entity_key.strip().lower()
     old_key = op_prop.entity_key.strip().lower()
-    if new_key and new_key == old_key:
-        if new_key in _CANONICAL_RULE_BUCKETS:
-            if np_prop.polarity != op_prop.polarity:
-                return True
-            if new_mand and old_mand and new_mand != old_mand:
-                return True
-        elif np_prop.polarity != op_prop.polarity:
-            return True
 
-    return False
+    candidate = False
+    # 1. Explicit polarity inversion on shared target terms (e.g. old mandates postgresql, new forbids postgresql)
+    if (new_forb & old_mand) or (new_mand & old_forb):
+        candidate = True
+    # 2. Same entity key: canonical domain buckets (database/language/...) hold ONE active choice
+    elif new_key and new_key == old_key:
+        if new_key in _CANONICAL_RULE_BUCKETS:
+            if np_prop.polarity != op_prop.polarity or (new_mand and old_mand and new_mand != old_mand):
+                return "strong"
+        elif np_prop.polarity != op_prop.polarity:
+            candidate = True
+    if not candidate:
+        return None
+    if new_key and new_key == old_key and new_key in _CANONICAL_RULE_BUCKETS:
+        return "strong"
+    if _rule_subject_overlap(new_card, old_card) >= _RULE_SUPERSEDE_MIN_SUBJECT_OVERLAP:
+        return "strong"
+    return "weak"
+
+
+def _rules_conflict(new_card: MemoryCard, old_card: MemoryCard) -> bool:
+    """Return True if ``new_card`` directly contradicts ``old_card`` on the same subject (auto-supersede)."""
+    return _rules_conflict_strength(new_card, old_card) == "strong"
 
 
 def card_signature_hash(card: MemoryCard) -> str:
@@ -629,10 +689,25 @@ class ExoMindWorkspace:
         return data if isinstance(data, dict) else None
 
     def find_conflicting_rules(self, candidate: MemoryCard) -> list[MemoryCard]:
-        """Return active ``RULE`` cards in SQLite that directly conflict with ``candidate``."""
+        """Return active ``RULE`` cards in SQLite that directly conflict with ``candidate`` (same subject)."""
+        return self.classify_rule_conflicts(candidate)[0]
+
+    def classify_rule_conflicts(self, candidate: MemoryCard) -> tuple[list[MemoryCard], list[MemoryCard]]:
+        """Return ``(strong, weak)`` conflicting active rules; only ``strong`` ones are auto-superseded."""
         if candidate.tier != MemoryTier.RULE or candidate.rule_prop is None:
-            return []
-        active_rules = [
+            return [], []
+        strong: list[MemoryCard] = []
+        weak: list[MemoryCard] = []
+        for old in self._active_rule_cards():
+            level = _rules_conflict_strength(candidate, old)
+            if level == "strong":
+                strong.append(old)
+            elif level == "weak":
+                weak.append(old)
+        return strong, weak
+
+    def _active_rule_cards(self) -> list[MemoryCard]:
+        return [
             c
             for c in self.sqlite_store.get_causal_cards(
                 dialogue_id=self.dialogue_id,
@@ -643,7 +718,6 @@ class ExoMindWorkspace:
             )
             if _is_card_active(c)
         ]
-        return [old for old in active_rules if _rules_conflict(candidate, old)]
 
     def remember(
         self,
@@ -818,7 +892,11 @@ class ExoMindWorkspace:
         superseded_ids: list[str] = []
         superseded_texts: list[str] = []
         if tier == MemoryTier.RULE and rule_prop is not None:
-            conflicts = self.find_conflicting_rules(card)
+            conflicts, possible = self.classify_rule_conflicts(card)
+            if possible:
+                # Weak overlap (e.g. one shared target term, different subject): never deactivate, only report
+                card.metadata["possible_conflict_card_ids"] = [c.card_id for c in possible]
+                card.metadata["possible_conflict_texts"] = [_card_raw_rule_text(c) for c in possible]
             if conflicts and auto_supersede:
                 for old in conflicts:
                     if old.rule_prop is not None:

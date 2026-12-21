@@ -438,6 +438,7 @@ def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = p
         "concept_roots": list(card.concept_roots),
         "superseded_card_ids": superseded_ids,
         "superseded_texts": superseded_texts,
+        "possible_conflict_card_ids": list(card.metadata.get("possible_conflict_card_ids", [])),
         "importance_reason": card.metadata.get("importance_reason"),
         "expires_at": card.metadata.get("expires_at"),
         "paths": list(card.metadata.get("paths", [])),
@@ -472,6 +473,13 @@ def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = p
         if superseded_ids:
             output_fn(
                 f"  [conflict] Superseded {len(superseded_ids)} conflicting rule(s): {', '.join(superseded_ids)}"
+            )
+        for pid, ptxt in zip(
+            card.metadata.get("possible_conflict_card_ids", []), card.metadata.get("possible_conflict_texts", [])
+        ):
+            output_fn(
+                f"  [possible conflict] {pid} stays active: {ptxt[:120]}\n"
+                f"    If the new rule replaces it, run `exomind supersede {pid} \"<new rule>\"`."
             )
     return 0
 
@@ -795,7 +803,12 @@ def _cmd_hook(
         return 0
 
     def _emit_context(pascal_event: str, text: str) -> int:
+        from exomind.hooks import _truncate_chars_with_marker
+
         cleaned = sanitize_hook_output(text).strip()
+        if harness != "codex" and len(cleaned) > char_ceiling:  # codex: 10,000-byte cap below
+            # Final-output ceiling: covers prepended Antigravity notices and PostToolUse context too
+            cleaned, _omitted = _truncate_chars_with_marker(cleaned, char_ceiling, hint="exomind status")
         if harness == "antigravity":
             if cleaned:
                 output_fn(
@@ -1070,7 +1083,7 @@ def _cmd_hook(
 
         if action == "post-tool":
             all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
-            res = run_post_tool(ws, files=all_files, stdin_payload=stdin_payload)
+            res = run_post_tool(ws, files=all_files, stdin_payload=stdin_payload, char_ceiling=char_ceiling)
             ctx_text = str(res.get("context_block") or "").strip()
             if harness == "antigravity":
                 raw_conv = stdin_payload.get("conversationId")

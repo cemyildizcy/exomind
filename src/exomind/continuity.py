@@ -93,7 +93,8 @@ def _readable_topic_label(summary: str, *, tag: str = "session", max_words: int 
     clean_tag = re.sub(r"[\r\n·]+", " ", (tag or "").strip())
     if clean_tag and clean_tag.lower() != "session":
         return clean_tag[:max_len]
-    first_clause = re.split(r"[.\r\n!?]+", (summary or "").strip(), maxsplit=1)[0].strip()
+    # Split on sentence ends only (punctuation followed by whitespace/end) so "v0.7.2" or "3.11" survive
+    first_clause = re.split(r"[.!?]+(?=\s|$)|[\r\n]+", (summary or "").strip(), maxsplit=1)[0].strip()
     words = re.findall(r"[^\s·]+", first_clause)
     if not words:
         return "session"

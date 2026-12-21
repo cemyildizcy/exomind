@@ -1,3 +1,6 @@
+# Portions (prompt gating, continuity routing, Antigravity/OpenCode/Hermes handling, Stop gate) ported/
+# adapted from AvenoxBeyin v3.29.0 (avenoxai/avenoxbeyin, beyin_v3_hook.py and companions),
+# Copyright (c) 2026 Avenox, MIT License. See NOTICE for the full upstream notice.
 """Automatic agent lifecycle hooks (`session-start`, `user-prompt`, `post-tool`, `pre-compact`, `stop`, `session-end`), stdin/transcript parsing, and hook installer."""
 
 from __future__ import annotations
@@ -70,7 +73,8 @@ _RULE_PROMPT_RE = re.compile(
 _RULE_PROMPT_MAX_CHARS = 300
 _RECALL_PROMPT_RE = re.compile(
     r"(?:daha\s+önce|\bgeçen\b|ne\s+karar|nerede\s+kalmıştık|"
-    r"\bpreviously\b|\blast\s+time\b|what\s+did\s+we\s+decide)",
+    r"\bhat[ıi]rl[ıi]yor\s+mu(?:sun|sunuz)?\b|\bhat[ıi]rl[ıi]yor\s+musun\b|"
+    r"\bpreviously\b|\blast\s+time\b|what\s+did\s+we\s+decide|\bdo\s+you\s+remember\b)",
     re.IGNORECASE,
 )
 _OPTOUT_RE = re.compile(r"\[(?:kaydetme|no-memory|nosave)\]", re.IGNORECASE)
@@ -140,8 +144,29 @@ _TOPICLESS_STRIP_WORDS: frozenset[str] = frozenset(
         "biz", "the", "and", "for", "with", "from", "to", "of", "in", "on", "is", "are", "be",
         "we", "you", "me", "my", "our", "your", "do", "did", "does", "can", "could", "would",
         "should", "just", "now", "here", "there", "let", "lets", "all",
+        # Turkish question particles and recall meta verbs (never a topic on their own)
+        "mi", "mu", "miyim", "misin", "musun", "muyum", "miyiz", "musunuz", "misiniz", "midir", "mudur",
+        "nedir", "neydi", "hatirliyor", "hatirliyormusun", "hatirla", "hatirlat", "hatirladin",
+        "remember",
     }
 )
+# Words that only describe the continuity request itself ("son oturumda ... ne karar verdik").
+_CONTINUITY_META_WORDS: frozenset[str] = frozenset(
+    {
+        "son", "oturum", "oturumda", "oturumdaki", "oturumu", "konusma", "konusmada", "durum", "durumda",
+        "durumu", "konusunda", "konusu", "hakkinda", "karar", "kararimiz", "verdik", "vermistik",
+        "verdigimiz", "neler", "yaptik", "yapmistik", "yapiyorduk", "yaptim", "nerede", "kaldik",
+        "kalmistik", "last", "session", "status", "what", "where", "were", "left", "off", "catch", "up",
+        "about", "regarding", "decide", "decided",
+    }
+)
+# Deictic / continuation follow-ups that may re-surface the 20-minute topic anchor.
+_FOLLOWUP_FOLDED_RE = re.compile(
+    r"\b(?:devam|continue|go\s+on|keep\s+going|yap|yapalim|uygula|ilerle|aynen|bunu|onu|sunu|buna|ona|suna)\b",
+    re.IGNORECASE,
+)
+_ANCHOR_MAX_CARDS = 3
+_ANCHOR_MAX_TOKENS = 120
 _REF_OBJECTS: frozenset[str] = frozenset(
     {"bunu", "onu", "şunu", "bunları", "onları", "şunları", "buna", "ona", "şuna", "bunlara", "onlara", "şunlara"}
 )
@@ -212,6 +237,28 @@ def is_continuity_query(prompt: str) -> bool:
     if _THIRD_PERSON_WHERE_RE.search(folded):
         return False
     return bool(_CONTINUITY_FOLDED_RE.search(folded))
+
+
+def continuity_topic_tokens(prompt: str) -> list[str]:
+    """Substantive topic tokens left after removing the continuity phrase and its meta words.
+
+    ``"Docker konusunda ne yaptık?"`` -> ``["docker"]``; ``"nerede kaldık?"`` -> ``[]``.
+    """
+    if not isinstance(prompt, str) or not prompt.strip():
+        return []
+    folded = _fold_tr(strip_voice_note(prompt))
+    residual = _CONTINUITY_FOLDED_RE.sub(" ", folded)
+    return [t for t in extract_substantive_topic_tokens(residual) if t not in _CONTINUITY_META_WORDS]
+
+
+def is_continuity_only_query(prompt: str) -> bool:
+    """True when the prompt is a continuity request WITHOUT any substantive topic (handoff-only routing)."""
+    if not is_continuity_query(prompt):
+        return False
+    hyphs, dotted = extract_query_identifiers(strip_voice_note(prompt))
+    if hyphs or dotted:
+        return False
+    return not continuity_topic_tokens(prompt)
 
 
 def is_reference_only_prompt(prompt: str) -> bool:
@@ -312,10 +359,19 @@ def _passes_lexical_overlap_gate(
     card_id: str = "",
     recall_matched: bool = False,
     long_paste_terms: list[str] | None = None,
+    concept_roots: Sequence[str] = (),
+    lexical_agree: bool = False,
 ) -> bool:
-    """Enforce multi-term lexical overlap (MIN_SHARED=2, COVERAGE_CAP=4, FLOOR=0.20, long-paste >= 4)."""
+    """Enforce multi-term lexical overlap (MIN_SHARED=2, COVERAGE_CAP=4, FLOOR=0.20, long-paste >= 4).
+
+    Turkish inflection: a query token also matches a card ``concept_root`` (>= 5 chars) it starts with.
+    ``lexical_agree`` (the card is an FTS5 hit AND scored well by MCDM) relaxes the gate to one shared
+    term, but only for short questions where that term is at least half of the topic (coverage >= 0.5),
+    so a single accidental word in a long unrelated prompt is still filtered.
+    """
     q_hyphs, q_dotted = extract_query_identifiers(prompt)
     cand_words, cand_hyphs, cand_dotted = _candidate_tokens(candidate_text)
+    roots = {r for r in (_fold_tr(str(x)) for x in concept_roots) if len(r) >= 5 and r.isascii() and r.isalnum()}
     cand_folded = _fold_tr(candidate_text)
     prompt_low = prompt.casefold()
 
@@ -350,6 +406,8 @@ def _passes_lexical_overlap_gate(
             shared += 1
         elif len(qt) >= 4 and any(cw.startswith(qt) or qt.startswith(cw) for cw in cand_words if len(cw) >= 4):
             shared += 1
+        elif roots and any(qt.startswith(r) for r in roots):
+            shared += 1
 
     if recall_matched:
         return shared >= 1
@@ -357,6 +415,8 @@ def _passes_lexical_overlap_gate(
         return shared >= 1
     denom = min(len(terms), OVERLAP_COVERAGE_CAP)
     coverage = shared / float(denom) if denom else 0.0
+    if lexical_agree and shared >= 1 and coverage >= 0.5:
+        return True
     return shared >= OVERLAP_MIN_SHARED and coverage >= OVERLAP_FLOOR
 
 
@@ -1528,6 +1588,8 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
             return " ".join(p for p in parts if p)
         return ""
 
+    substantive_assistant = ""
+    substantive_user = ""
     for rec in records:
         msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
         role = str(msg.get("role") or rec.get("type") or "").lower()
@@ -1537,13 +1599,31 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
         compact = re.sub(r"\s+", " ", txt).strip()
         if role in ("assistant", "model"):
             last_assistant_text = compact
+            if _is_substantive_turn_text(compact, min_tokens=4):
+                substantive_assistant = compact
         elif role == "user":
             last_user_text = compact
+            if _is_substantive_turn_text(compact, min_tokens=2):
+                substantive_user = compact
 
-    chosen = last_assistant_text or last_user_text
-    if len(chosen) > 240:
-        chosen = chosen[:237].rstrip() + "..."
-    return {"summary": chosen, "files": touched_files[:20]}
+    def _clip(s: str) -> str:
+        return s[:237].rstrip() + "..." if len(s) > 240 else s
+
+    chosen = _clip(last_assistant_text or last_user_text)
+    # Passive SessionEnd capture: the last *meaningful* assistant turn of a session that had a real user turn
+    substantive = _clip(substantive_assistant) if substantive_user and substantive_assistant else ""
+    return {"summary": chosen, "files": touched_files[:20], "substantive_summary": substantive}
+
+
+def _is_substantive_turn_text(text: str, *, min_tokens: int) -> bool:
+    """True for real conversation content (not synthetic envelopes, slash commands, acks or greetings)."""
+    if not text or _SYNTHETIC_PROMPT_RE.search(text) or text.lstrip().startswith("/"):
+        return False
+    if _TRIVIAL_PROMPT_RE.match(text.strip()):
+        return False
+    if len(text.strip()) < (40 if min_tokens >= 4 else 8):
+        return False
+    return len(extract_substantive_topic_tokens(text)) >= min_tokens
 
 
 RULES_SECTION_TITLE = "Invariant Rules (M_rule, omega=5.0)"
@@ -2014,16 +2094,25 @@ def run_session_start(
         if (
             effective_query
             and not is_topicless_prompt(effective_query)
-            and not is_continuity_query(effective_query)
+            and not is_continuity_only_query(effective_query)
             and rem_budget >= 32
             and asm.remaining_chars() >= _MIN_SECTION_CHARS + 40
             and (time.monotonic() - started_mono) < HOOK_BUDGET
         ):
+            # "Docker konusunda ne yaptık?" -> handoff above AND topic recall gated on "docker" only
+            mixed_continuity = is_continuity_query(effective_query)
+            gate_query = " ".join(continuity_topic_tokens(effective_query)) if mixed_continuity else effective_query
             dec = ws.recall(effective_query, arm_id="arm5", budget_total=rem_budget, max_rule_tokens=0)
             b_map = {b.card_id: b for b in dec.ranked_breakdowns}
             mem_lines: list[str] = []
             for c in dec.selected_cards:
-                if not _passes_lexical_overlap_gate(effective_query, c.text, card_id=c.card_id):
+                if not _passes_lexical_overlap_gate(
+                    gate_query,
+                    c.text,
+                    card_id=c.card_id,
+                    recall_matched=mixed_continuity,
+                    concept_roots=c.concept_roots,
+                ):
                     continue
                 b = b_map.get(c.card_id)
                 if b:
@@ -2167,6 +2256,11 @@ def run_session_end(
         and not has_explicit_cli
         and (not payload_summary or payload_summary == "OpenCode session closed")
     )
+    passive_auto_summary = ""
+    transcript_info: dict[str, Any] = {"summary": "", "files": []}
+    tp = payload.get("transcript_path")
+    if isinstance(tp, str) and tp.strip():
+        transcript_info = strip_private_payload(extract_from_transcript(tp.strip()))
     if is_passive_harness_end:
         sid_eff = raw_sid or "default"
         sstate = read_session_state(ws, sid_eff)
@@ -2178,6 +2272,24 @@ def run_session_end(
             and (last_receipt_at is None or float(last_receipt_at) < float(dirty_since))
         )
         platform_val = str(payload.get("platform") or "").strip().lower()
+        # v0.7.0 parity: a real conversation/decision session still leaves a trace. Only record when
+        # something meaningful is extractable, the session is not opted out / unattended, and the agent
+        # has not already written its own (more concrete) handoff for this session.
+        already_receipted = last_receipt_at is not None and not was_dirty_unreceipted
+        if (
+            not sstate.get("optout")
+            and platform_val not in _UNATTENDED_PLATFORMS
+            and not already_receipted
+        ):
+            lam = str(payload.get("last_assistant_message") or "").strip()
+            cand = str(transcript_info.get("substantive_summary") or "").strip()
+            if not cand and lam and _is_substantive_turn_text(re.sub(r"\s+", " ", lam), min_tokens=4):
+                cand = lam if len(lam) <= 240 else lam[:237].rstrip() + "..."
+            if cand and not is_only_private(cand):
+                passive_auto_summary = strip_private(cand).strip()
+        if passive_auto_summary:
+            is_passive_harness_end = False
+    if is_passive_harness_end:
         if was_dirty_unreceipted and not sstate.get("optout") and platform_val not in _UNATTENDED_PLATFORMS:
             _record_missing_receipt(ws, sid_eff, now_ts=now_ts)
         sstate["ended_at"] = now_ts
@@ -2198,13 +2310,9 @@ def run_session_end(
             "reason": "passive_session_end",
         }
 
-    transcript_info: dict[str, Any] = {"summary": "", "files": []}
-    tp = payload.get("transcript_path")
-    if isinstance(tp, str) and tp.strip():
-        transcript_info = strip_private_payload(extract_from_transcript(tp.strip()))
-
     resolved_summary = (
         (summary.strip() if isinstance(summary, str) else "")
+        or passive_auto_summary
         or payload_summary
         or str(payload.get("last_assistant_message") or "").strip()
         or str(transcript_info.get("summary") or "").strip()
@@ -2327,6 +2435,7 @@ def run_session_end(
         "project": ws.dialogue_id,
         "session_id": sid,
         "summary": resolved_summary,
+        "auto_extracted": bool(passive_auto_summary),
         "daily_log": str(daily_path),
         "last_session": session_card,
         "auto_compact": auto_compact,
@@ -2385,6 +2494,34 @@ def deliver_scoped_rules(
     sstate["scoped_rules_delivered"] = merged[-_MAX_DELIVERED_IDS:]
     write_session_state(ws, session_id, sstate)
     return _render_scoped_rules(hits), ids
+
+
+def _render_topic_anchor(
+    ws: ExoMindWorkspace, tok: TiktokenCounter, anchor_ids: Sequence[str], token_budget: int
+) -> tuple[str, int]:
+    """Render up to ``_ANCHOR_MAX_CARDS`` still-active anchored cards / vault notes as a compact block."""
+    if token_budget < 24 or not anchor_ids:
+        return "", 0
+    lines: list[str] = []
+    for item_id in list(anchor_ids)[:_ANCHOR_MAX_CARDS]:
+        if item_id.startswith("card_"):
+            try:
+                card = ws.sqlite_store.get_card(item_id)
+            except Exception:
+                card = None
+            if card is None or is_card_expired(card) or not _is_card_active(card):
+                continue
+            lines.append(f"- [{card.tier.value}] {card.text}")
+        else:
+            lines.append(f"- [vault-note] {item_id}")
+    if not lines:
+        return "", 0
+    snippet, _om = _truncate_with_marker(
+        tok, "\n".join(lines), min(_ANCHOR_MAX_TOKENS, token_budget), hint="exomind recall"
+    )
+    if not snippet:
+        return "", 0
+    return f"### Topic Anchor (follow-up to the previous turn)\n{snippet}", len(lines)
 
 
 def run_user_prompt(
@@ -2479,6 +2616,13 @@ def run_user_prompt(
     rule_matched = len(stripped) <= _RULE_PROMPT_MAX_CHARS and bool(_RULE_PROMPT_RE.search(effective_prompt))
     recall_matched = bool(_RECALL_PROMPT_RE.search(effective_prompt))
     continuity_matched = is_continuity_query(effective_prompt)
+    continuity_only = continuity_matched and is_continuity_only_query(effective_prompt)
+    # Gate text for overlap checks: continuity+topic prompts gate on the topic words only
+    gate_prompt = (
+        " ".join(continuity_topic_tokens(effective_prompt))
+        if continuity_matched and not continuity_only
+        else effective_prompt
+    )
     reference_only = is_reference_only_prompt(effective_prompt)
     topicless = is_topicless_prompt(effective_prompt)
 
@@ -2526,15 +2670,20 @@ def run_user_prompt(
             used_tokens += tok.count_tokens(proj_block)
             scoped_ids.extend(proj_ids)
 
-    # Continuity routing: inject compact Last-Session Handoff + compact Active Threads, skip random FTS/MCDM
+    # Continuity routing: inject compact Last-Session Handoff + compact Active Threads. Pure continuity
+    # prompts ("nerede kaldık?") stop here; continuity + topic ("Docker konusunda ne yaptık?") keep a
+    # smaller handoff slice and fall through to normal topic recall below.
     if continuity_matched:
         rem_budget = max(0, budget - used_tokens)
+        handoff_cap, threads_cap = (140, 140) if continuity_only else (80, 50)
         if rem_budget >= 24:
             cont_parts: list[str] = []
             if ws.last_session_path.exists():
                 _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8-sig"))
                 if cards:
-                    h_snip, h_om = _truncate_with_marker(tok, cards[0][1], min(140, rem_budget), hint="read Last-Session.md")
+                    h_snip, h_om = _truncate_with_marker(
+                        tok, cards[0][1], min(handoff_cap, rem_budget), hint="read Last-Session.md"
+                    )
                     if h_om:
                         truncated.append({"section": "handoff", "reason": "token_budget", "omitted": h_om})
                     if h_snip:
@@ -2542,7 +2691,7 @@ def run_user_prompt(
             threads_body, _n_open = render_open_threads_compact(ws)
             if threads_body:
                 t_budget = max(24, rem_budget - tok.count_tokens("\n\n".join(cont_parts)))
-                t_snip, t_om = _truncate_with_marker(tok, threads_body, min(140, t_budget), hint="exomind threads")
+                t_snip, t_om = _truncate_with_marker(tok, threads_body, min(threads_cap, t_budget), hint="exomind threads")
                 if t_om:
                     truncated.append({"section": "threads", "reason": "token_budget", "omitted": t_om})
                 if t_snip:
@@ -2550,6 +2699,7 @@ def run_user_prompt(
             for cp in cont_parts:
                 parts.append(cp)
                 used_tokens += tok.count_tokens(cp)
+    if continuity_only:
         context_block = sanitize_hook_output("\n\n".join(parts))
         if len(context_block) > ceiling:
             context_block, omitted = _truncate_chars_with_marker(context_block, ceiling, hint="read Last-Session.md")
@@ -2569,12 +2719,22 @@ def run_user_prompt(
 
     # Topicless / reference-only abstention: do not launch a new random topic search
     if reference_only or topicless:
-        # Check whether an active 20-minute topic anchor exists (kept without triggering a fresh search)
+        # No fresh search. A deictic/continuation follow-up ("bunu yap", "devam et") within 20 minutes of
+        # a concrete turn re-surfaces that turn's anchored cards so "this" keeps its referent.
+        sstate = read_session_state(ws, sid)
         anchor_at = sstate.get("topic_anchor_at")
+        anchor_ids = list(sstate.get("topic_anchor_ids") or [])
+        anchor_count = 0
         if anchor_at is not None and (time.time() - float(anchor_at)) > _TOPIC_ANCHOR_TTL_SECONDS:
             sstate["topic_anchor_ids"] = []
             sstate["topic_anchor_at"] = None
             write_session_state(ws, sid, sstate)
+            anchor_ids = []
+        elif anchor_ids and (reference_only or _FOLLOWUP_FOLDED_RE.search(_fold_tr(effective_prompt))):
+            anchor_block, anchor_count = _render_topic_anchor(ws, tok, anchor_ids, max(0, budget - used_tokens))
+            if anchor_block:
+                parts.append(anchor_block)
+                used_tokens += tok.count_tokens(anchor_block)
         context_block = sanitize_hook_output("\n\n".join(parts))
         if len(context_block) > ceiling:
             context_block, omitted = _truncate_chars_with_marker(context_block, ceiling, hint="exomind recall")
@@ -2584,6 +2744,7 @@ def run_user_prompt(
             "triggered": bool(parts),
             "optout": False,
             "abstain_reason": "reference_only" if reference_only else "topicless",
+            "anchor_reinjected": anchor_count,
             "rule_reminder": rule_matched,
             "recalled_count": 0,
             "scoped_rules": scoped_ids,
@@ -2592,6 +2753,9 @@ def run_user_prompt(
             "context_block": context_block,
         }
 
+    if continuity_matched:
+        # Explicit look-back about a topic: always run recall (no FTS pre-gate), gate on the topic words
+        recall_matched = True
     rem_budget = max(0, budget - used_tokens)
     if rem_budget >= 24 and (time.monotonic() - started_mono) < HOOK_BUDGET:
         recall_budget = min(220, rem_budget)
@@ -2629,15 +2793,17 @@ def run_user_prompt(
                 else None
             )
             for c in raw_candidates:
+                b = b_map.get(c.card_id)
                 if not _passes_lexical_overlap_gate(
-                    effective_prompt,
+                    gate_prompt,
                     c.text,
                     card_id=c.card_id,
                     recall_matched=recall_matched,
                     long_paste_terms=long_terms,
+                    concept_roots=c.concept_roots,
+                    lexical_agree=bool(c.card_id in fts_ids and b is not None and b.score >= 0.5),
                 ):
                     continue
-                b = b_map.get(c.card_id)
                 if recall_matched:
                     new_cards.append(c)
                 elif b is not None and b.score >= 0.35 and (
@@ -2668,7 +2834,7 @@ def run_user_prompt(
                 continue
             vh_blob = f"{vh.path} {vh.title} {vh.snippet}"
             if not _passes_lexical_overlap_gate(
-                effective_prompt,
+                gate_prompt,
                 vh_blob,
                 recall_matched=recall_matched,
                 long_paste_terms=long_terms,
@@ -2716,6 +2882,7 @@ def run_user_prompt(
         "project": ws.dialogue_id,
         "triggered": bool(parts),
         "optout": False,
+        "continuity_routed": continuity_matched,
         "rule_reminder": rule_matched,
         "recalled_count": len(recalled_items),
         "scoped_rules": scoped_ids,
@@ -3019,6 +3186,7 @@ def run_post_tool(
     *,
     files: Sequence[str] = (),
     stdin_payload: dict[str, Any] | None = None,
+    char_ceiling: int | None = None,
 ) -> dict[str, Any]:
     """PostToolUse hook: records edited/written file paths and injects matching path-scoped rules once per session."""
     payload = strip_private_payload(stdin_payload or {})
@@ -3088,7 +3256,10 @@ def run_post_tool(
     except Exception:
         hygiene_warn = ""
 
-    combined_ctx = "\n\n".join(p for p in (scoped_block, hygiene_warn) if p)
+    combined_ctx = sanitize_hook_output("\n\n".join(p for p in (scoped_block, hygiene_warn) if p))
+    ceiling = int(char_ceiling) if char_ceiling is not None else HOOK_CONTEXT_CHAR_CEILING
+    if len(combined_ctx) > ceiling:
+        combined_ctx, _om = _truncate_chars_with_marker(combined_ctx, ceiling, hint="exomind list --tier rule")
 
     return {
         "project": ws.dialogue_id,
@@ -3098,7 +3269,7 @@ def run_post_tool(
         "files": state_touched["files"],
         "scoped_rules": scoped_ids,
         "hygiene_notice": hygiene_warn or None,
-        "context_block": sanitize_hook_output(combined_ctx),
+        "context_block": combined_ctx,
     }
 
 

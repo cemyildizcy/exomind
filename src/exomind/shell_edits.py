@@ -1,3 +1,5 @@
+# Portions ported/adapted from AvenoxBeyin v3.29.0 (avenoxai/avenoxbeyin, beyin_v3_shell_edits.py),
+# Copyright (c) 2026 Avenox, MIT License. See NOTICE for the full upstream notice.
 """Workspace Markdown edits made through Claude Code or Antigravity shell tools, checked at Stop.
 
 PostToolUse hooks match only file-editing tools, so shell writes (``sed -i``, heredocs, inline Python,

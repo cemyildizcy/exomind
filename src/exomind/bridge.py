@@ -1,3 +1,5 @@
+# Portions ported/adapted from AvenoxBeyin v3.29.0 (avenoxai/avenoxbeyin, beyin_v3_bridge.py),
+# Copyright (c) 2026 Avenox, MIT License. See NOTICE for the full upstream notice.
 """Explicitly scoped global lifecycle bridge connecting external repositories to a user's ExoMind vault.
 
 Installs opt-in global hooks for Claude Code, Codex, Antigravity, and OpenCode without disturbing
@@ -260,13 +262,26 @@ def _shell_join_cmd(argv: Sequence[str]) -> str:
 
 
 def _bridge_cli_prefix(vault: Path, project_slug: str | None) -> str:
+    """Base vault CLI (``exomind --dir "<vault>"``); ``--dir`` is the only top-level flag."""
     from exomind.hooks import resolve_exomind_command
 
     cli_cmd, _, _ = resolve_exomind_command(base_dir=vault)
-    parts = [cli_cmd, "--dir", f'"{vault}"']
+    return " ".join([cli_cmd, "--dir", f'"{vault}"'])
+
+
+def _bridge_cli(vault: Path, project_slug: str | None, sub: str) -> str:
+    """``exomind --dir "<vault>" <sub> [--project <slug>]`` (``--project`` is a sub-command flag)."""
+    cmd = f"{_bridge_cli_prefix(vault, project_slug)} {sub}"
     if project_slug:
-        parts.extend(["--project", project_slug])
-    return " ".join(parts)
+        cmd += f" --project {_quote_cli_arg(project_slug)}"
+    return cmd
+
+
+def _quote_cli_arg(value: str) -> str:
+    """Double-quote a CLI argument unless it is a plain token (paths with spaces must stay one argument)."""
+    if value and re.fullmatch(r"[A-Za-z0-9_.:/\\@+=-]+", value):
+        return value
+    return '"' + value.replace('"', '\\"') + '"'
 
 
 def _bridge_command_argv(
@@ -746,6 +761,28 @@ def print_bridge_config(
     raise ValueError(f"Unsupported bridge harness: {harness}")
 
 
+def resolve_bridge_vault(vault: Path | str, *, project_slug: str | None = None) -> Path:
+    """Return the ExoMind vault root for ``vault`` (walking parents) or raise a clear ``ValueError``.
+
+    Binding the bridge to a folder without ``.exomind/`` would make every bridge hook silently no-op.
+    """
+    from exomind.onboarding import find_exomind_root, load_active_workspace
+
+    v = Path(vault).expanduser().resolve()
+    if not v.is_dir():
+        raise ValueError(f"Vault directory does not exist: {v}")
+    root = find_exomind_root(v)
+    if root is None:
+        raise ValueError(
+            f"No ExoMind workspace found at or above {v}. Run `exomind init` in your vault first, "
+            "or pass --vault <your vault folder>."
+        )
+    if load_active_workspace(root, project_slug=project_slug, connect_db=False) is None:
+        which = f"project `{project_slug}`" if project_slug else "an active project (.exomind/active.json)"
+        raise ValueError(f"ExoMind workspace at {root} has no {which}. Run `exomind init` or pass --project.")
+    return root.resolve()
+
+
 def install_bridge(
     vault: Path | str,
     project_roots: Sequence[Path | str],
@@ -755,10 +792,11 @@ def install_bridge(
     context_chars: int = _DEFAULT_CONTEXT_CHARS,
     home: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Install the ExoMind global lifecycle bridge for one or more harnesses with automatic ``.bak`` backups."""
-    v = Path(vault).expanduser().resolve()
-    if not v.is_dir():
-        raise ValueError(f"Vault directory does not exist: {v}")
+    """Install the ExoMind global lifecycle bridge for one or more harnesses with automatic ``.bak`` backups.
+
+    Strictly opt-in: never called implicitly by ``init``/``update``; requires an initialised ExoMind vault.
+    """
+    v = resolve_bridge_vault(vault, project_slug=project_slug)
     if not (0 <= int(context_chars) <= 8000):
         raise ValueError(f"context_chars must be between 0 and 8000, got {context_chars}")
     roots = [Path(r).expanduser().resolve() for r in project_roots]
@@ -1167,12 +1205,12 @@ def run_bridge_event(
             return quiet_out
         sstate["reminded_at"] = time.time()
         write_session_state(ws, namespaced_sid, sstate)
-        cli = _bridge_cli_prefix(v, project_slug or ws.dialogue_id)
+        slug = project_slug or ws.dialogue_id
         reason = (
             f"ExoMind Bridge Stop Gate ({project_name}): files were edited in this external project session "
             f"without a recorded vault receipt. Record meaningful work with: "
-            f'{cli} receipt --session-id {namespaced_sid} --summary "<what changed and why>" '
-            "(or ignore if trivial / no-memory)."
+            f"{_bridge_cli(v, slug, 'receipt')} --session-id {_quote_cli_arg(namespaced_sid)} "
+            '--summary "<what changed and why>" (or ignore if trivial / no-memory).'
         )
         if harness == "antigravity":
             return json.dumps({"decision": "continue", "reason": reason}, ensure_ascii=False)
@@ -1190,21 +1228,27 @@ def run_bridge_event(
         if context_chars <= 0:
             return quiet_out
 
-        cli = _bridge_cli_prefix(v, project_slug or ws.dialogue_id)
+        from exomind.memory_policy import HOOK_CONTEXT_CHAR_CEILING
+
+        slug = project_slug or ws.dialogue_id
         global_rules, _scoped = collect_live_rules(ws)
         matched_rules = filter_rules_for_project(global_rules, project_name)
-        lines = [
+        q_sid = _quote_cli_arg(namespaced_sid)
+        header_lines = [
             f"<!-- ExoMind Bridge | project={project_name} | vault={ws.dialogue_id} | session={namespaced_sid} -->",
             f"ExoMind Bridge active for external project `{project_name}` (repo: `{repo_root.name}`).",
-            f"Vault CLI: `{cli}`",
-            f'- Recall: `{cli} recall "<query>"`',
-            f'- Save rule/fact: `{cli} remember "<text>" [--rule]`',
-            f'- Closeout receipt: `{cli} receipt --session-id {namespaced_sid} --summary "<result>"`',
+            f"Vault CLI: `{_bridge_cli_prefix(v, slug)}`",
+            f'- Recall: `{_bridge_cli(v, slug, "recall")} "<query>"`',
+            f'- Save rule/fact: `{_bridge_cli(v, slug, "remember")} "<text>" [--rule]`',
+            f'- Closeout receipt: `{_bridge_cli(v, slug, "receipt")} --session-id {q_sid} --summary "<result>"`',
         ]
-        if matched_rules:
-            lines.append("\n### Invariant Rules (M_rule)")
-            for card in matched_rules:
-                lines.append(f"- {_card_raw_rule_text(card)}")
+        # --context-chars caps the bootstrap header only; the rule lane and project rules are exempt
+        # (rules are never silently cut) but the whole block stays under the 9,500-char hook ceiling.
+        header = "\n".join(header_lines)
+        if len(header) > context_chars:
+            header = header[: max(0, context_chars - 16)].rstrip() + "\n...[truncated]"
+
+        proj_section = ""
         proj_rules_file = find_project_rules_file(ws, project_name)
         if proj_rules_file is not None:
             try:
@@ -1212,12 +1256,30 @@ def run_bridge_event(
                 if body:
                     if len(body) > 900:
                         body = body[:897].rstrip() + "..."
-                    lines.append(f"\n### Project Rules ({proj_rules_file.name})\n{body}")
+                    proj_section = f"\n\n### Project Rules ({proj_rules_file.name})\n{body}"
             except OSError:
-                pass
-        text = "\n".join(lines)
-        if len(text) > context_chars:
-            text = text[: max(0, context_chars - 16)].rstrip() + "\n...[truncated]"
+                proj_section = ""
+
+        rule_section = ""
+        if matched_rules:
+            room = HOOK_CONTEXT_CHAR_CEILING - len(header) - len(proj_section) - 120
+            rule_lines = ["\n\n### Invariant Rules (M_rule)"]
+            used = len(rule_lines[0])
+            shown = 0
+            for card in matched_rules:
+                line = f"\n- {_card_raw_rule_text(card)}"
+                if used + len(line) > room:
+                    break
+                rule_lines.append(line)
+                used += len(line)
+                shown += 1
+            if shown < len(matched_rules):
+                rule_lines.append(f"\n[+{len(matched_rules) - shown} more rules: exomind list --tier rule]")
+            rule_section = "".join(rule_lines)
+
+        text = header + rule_section + proj_section
+        if len(text) > HOOK_CONTEXT_CHAR_CEILING:
+            text = text[: HOOK_CONTEXT_CHAR_CEILING - 16].rstrip() + "\n...[truncated]"
         return _emit_bridge_context(harness, "SessionStart", text)
 
     return quiet_out
@@ -1235,6 +1297,7 @@ __all__ = [
     "global_opencode_settings_path",
     "inspect_global_bridge",
     "install_bridge",
+    "resolve_bridge_vault",
     "is_eligible_cwd",
     "is_vault_or_local_exomind",
     "print_bridge_config",

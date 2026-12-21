@@ -497,6 +497,8 @@ class ExoMindMCPServer:
                 "token_count": card.token_count,
                 "entities": list(card.entities),
                 "superseded_card_ids": list(card.metadata.get("superseded_card_ids", [])),
+                # Weak overlaps are never auto-deactivated; use exomind_supersede if one is really replaced
+                "possible_conflict_card_ids": list(card.metadata.get("possible_conflict_card_ids", [])),
                 "source": card.metadata.get("source"),
                 "importance_reason": card.metadata.get("importance_reason"),
                 "expires_at": card.metadata.get("expires_at"),
