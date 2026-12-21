@@ -62,7 +62,7 @@ def _init_ws(
 
 
 def test_v05_version_and_exports() -> None:
-    assert __version__ == "0.7.3"
+    assert __version__ == "0.7.4"
     assert callable(run_user_prompt)
     assert callable(run_pre_compact)
     assert callable(run_stop)

@@ -115,7 +115,7 @@ def live_http_server(tmp_path: Path):
 
 
 def test_v06_version_and_lazy_exports() -> None:
-    assert __version__ == "0.7.3"
+    assert __version__ == "0.7.4"
     assert callable(redact_secrets)
     assert callable(export_context_bundle)
     assert callable(ingest_inbox)
@@ -388,7 +388,7 @@ def test_http_health_openapi_rest_auth_and_remote_source(live_http_server) -> No
     health = json.loads(body)
     assert health["status"] == "ok"
     assert health["name"] == "exomind"
-    assert health["version"] == "0.7.3"
+    assert health["version"] == "0.7.4"
 
     # GET /openapi.json (public, dynamic servers, x-openai-isConsequential: false)
     st, _, body = _http_request(port, "GET", "/openapi.json")
