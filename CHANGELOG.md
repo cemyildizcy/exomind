@@ -20,7 +20,7 @@ First stable release. The CLI, MCP tools, HTTP API and vault format now follow S
   `retier` stopped with "Refusing to overwrite", the memory came back at the next sync, and every sync could add
   another copy of it. Vaults already in this state work again after the upgrade.
 - **The first index of a large vault is much faster** and no longer makes other writers fail with "database is
-  locked" (2,500 notes: 47 s before, about 2 s now).
+  locked" (2,500 notes: 47 s before, 5 s now).
 - **A crash or a full disk cannot leave a half-written memory file.** Cards, rules, threads, handoffs and the
   profile are written to a temporary file and swapped in.
 - **A damaged search index is explained.** `memory.sqlite` damage printed a Python traceback. The CLI and MCP now
