@@ -1,0 +1,4 @@
+# Source and tests are LF everywhere (mixed CRLF/LF made every Windows edit a whole-file diff).
+src/**/*.py text eol=lf
+tests/**/*.py text eol=lf
+*.toml text eol=lf
