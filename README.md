@@ -23,7 +23,7 @@ ExoMind keeps your project rules, decisions, open threads, and session handoffs 
 Using **Claude Code**, **Cursor**, **Antigravity**, or **Codex**? Paste this 2-line prompt directly into your agent chat (full protocol: [setup.md](https://www.exomind.tr/setup.md) · [kurulum.md](https://www.exomind.tr/kurulum.md)):
 
 ```text
-Read https://www.exomind.tr/setup.md and follow the ExoMind v1.0.0 setup protocol completely.
+Read https://www.exomind.tr/setup.md and follow the ExoMind v1.0.1 setup protocol completely.
 Install anything missing (`uv`, Python 3.12, `exomind`) and run every command directly yourself (never send me to a terminal); walk through the setup wizard in chat with helpful suggestions, create my main folder at `~/Documents/<NameSurname>OS`, wire hooks + MCP (for Codex, add `trust_level = "trusted"` in `~/.codex/config.toml`), and tell me to open a NEW CHAT in that folder.
 ```
 
