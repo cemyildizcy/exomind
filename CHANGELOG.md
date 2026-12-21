@@ -4,7 +4,7 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 0.7.3 (review + fresh-PC E2E fixes)
+## [0.7.3] - 2026-12-21
 
 v0.7.2 ported AvenoxBeyin v3.29.0 hook behaviour in "8 pillars". An independent review and a fresh-PC end-to-end
 test (PyPI 0.7.2, real Claude Code) showed that several pillars made memory worse than v0.7.0: real questions
