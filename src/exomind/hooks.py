@@ -799,7 +799,7 @@ def write_current_session_pointer(ws: ExoMindWorkspace, session_id: str, *, harn
 
 
 class _registry_lock:
-    """Tiny cross-process lock via O_EXCL lock file (stale after 10s, gives up after ~2s)."""
+    """Tiny cross-process lock via O_EXCL lock file (stale after 10s, gives up after ~5s)."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -807,14 +807,16 @@ class _registry_lock:
 
     def __enter__(self) -> "_registry_lock":
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 5.0
         while True:
             try:
                 fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 os.close(fd)
                 self.held = True
                 return self
-            except FileExistsError:
+            except (FileExistsError, PermissionError):
+                # Windows reports a lock file that is being deleted as PermissionError: still contended
+                # (v0.7.4: treating it as "no lock possible" let parallel writers drop registry entries)
                 try:
                     if time.time() - self.path.stat().st_mtime > 10:
                         self.path.unlink()
@@ -838,10 +840,14 @@ class _registry_lock:
 def _read_live_sessions(ws: ExoMindWorkspace) -> dict[str, dict[str, Any]]:
     """Registry of started sessions within the TTL (older or malformed entries dropped)."""
     ptr = session_state_dir(ws) / _CURRENT_SESSION_FILE
-    try:
-        data = json.loads(ptr.read_text(encoding="utf-8")) if ptr.is_file() else {}
-    except Exception:
-        data = {}
+    data: Any = {}
+    for attempt in range(5):  # a concurrent atomic replace can briefly deny the read on Windows
+        try:
+            data = json.loads(ptr.read_text(encoding="utf-8")) if ptr.is_file() else {}
+            break
+        except Exception:
+            data = {}
+            time.sleep(0.02 * (attempt + 1))
     raw = data.get("live") if isinstance(data, dict) else None
     if not isinstance(raw, dict):
         # v0.7.3-dev single-pointer format {"session_id":..., "at":...}
