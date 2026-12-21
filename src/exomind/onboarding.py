@@ -1481,7 +1481,10 @@ class ExoMindWorkspace:
                     # Another agent may have forgotten or replaced the card since it was read: never undo that
                     current = self.sqlite_store.get_card(sc.card_id)
                     if current is not None and _is_card_active(current) and current.text == sc.text:
-                        self.sqlite_store.upsert_card(sc)
+                        # Only telemetry: a tier promoted here would differ from the card's Markdown file
+                        current.last_access_ts_hours = max(current.last_access_ts_hours, sc.last_access_ts_hours)
+                        current.retrieval_count = max(current.retrieval_count, sc.retrieval_count)
+                        self.sqlite_store.upsert_card(current)
             decision.vault_hits = vault_hits
             return decision
         finally:

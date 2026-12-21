@@ -102,8 +102,12 @@ class CardIdCollisionError(ValueError):
 
 
 def _same_card_identity(a: MemoryCard, b: MemoryCard) -> bool:
-    """Same logical card: identical creation timestamp and tier (text may be hand-edited in place)."""
-    return a.tier == b.tier and abs(float(a.created_ts_hours) - float(b.created_ts_hours)) < 1e-6
+    """Same logical card: identical creation timestamp and tier (text may be hand-edited in place).
+
+    Episodic and semantic count as one tier: up to 0.7.5, recall promoted a card in SQLite but not in its file.
+    """
+    facts = (MemoryTier.EPISODIC, MemoryTier.SEMANTIC)
+    return (a.tier == b.tier or (a.tier in facts and b.tier in facts)) and abs(float(a.created_ts_hours) - float(b.created_ts_hours)) < 1e-6
 
 
 class MarkdownCardStore:

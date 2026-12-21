@@ -281,3 +281,46 @@ def test_atomic_write_read_only_target_leaves_no_temp_file(tmp_path: Path) -> No
         pass
     os.chmod(target, 0o644)
     assert [p.name for p in tmp_path.iterdir()] == ["ro.md"]
+
+
+@pytest.mark.parametrize("promoted_by_old_version", [False, True])
+def test_card_recalled_twice_stays_one_card_and_can_be_forgotten(
+    tmp_path: Path, promoted_by_old_version: bool
+) -> None:
+    ws = initialize_workspace(tmp_path, project_name="twice")
+    card = ws.remember("bought a new laptop yesterday")
+    assert card.tier.value == "episodic"
+    for _ in range(3):
+        ws.recall("new laptop")
+        sync_workspace(ws)
+    if promoted_by_old_version:
+        row = ws.sqlite_store.get_card(card.card_id)
+        row.tier = type(row.tier).SEMANTIC
+        ws.sqlite_store.upsert_card(row)
+        sync_workspace(ws)
+        ws.sqlite_store.upsert_card(row)
+    assert len(list(ws.cards_dir.rglob("*.md"))) == 1
+    assert ws.sqlite_store.get_card(card.card_id).retrieval_count >= 3
+    ws.forget_card(card.card_id)
+    sync_workspace(ws)
+    assert ws.list_cards() == []
+
+
+def test_redaction_is_linear_on_hostile_input() -> None:
+    for chunk in ("sk-", "a://b:", "password=", "-----BEGIN PRIVATE KEY-----", "secret_"):
+        start = time.perf_counter()
+        redact_secrets(chunk * (200_000 // len(chunk)))
+        assert time.perf_counter() - start < 5, chunk
+
+
+def test_edited_note_is_not_indexed_twice(tmp_path: Path) -> None:
+    from exomind.vault_index import search_vault_docs, sync_vault_docs
+
+    ws = initialize_workspace(tmp_path, project_name="notes")
+    note = tmp_path / "zeplin.md"
+    for i, body in enumerate(("zeplin rezervasyonu salı", "zeplin rezervasyonu cuma günü sabah")):
+        note.write_text(f"# Zeplin\n\n{body}\n", encoding="utf-8")
+        os.utime(note, (1_700_000_000 + i, 1_700_000_000 + i))
+        sync_vault_docs(ws)
+    hits = [h for h in search_vault_docs(ws, "zeplin rezervasyonu") if h.path.endswith("zeplin.md")]
+    assert len(hits) == 1 and "cuma" in hits[0].snippet

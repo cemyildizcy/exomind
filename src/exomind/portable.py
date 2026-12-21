@@ -23,7 +23,7 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # 1. Bearer tokens
     (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9\-._~+/]{12,}=*"), r"\1[REDACTED]"),
     # 2. OpenAI / Anthropic / Stripe-style sk- keys
-    (re.compile(r"\bsk-(?=[A-Za-z0-9_\-]*[0-9])(?:proj-|ant-|live-|test-)?[A-Za-z0-9_\-]{16,}\b"), "[REDACTED]"),
+    (re.compile(r"(?<![A-Za-z0-9_\-])sk-(?=[A-Za-z0-9_\-]*[0-9])(?:proj-|ant-|live-|test-)?[A-Za-z0-9_\-]{16,}\b"), "[REDACTED]"),
     # 3. GitHub classic & fine-grained PAT tokens
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),

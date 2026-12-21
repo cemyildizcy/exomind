@@ -16,6 +16,11 @@ First stable release. The CLI, MCP tools, HTTP API and vault format now follow S
   error; 1.0.0 lost none. All vault writers
   (CLI, hooks, MCP, HTTP) now share one operating-system file lock per vault. It is released by the kernel when a
   process dies, so a crash cannot leave a stale lock.
+- **A memory that was recalled twice can be forgotten, replaced or re-tiered again.** `forget`, `supersede` and
+  `retier` stopped with "Refusing to overwrite", the memory came back at the next sync, and every sync could add
+  another copy of it. Vaults already in this state work again after the upgrade.
+- **The first index of a large vault is much faster** and no longer makes other writers fail with "database is
+  locked" (2,500 notes: 47 s before, about 2 s now).
 - **A crash or a full disk cannot leave a half-written memory file.** Cards, rules, threads, handoffs and the
   profile are written to a temporary file and swapped in.
 - **A damaged search index is explained.** `memory.sqlite` damage printed a Python traceback. The CLI and MCP now
