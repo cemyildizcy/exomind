@@ -552,18 +552,112 @@ def detect_package_installer() -> str:
     return "pip"
 
 
-def _build_upgrade_command(installer: str | None = None) -> list[str]:
-    """Build the package upgrade argv for the detected installer."""
+def _build_upgrade_command(
+    installer: str | None = None, *, target: str | None = None, refresh: bool = False
+) -> list[str]:
+    """Build the package upgrade argv for the detected installer.
+
+    v0.7.4 (U1): with ``target`` the install is PINNED (``exomind==<target>``) so a stale index / CDN cache
+    can no longer resolve the old version and exit 0 as a silent no-op; ``refresh`` adds the installer's
+    cache bypass for the single retry.
+    """
     kind = installer or detect_package_installer()
+    spec = f"exomind=={target}" if target else "exomind"
     if kind == "uv-tool":
-        return ["uv", "tool", "upgrade", "exomind"]
+        if not target:
+            return ["uv", "tool", "upgrade", "exomind"]
+        return ["uv", "tool", "install", "--force", spec, *(["--refresh"] if refresh else [])]
     if kind == "pipx":
-        return ["pipx", "upgrade", "exomind"]
-    return [sys.executable, "-m", "pip", "install", "--upgrade", "exomind"]
+        if not target:
+            return ["pipx", "upgrade", "exomind"]
+        return ["pipx", "install", "--force", spec, *(["--pip-args=--no-cache-dir"] if refresh else [])]
+    if kind == "uv-pip":
+        return _build_uv_pip_fallback_command(target=target, refresh=refresh)
+    return [sys.executable, "-m", "pip", "install", "--upgrade", spec, *(["--no-cache-dir"] if refresh else [])]
 
 
-def _build_uv_pip_fallback_command() -> list[str]:
-    return ["uv", "pip", "install", "--python", sys.executable, "--upgrade", "exomind"]
+def _build_uv_pip_fallback_command(*, target: str | None = None, refresh: bool = False) -> list[str]:
+    spec = f"exomind=={target}" if target else "exomind"
+    return ["uv", "pip", "install", "--python", sys.executable, "--upgrade", spec, *(["--refresh"] if refresh else [])]
+
+
+_VERSION_IN_TEXT_RE = re.compile(r"(\d+\.\d+\.\d+(?:[.\-+]?[0-9A-Za-z.]+)?)")
+_LOCKED_EXE_MARKERS = (
+    "winerror 32",
+    "winerror 5",
+    "being used by another process",
+    "access is denied",
+    "permissionerror",
+    "erişim engellendi",
+    "başka bir işlem tarafından kullanıldığından",
+)
+_STALE_INDEX_MARKERS = ("no matching distribution", "could not find a version", "no solution found", "not found in the package registry")
+
+
+def _probe_installed_version(installer: str) -> str | None:
+    """Installed exomind version as seen by a FRESH process (never this interpreter's imported module)."""
+    if installer in ("uv-tool", "pipx"):
+        shim = shutil.which("exomind")
+        cmd = [shim, "--version"] if shim else None
+    else:
+        cmd = None
+    if cmd is None:
+        cmd = [sys.executable, "-c", "import importlib.metadata as m; print(m.version('exomind'))"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+    except Exception:
+        return None
+    m = _VERSION_IN_TEXT_RE.search(f"{proc.stdout or ''}")
+    return m.group(1) if m else None
+
+
+def _upgrade_and_verify(installer: str, target: str) -> tuple[bool, str, str, str | None]:
+    """Run the pinned upgrade, verify in a fresh process, retry once with cache bypass.
+
+    Returns ``(ok, installer_used, error, installed_version)``.
+    """
+    used = installer
+    installed: str | None = None
+    last_err = ""
+    for refresh in (False, True):
+        proc = subprocess.run(
+            _build_upgrade_command(used, target=target, refresh=refresh), capture_output=True, text=True, check=False
+        )
+        out = f"{proc.stderr or ''}{proc.stdout or ''}"
+        if proc.returncode != 0 and used == "pip" and "No module named pip" in out and shutil.which("uv"):
+            used = "uv-pip"
+            proc = subprocess.run(
+                _build_uv_pip_fallback_command(target=target, refresh=refresh),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            out = f"{proc.stderr or ''}{proc.stdout or ''}"
+        if proc.returncode != 0:
+            low = out.lower()
+            if any(mk in low for mk in _LOCKED_EXE_MARKERS):
+                return (
+                    False,
+                    used,
+                    "Upgrade failed: the exomind executable is locked by a running process (an MCP server or an "
+                    "agent hook). Close the coding agents / IDE sessions that run ExoMind, then retry "
+                    "`exomind update --yes`. Details: " + out.strip()[-400:],
+                    None,
+                )
+            last_err = out.strip() or f"{used} exited {proc.returncode}"
+            if not refresh and any(mk in low for mk in _STALE_INDEX_MARKERS):
+                continue  # stale index: retry once with cache bypass
+            if refresh:
+                return False, used, last_err, None
+            continue
+        installed = _probe_installed_version(used)
+        if installed is not None and compare_versions(installed, target) == 0:
+            return True, used, "", installed
+        last_err = (
+            f"The installer exited successfully but the installed exomind version is {installed or 'unknown'} "
+            f"(expected {target}); a stale package index/cache is the usual cause."
+        )
+    return False, used, last_err + " Retry later or run the pinned install manually.", installed
 
 
 def _build_migrate_command(installer: str, root: Path, project_slug: str | None) -> list[str]:
@@ -1063,31 +1157,20 @@ def run_update(
                     return result
 
             installer = str(result["installer"])
-            proc = subprocess.run(
-                _build_upgrade_command(installer),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if (
-                proc.returncode != 0
-                and installer == "pip"
-                and "No module named pip" in f"{proc.stderr or ''}{proc.stdout or ''}"
-                and shutil.which("uv")
-            ):
-                result["installer"] = installer = "uv-pip"
-                proc = subprocess.run(
-                    _build_uv_pip_fallback_command(),
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-            if proc.returncode != 0:
+            target = str(pypi_info["latest_version"])
+            ok, installer, err, installed = _upgrade_and_verify(installer, target)
+            result["installer"] = installer
+            result["installed_version"] = installed
+            if not ok:
+                # U1: never report success (or migrate under the old code) without a verified install
                 result["status"] = "failed"
-                result["error"] = (proc.stderr or proc.stdout or f"pip exited {proc.returncode}").strip()
+                result["package_upgraded"] = False
+                result["error"] = err
+                manual = " ".join(_build_upgrade_command(installer, target=target, refresh=True))
+                result["notes"].append(f"Package NOT upgraded (still {installed or __version__}). Manual: {manual}")
                 return result
             result["package_upgraded"] = True
-            result["notes"].append(f"Upgraded exomind to {pypi_info['latest_version']}.")
+            result["notes"].append(f"Upgraded exomind to {target} (verified installed version {installed}).")
 
             if not no_migrate and (root / ".exomind").is_dir():
                 mig_cmd = _build_migrate_command(installer, root, project_slug)

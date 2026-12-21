@@ -161,6 +161,12 @@ _TOPICLESS_STRIP_WORDS: frozenset[str] = frozenset(
         # G4: "hakkında ne biliyorsun", "ne olmuştu", "anlatır mısın" carry no topic
         "hakkinda", "biliyorsun", "biliyormusun", "biliyor", "bilir", "olmustu", "olmus", "oldu", "idi",
         "anlatir", "anlatirmisin", "anlatabilir", "yardim", "help",
+        # v0.7.4 U2: bare imperatives ("Evet, düzelt", "tamam hallet", "ok fix it") are acks, never topics
+        "duzelt", "duzeltir", "duzeltelim", "duzeltin", "hallet", "halledelim", "halledin", "guncelle",
+        "guncelleyelim", "degistir", "degistirelim", "calistir", "calistiralim", "baslat", "baslayalim",
+        "basla", "bitir", "bitirelim", "tamamla", "tamamlayalim", "gonder", "ilerle", "ilerleyelim", "gec",
+        "gecelim", "yapalim", "yapin", "yapiver", "devamke", "fix", "run", "apply", "proceed", "start", "finish",
+        "update", "change", "sure", "yep", "yeah", "yup",
     }
 )
 # Words that only describe the continuity request itself ("son oturumda ... ne karar verdik").

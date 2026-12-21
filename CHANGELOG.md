@@ -4,6 +4,27 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - 0.7.4
+
+### Fixed
+- **`exomind update` no longer reports a false success (U1, high).** Right after a release, `pip install
+  --upgrade exomind` could resolve the previous version from a stale index/CDN cache and exit 0 as a no-op;
+  ExoMind then printed "Upgraded exomind to X" and ran the migration under the old code. Now:
+  - every installer pins the target: `pip install --upgrade exomind==X`, `uv tool install --force
+    exomind==X`, `pipx install --force exomind==X`, and the `uv pip` fallback;
+  - after the installer exits, a fresh process verifies the installed version (`importlib.metadata`, or the
+    uv/pipx `exomind --version` shim);
+  - on a mismatch or a stale-index error it retries once with the cache bypassed (`--no-cache-dir` /
+    `--refresh` / `--pip-args=--no-cache-dir`), then returns `status=failed` with the installed vs expected
+    version and the exact manual command;
+  - "Upgraded" is printed, and the post-upgrade migration runs (in the new package), only after verification;
+  - on Windows, a locked `exomind.exe` (running MCP server or hook) gets a clear "close your agents and retry"
+    message.
+- **Imperative acks inject nothing (U2).** "Evet, düzelt" injected an unrelated card. "düzelt" counted as a
+  topic word, and v0.7.3's single-keyword prefix pass matched it against "düzeltme" in that card. Bare
+  imperatives (düzelt, hallet, güncelle, tamamla, fix, run, proceed, ...) are now ack words. "evet düzelt",
+  "tamam yap", "olur devam", "ok fix it" inject nothing, and they never overwrite the last real topic's anchor.
+
 ## [0.7.3] - 2026-12-21
 
 v0.7.2 ported AvenoxBeyin v3.29.0 hook behaviour in "8 pillars". An independent review and a fresh-PC end-to-end

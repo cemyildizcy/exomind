@@ -320,11 +320,17 @@ def test_updater_edge_cases_non_editable_upgrade_rollback_and_prune(
             stdout = "ok"
             stderr = ""
 
-        with patch("subprocess.run", return_value=_OKProc()) as mock_run:
+        def _ok_run(cmd, **kw):
+            proc = _OKProc()
+            if "importlib.metadata" in " ".join(cmd):  # v0.7.4 fresh-process version verification
+                proc.stdout = "0.9.9\n"
+            return proc
+
+        with patch("subprocess.run", side_effect=_ok_run) as mock_run:
             res_yes = run_update(tmp_path, check_only=False, yes=True)
             assert res_yes["status"] == "updated"
             assert res_yes["package_upgraded"] is True
-            assert mock_run.call_count == 2
+            assert mock_run.call_count == 3  # pinned pip install + version verify + migrate-only
 
         # pip failure returns status=failed
         class _FailProc:

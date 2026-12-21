@@ -75,10 +75,16 @@ def _run_non_editable(tmp_path: Path, procs: list[_Proc], available: set[str], p
             return fake_body
 
     calls: list[list[str]] = []
+    upgrade_calls: list[int] = []
 
     def _fake_run(cmd, **kw):
-        calls.append(list(cmd))
-        return procs[min(len(calls) - 1, len(procs) - 1)]
+        cmd = list(cmd)
+        joined = " ".join(cmd)
+        if "importlib.metadata" in joined or cmd[-1:] == ["--version"]:
+            return _Proc(0, "99.0.0\n")  # v0.7.4: post-upgrade fresh-process version verification
+        calls.append(cmd)
+        upgrade_calls.append(1)
+        return procs[min(len(upgrade_calls) - 1, len(procs) - 1)]
 
     with (
         patch("urllib.request.urlopen", return_value=_Resp()),
@@ -96,32 +102,32 @@ def test_run_update_uses_uv_tool_and_records_installer(tmp_path: Path, monkeypat
     res, calls = _run_non_editable(tmp_path, [_Proc()], {"uv"}, "/x/uv/tools/exomind")
     assert res["installer"] == "uv-tool"
     assert res["package_upgraded"] is True
-    assert calls == [["uv", "tool", "upgrade", "exomind"]]
+    assert calls == [["uv", "tool", "install", "--force", "exomind==99.0.0"]]  # v0.7.4: pinned
 
 
 def test_run_update_uses_pipx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EXOMIND_NO_UPDATE_CHECK", raising=False)
     res, calls = _run_non_editable(tmp_path, [_Proc()], {"pipx"}, "/x/pipx/venvs/exomind")
     assert res["installer"] == "pipx"
-    assert calls == [["pipx", "upgrade", "exomind"]]
+    assert calls == [["pipx", "install", "--force", "exomind==99.0.0"]]  # v0.7.4: pinned
 
 
 def test_run_update_pip_and_uv_pip_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EXOMIND_NO_UPDATE_CHECK", raising=False)
     res, calls = _run_non_editable(tmp_path, [_Proc()], set(), "/plain/venv")
     assert res["installer"] == "pip"
-    assert calls == [[sys.executable, "-m", "pip", "install", "--upgrade", "exomind"]]
+    assert calls == [[sys.executable, "-m", "pip", "install", "--upgrade", "exomind==99.0.0"]]  # v0.7.4: pinned
 
     fail = _Proc(1, "", "/python: No module named pip")
     res2, calls2 = _run_non_editable(tmp_path, [fail, _Proc()], {"uv"}, "/plain/venv")
     assert res2["installer"] == "uv-pip"
     assert res2["package_upgraded"] is True
-    assert calls2[1] == ["uv", "pip", "install", "--python", sys.executable, "--upgrade", "exomind"]
+    assert calls2[1] == ["uv", "pip", "install", "--python", sys.executable, "--upgrade", "exomind==99.0.0"]
 
     # No uv available -> failure surfaces
     res3, calls3 = _run_non_editable(tmp_path, [fail], set(), "/plain/venv")
     assert res3["status"] == "failed"
-    assert len(calls3) == 1
+    assert len(calls3) == 2  # v0.7.4: pinned attempt + one cache-bypass retry, then a clear failure
 
 
 @pytest.mark.parametrize("lang", ["en", "tr"])
