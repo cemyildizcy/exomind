@@ -157,7 +157,7 @@ _TOPICLESS_STRIP_WORDS: frozenset[str] = frozenset(
         "nedir", "neydi", "hatirliyor", "hatirliyormusun", "hatirla", "hatirlat", "hatirladin",
         "remember",
         # Turkish pronoun/request/function words (E2E E2: "bana ... önerir misin", "ne zaman", "hangi")
-        "bana", "sana", "bize", "size", "beni", "seni", "bizi", "sizi", "bende", "sende", "zaman", "nasil",
+        "bana", "sana", "bize", "size", "beni", "seni", "bizi", "sizi", "bende", "sende", "zaman", "zamandi", "nasil",
         "hangi", "hangisi", "oner", "onerir", "onerirmisin", "onerebilir", "onerebilirmisin", "soyle",
         "soyler", "soylermisin", "verir", "verirmisin", "olur", "olurmu", "icinde", "uzerine",
         # G4: "hakkında ne biliyorsun", "ne olmuştu", "anlatır mısın" carry no topic
@@ -169,6 +169,14 @@ _TOPICLESS_STRIP_WORDS: frozenset[str] = frozenset(
         "basla", "bitir", "bitirelim", "tamamla", "tamamlayalim", "gonder", "ilerle", "ilerleyelim",
         "gecelim", "yapalim", "yapin", "yapiver", "devamke", "fix", "run", "apply", "proceed", "start", "finish",
         "update", "change", "sure", "yep", "yeah", "yup",
+        # v1.0.2: English question and helper words. "how are we handling payments" is about payments only;
+        # counted as topics they diluted the overlap and the right card was not recalled.
+        "how", "what", "which", "when", "where", "who", "whom", "why", "whats", "whose", "an", "a", "at", "or", "if",
+        "so", "by", "as", "but", "not", "was", "were", "been", "being", "am", "has", "have", "had", "will", "shall",
+        "may", "might", "must", "about", "into", "than", "then", "them", "they", "their", "its", "his", "her", "him",
+        "she", "he", "us", "im", "ive", "youre", "were", "dont", "didnt", "isnt", "get", "got", "getting", "give",
+        "tell", "say", "said", "make", "making", "made", "take", "taking", "use", "using", "used", "want", "wanted",
+        "need", "know", "think", "going", "doing", "handle", "handling", "handled", "again", "some", "any", "also",
     }
 )
 # Words that only describe the continuity request itself ("son oturumda ... ne karar verdik").
@@ -245,10 +253,12 @@ def _fold_tr(text: str) -> str:
 # v0.7.5 (natural-use E2E): a prefix match counts only when the leftover is a real inflection.
 # "vize" ~ "vizesi" / "analiz" ~ "analizi" / "hook" ~ "hooks" pass; "soru" ~ "sorunlar" (question vs problem)
 # used to pass too, so "exomindte sorunlar cikiyor analiz et" pulled an unrelated exam-analysis card.
-_INFLECTION_TAIL_RE = re.compile(
-    r"^(?:lar|ler)?(?:[sy]?[iu])?(?:[ny]?(?:da|de|ta|te|dan|den|tan|ten|a|e|in|un|la|le|ca|ce|i|u))?"
-    r"(?:ki|dir|dur|tir|tur)?$|^(?:s|es|ed|ing|er|ers|ly)$"
+_TR_TAIL = (
+    r"(?:lar|ler)?(?:[sy]?[iu]|[iu]?m(?:[iu]z)?|[iu]n|[iu]?n[iu]z)?(?:[ny]?(?:da|de|ta|te|dan|den|tan|ten|a|e|in|un|la|le|ca|ce|i|u))?"
+    r"(?:ki|dir|dur|tir|tur)?"
 )
+_TR_TAIL_RE = re.compile(rf"^{_TR_TAIL}$")
+_INFLECTION_TAIL_RE = re.compile(rf"^{_TR_TAIL}$|^(?:s|es|ed|ing|er|ers|ly)$")
 
 
 def _inflection_prefix(short: str, long: str) -> bool:
@@ -258,11 +268,26 @@ def _inflection_prefix(short: str, long: str) -> bool:
     return bool(_INFLECTION_TAIL_RE.match(long[len(short):]))
 
 
+def _inflection_siblings(a: str, b: str) -> bool:
+    """True when two words are different inflections of one stem: ``odemeyi`` ~ ``odemeleri``.
+
+    Neither is a prefix of the other, so :func:`_inflection_prefix` cannot see it. The stem needs >= 4 letters and
+    both leftovers must be real Turkish suffixes (``shorter`` ~ ``shorts`` is not a match), which keeps false friends apart (``sorunlar`` vs ``soruyu``).
+    """
+    n = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        n += 1
+    return any(_TR_TAIL_RE.match(a[k:]) and _TR_TAIL_RE.match(b[k:]) for k in range(n, 3, -1))
+
+
 # Present-continuous verbs ("calisiyor", "istiyorum") and verbal nouns ("etmeni", "yapmasini") carry no topic.
 _VERB_FORM_RE = re.compile(
-    r"(?:[iu]yor(?:um|sun|uz|sunuz|lar|du|dum|mus)?$)"
+    r"(?:[iu]yor(?:um|sun|uz|sunuz|lar|mus|(?:lar)?d[iu](?:m|n|k|nuz)?)?$)"
     r"|^(?:et|yap|ol|bak|kur|ver|al|yaz|oku|gor|getir|kullan|calis|duzelt|guncelle|incele|dene|anlat)"
     r"m[ae](?:ni|si|sini|yi|kte|kta|n)$"
+    r"|^(?:al|yap|et|ol|git|ver|sec|kullan|soyle|yaz)s[ae](?:m|k|n|niz)?$"  # "ne alsam", "ne yapsak"
 )  # stems are explicit: "danismani" (advisor) must stay a topic
 _TOPIC_APOSTROPHE_RE = re.compile(r"(\w)['\u2019][^\W\d_]+")
 
@@ -565,7 +590,9 @@ def _passes_lexical_overlap_gate(
         if qt in cand_words:
             hit = True
         elif len(qt) >= 4 and any(
-            _inflection_prefix(qt, cw) or _inflection_prefix(cw, qt) for cw in cand_words if len(cw) >= 4
+            _inflection_prefix(qt, cw) or _inflection_prefix(cw, qt) or _inflection_siblings(qt, cw)
+            for cw in cand_words
+            if len(cw) >= 4
         ):
             hit = True
         elif roots and any(qt.startswith(r) for r in roots):
@@ -3101,6 +3128,10 @@ def _fts_prefix_card_hits(ws: ExoMindWorkspace, prompt: str, *, limit: int = 10)
             for cut in (1, 2):
                 if len(folded) - cut >= 4:
                     variants.append(folded[:-cut])
+            # any suffix down to a >= 5-letter stem: "odemelerimizi" -> "odeme" finds "odemeleri"
+            for cut in range(3, len(folded) - 4):
+                if _TR_TAIL_RE.match(folded[-cut:]):
+                    variants.append(folded[:-cut])
             for cand in variants:
                 if _FTS_PREFIX_TOKEN_RE.match(cand) and cand not in terms:
                     terms.append(cand)
@@ -3130,9 +3161,14 @@ def _fts_prefix_card_hits(ws: ExoMindWorkspace, prompt: str, *, limit: int = 10)
         if is_card_expired(card) or not _is_card_active(card):
             continue
         words = set(_WORD_ASCII_RE.findall(_fold_tr(card.text)))
-        if any(s in words for s in stems):
+        if any(t in words for t in topics):
             continue  # exact token present -> the regular FTS pass already handles this card
-        if any(any(w.startswith(s) and len(w) > len(s) for w in words) for s in stems):
+        # the shortened stems only widen the FTS lookup; the word itself must be a real inflection of the topic
+        if any(
+            _inflection_prefix(t, w) or _inflection_prefix(w, t) or _inflection_siblings(t, w) or _tr_vowel_stem_match(t, {w})
+            for t in topics
+            for w in words
+        ):
             out.append(card)
     return out
 
