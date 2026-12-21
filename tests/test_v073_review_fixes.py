@@ -160,14 +160,24 @@ def test_f4_topic_anchor_reinjected_for_deictic_followup_within_ttl(tmp_path: Pa
     first = run_user_prompt(ws, prompt="Check ADR-0007 status please", stdin_payload={"session_id": "anc-1"})
     assert "5432" in first["context_block"]
 
+    # G3: the anchored card is still in context (already delivered) -> no duplicate re-injection
+    same = run_user_prompt(ws, prompt="bunu yap", stdin_payload={"session_id": "anc-1"})
+    assert same.get("abstain_reason") == "reference_only"
+    assert "5432" not in same["context_block"]
+
+    # After compaction the delivered set is reset, so the follow-up re-surfaces the anchored card
+    from exomind.hooks import run_pre_compact
+
+    run_pre_compact(ws, stdin_payload={"session_id": "anc-1"})
     follow = run_user_prompt(ws, prompt="bunu yap", stdin_payload={"session_id": "anc-1"})
-    assert follow.get("abstain_reason") == "reference_only"
     assert follow.get("anchor_reinjected") == 1
     assert "Topic Anchor" in follow["context_block"]
     assert "5432" in follow["context_block"]
 
+    run_pre_compact(ws, stdin_payload={"session_id": "anc-1"})
     cont = run_user_prompt(ws, prompt="devam et lütfen", stdin_payload={"session_id": "anc-1"})
     assert "5432" in cont["context_block"]
+    run_pre_compact(ws, stdin_payload={"session_id": "anc-1"})
 
     # Plain acknowledgements do not re-inject
     ack = run_user_prompt(ws, prompt="teşekkürler kanka", stdin_payload={"session_id": "anc-1"})
@@ -707,3 +717,153 @@ def test_e9_supersede_semantic_card_label(tmp_path: Path) -> None:
     assert rc == 0
     joined = "\n".join(out)
     assert "New rule:" not in joined and "New semantic card:" in joined
+
+
+# ---------------------------------------------------------------------------
+# Gate review findings (G1-G8)
+# ---------------------------------------------------------------------------
+
+
+def test_g1_small_talk_session_leaves_no_passive_handoff(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    upsert_last_session_card(ws, "MNIST CNN eğitim ortamı kararı: laptop CPU + Colab GPU.", session_id="real-1")
+    before = ws.last_session_path.read_text(encoding="utf-8")
+    tr = _write_transcript(
+        tmp_path / "smalltalk.jsonl",
+        [
+            {"type": "user", "message": {"role": "user", "content": "selam nasılsın"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "İyiyim, teşekkürler! Sen nasılsın? Bugün sana nasıl yardımcı olabilirim?"}]}},
+            {"type": "user", "message": {"role": "user", "content": "iyiyim sağol, teşekkürler"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Ne güzel, sevindim! Görüşürüz, iyi günler dilerim, kendine iyi bak."}]}},
+            {"type": "user", "message": {"role": "user", "content": "hello how are you doing today"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "I'm doing great, thanks for asking! Have a wonderful day, see you later."}]}},
+        ],
+    )
+    res = run_session_end(ws, stdin_payload={"session_id": "chat-1", "transcript_path": str(tr)}, harness="claude")
+    assert res.get("skipped") is True
+    assert ws.last_session_path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    ["bu sabah ne yaptık", "dün akşam ne yaptık", "ne yaptık bugün genel olarak", "son oturumda Cem için ne karar verdik"],
+)
+def test_g2_temporal_and_name_words_route_handoff_only(tmp_path: Path, prompt: str) -> None:
+    ws = _ws(tmp_path)
+    _seed_tr(ws)
+    res = run_user_prompt(ws, prompt=prompt, stdin_payload={"session_id": "g2-" + str(abs(hash(prompt)))})
+    assert res["recalled_count"] == 0, res["context_block"]
+    assert "Latest Session Handoff" in res["context_block"]
+
+
+def test_g3_anchor_replaced_by_unrelated_turn_without_recall(tmp_path: Path) -> None:
+    ws = _ws(tmp_path, lang="en")
+    ws.remember("ADR-0007 specifies PostgreSQL advisory locks on port 5432 for billing worker.", force_semantic=True)
+    run_user_prompt(ws, prompt="Check ADR-0007 status please", stdin_payload={"session_id": "g3"})
+    run_user_prompt(ws, prompt="Write a haiku about autumn leaves falling", stdin_payload={"session_id": "g3"})
+    assert read_session_state(ws, "g3")["topic_anchor_ids"] == []
+    from exomind.hooks import run_pre_compact
+
+    run_pre_compact(ws, stdin_payload={"session_id": "g3"})
+    res = run_user_prompt(ws, prompt="bunu yap", stdin_payload={"session_id": "g3"})
+    assert "5432" not in res["context_block"]
+
+
+_G4_CARDS = (
+    "Cem günde en fazla 2 fincan kahve içiyor; akşam kahve uykusunu bozuyor.",
+    "React + Vite projesinde sayfalar src/pages altında tutuluyor; yönlendirme react-router-dom v7 ile.",
+    "Tez konusu: yerel AI ajan hafızası (ExoMind); danışman onayladı.",
+    "Rover motor sürücüsü CAN bus 500 kbps hızında çalışıyor.",
+    "Özdeğer ve özvektör: lineer cebir finalinin üçüncü konusu, Ax = λx.",
+    "Docker Compose ile Postgres ve Redis servislerini ayağa kaldırdık.",
+    "Haftada üç gün sabah koşusu yapılıyor, hedef 10 km.",
+)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "needle"),
+    [
+        ("kahve tüketimim hakkında ne biliyorsun", "fincan kahve"),
+        ("React projesine yeni bir sayfa ekleyelim", "src/pages"),
+        ("tez konum ne olmuştu", "Tez konusu"),
+        ("Rover için hangi CAN hızını seçmiştik", "500 kbps"),
+        ("özdeğer konusunu anlatır mısın", "Özdeğer"),
+    ],
+)
+def test_g4_top_ranked_fts_hit_with_inflected_verbs_is_recalled(tmp_path: Path, prompt: str, needle: str) -> None:
+    ws = _ws(tmp_path)
+    for text in _G4_CARDS:
+        ws.remember(text, force_semantic=True)
+    res = run_user_prompt(ws, prompt=prompt, stdin_payload={"session_id": "g4-" + str(abs(hash(prompt)))})
+    assert needle in res["context_block"], res
+    assert res["recalled_count"] <= 2, res["context_block"]
+
+
+def test_g4_uppercase_acronym_survives_stopwords() -> None:
+    from exomind.hooks import extract_substantive_topic_tokens
+
+    assert "can" in extract_substantive_topic_tokens("Rover için hangi CAN hızını seçmiştik")
+    assert "can" not in extract_substantive_topic_tokens("can you help me")
+
+
+def test_g5_passive_handoff_refs_only_from_its_own_session(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    run_post_tool(ws, stdin_payload={"session_id": "other-sess", "tool_input": {"file_path": "src/other_secret.py"}})
+    tr = _write_transcript(
+        tmp_path / "dec.jsonl",
+        [
+            {"type": "user", "message": {"role": "user", "content": "Veritabanı için SQLite mı Postgres mi kullanalım?"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Karar: yerel-first olduğu için SQLite + FTS5 kullanıyoruz; Postgres sunucu sürümüne ertelendi."}]}},
+        ],
+    )
+    res = run_session_end(ws, stdin_payload={"session_id": "mine-1", "transcript_path": str(tr)}, harness="claude")
+    assert not res.get("skipped")
+    assert "other_secret.py" not in ws.last_session_path.read_text(encoding="utf-8")
+
+
+def test_g6_memory_only_handoff_does_not_displace_meaningful_one(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    upsert_last_session_card(ws, "MNIST CNN eğitim ortamı kararı: laptop CPU + Colab GPU; kod device-agnostik.", session_id="real-1")
+    run_post_tool(
+        ws,
+        stdin_payload={"session_id": "mem-9", "tool_name": "mcp__exomind__exomind_remember", "tool_input": {"text": "Ece kahve sevmiyor."}},
+    )
+    run_session_end(ws, stdin_payload={"session_id": "mem-9"}, harness="claude")
+    res = run_session_start(ws, budget=1200)
+    block = res["context_block"]
+    assert "Colab GPU" in block and "device-agnostik" in block
+    assert "Latest Meaningful Handoff" in block
+
+
+def test_g7_user_prompt_latency_600_cards(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    topics = ["docker", "postgres", "redis", "kahve", "uyku", "rover", "tez", "ielts", "react", "vite", "python", "rust"]
+    for i in range(600):
+        a, b = topics[i % 12], topics[(i * 7 + 3) % 12]
+        ws.remember(f"Not {i}: {a} ile {b} arasında karar {i} alındı; ayrıntı {i * 13}.", force_semantic=True)
+    run_user_prompt(ws, prompt="docker ile postgres kararını hatırlıyor musun", stdin_payload={"session_id": "warm"})
+    t0 = time.perf_counter()
+    res = run_user_prompt(ws, prompt="kahve ve uyku hakkında ne karar aldık", stdin_payload={"session_id": "perf"})
+    elapsed = time.perf_counter() - t0
+    assert res["recalled_count"] >= 1
+    assert elapsed < 2.0, f"UserPromptSubmit took {elapsed:.2f}s at 600 cards"
+
+
+def test_g8_bridge_header_truncates_at_line_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _home, projects, vault, ext_repo, ws = _bridge_env(tmp_path, monkeypatch, repo_name="my-app")
+    out = json.loads(
+        run_bridge_event(
+            vault=vault, harness="claude", project_roots=[projects], project_slug=ws.dialogue_id, context_chars=300,
+            raw_stdin=json.dumps({"hook_event_name": "SessionStart", "session_id": "b8", "cwd": str(ext_repo)}),
+        )
+    )
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    header = ctx.split("\n\n###")[0]
+    lines = header.splitlines()
+    assert lines[-1].startswith("[+") and "truncated" in lines[-1]
+    full = [
+        "ExoMind Bridge active", "Vault CLI:", "- Recall:", "- Save rule/fact:", "- Closeout receipt:", "<!-- ExoMind Bridge",
+    ]
+    for ln in lines[:-1]:
+        assert any(ln.startswith(f) for f in full), ln
+        assert ln.endswith("`") or ln.endswith("-->") or ln.endswith(").")

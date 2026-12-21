@@ -269,6 +269,23 @@ def _bridge_cli_prefix(vault: Path, project_slug: str | None) -> str:
     return " ".join([cli_cmd, "--dir", f'"{vault}"'])
 
 
+def _fit_lines(lines: Sequence[str], max_chars: int) -> str:
+    """Join whole lines up to ``max_chars``; never cut mid-line (G8). Overflow -> one marker line."""
+    kept: list[str] = []
+    used = 0
+    for idx, ln in enumerate(lines):
+        rest = len(lines) - idx
+        marker = f"[+{rest} more lines truncated: --context-chars]"
+        add = len(ln) + (1 if kept else 0)
+        tail_room = 0 if idx == len(lines) - 1 else len(marker) + 1
+        if used + add + tail_room > max_chars:
+            kept.append(marker)
+            return "\n".join(kept)
+        kept.append(ln)
+        used += add
+    return "\n".join(kept)
+
+
 def _bridge_cli(vault: Path, project_slug: str | None, sub: str) -> str:
     """``exomind --dir "<vault>" <sub> [--project <slug>]`` (``--project`` is a sub-command flag)."""
     cmd = f"{_bridge_cli_prefix(vault, project_slug)} {sub}"
@@ -1244,9 +1261,7 @@ def run_bridge_event(
         ]
         # --context-chars caps the bootstrap header only; the rule lane and project rules are exempt
         # (rules are never silently cut) but the whole block stays under the 9,500-char hook ceiling.
-        header = "\n".join(header_lines)
-        if len(header) > context_chars:
-            header = header[: max(0, context_chars - 16)].rstrip() + "\n...[truncated]"
+        header = _fit_lines(header_lines, context_chars)
 
         proj_section = ""
         proj_rules_file = find_project_rules_file(ws, project_name)

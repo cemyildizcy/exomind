@@ -768,7 +768,9 @@ def test_p0_open_stdin_pipe_never_deadlocks_and_multi_agent_uninstall(tmp_path: 
         )
         try:
             # Wait WITHOUT calling communicate() (which would close stdin!)
-            rc = proc.wait(timeout=3.0)
+            # A deadlock never returns; a cold interpreter start under a loaded CI box can take > 3s,
+            # so the bound is generous and still catches a hang (v0.7.3 de-flake).
+            rc = proc.wait(timeout=20.0)
             elapsed = time.perf_counter() - t0
             out_txt = proc.stdout.read() if proc.stdout else ""
             err_txt = proc.stderr.read() if proc.stderr else ""
@@ -779,7 +781,7 @@ def test_p0_open_stdin_pipe_never_deadlocks_and_multi_agent_uninstall(tmp_path: 
                 proc.kill()
                 proc.wait()
         assert rc == 0, f"Command {cmd} failed (rc={rc}): {err_txt}"
-        assert elapsed < 3.0
+        assert elapsed < 20.0
         assert out_txt.strip()
 
     # 2. Real piped JSON via subprocess stdin STILL parses session_id cleanly
