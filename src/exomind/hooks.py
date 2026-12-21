@@ -145,6 +145,8 @@ _TOPICLESS_STRIP_WORDS: frozenset[str] = frozenset(
         "bunlari", "sunlari", "ona", "buna", "suna", "orada", "boyle", "sonra", "tesekkur",
         "tesekkurler", "sagol", "ok", "okay", "yes", "no", "done", "go", "continue", "thanks",
         "please", "it", "that", "this", "those",
+        # idioms / intensifiers that are never a topic (natural-use E2E: "uçtan uca test", "sürekli sorun")
+        "uctan", "uca", "surekli", "tamamen", "sadece",
         # common short Turkish/English function words
         "ve", "ile", "bir", "bu", "su", "o", "mi", "mu", "ne", "de", "da", "icin", "ben", "sen",
         "biz", "the", "and", "for", "with", "from", "to", "of", "in", "on", "is", "are", "be",
@@ -238,6 +240,31 @@ def _fold_tr(text: str) -> str:
     from exomind.vault_index import fold_turkish_ascii
 
     return fold_turkish_ascii(text or "")
+
+
+# v0.7.5 (natural-use E2E): a prefix match counts only when the leftover is a real inflection.
+# "vize" ~ "vizesi" / "analiz" ~ "analizi" / "hook" ~ "hooks" pass; "soru" ~ "sorunlar" (question vs problem)
+# used to pass too, so "exomindte sorunlar cikiyor analiz et" pulled an unrelated exam-analysis card.
+_INFLECTION_TAIL_RE = re.compile(
+    r"^(?:lar|ler)?(?:[sy]?[iu])?(?:[ny]?(?:da|de|ta|te|dan|den|tan|ten|a|e|in|un|la|le|ca|ce|i|u))?"
+    r"(?:ki|dir|dur|tir|tur)?$|^(?:s|es|ed|ing|er|ers|ly)$"
+)
+
+
+def _inflection_prefix(short: str, long: str) -> bool:
+    """True when ``long`` is ``short`` plus a plausible Turkish/English inflection (folded ASCII)."""
+    if len(short) < 4 or not long.startswith(short):
+        return False
+    return bool(_INFLECTION_TAIL_RE.match(long[len(short):]))
+
+
+# Present-continuous verbs ("calisiyor", "istiyorum") and verbal nouns ("etmeni", "yapmasini") carry no topic.
+_VERB_FORM_RE = re.compile(
+    r"(?:[iu]yor(?:um|sun|uz|sunuz|lar|du|dum|mus)?$)"
+    r"|^(?:et|yap|ol|bak|kur|ver|al|yaz|oku|gor|getir|kullan|calis|duzelt|guncelle|incele|dene|anlat)"
+    r"m[ae](?:ni|si|sini|yi|kte|kta|n)$"
+)  # stems are explicit: "danismani" (advisor) must stay a topic
+_TOPIC_APOSTROPHE_RE = re.compile(r"(\w)['\u2019][^\W\d_]+")
 
 
 def strip_voice_note(text: str) -> str:
@@ -419,7 +446,7 @@ def extract_substantive_topic_tokens(prompt: str) -> list[str]:
     """Return deduplicated folded substantive topic tokens after stripping particles, acks, and meta words."""
     if not isinstance(prompt, str) or not prompt.strip():
         return []
-    cleaned = strip_voice_note(prompt)
+    cleaned = _TOPIC_APOSTROPHE_RE.sub(r"\1", strip_voice_note(prompt))  # "hook'lar" -> "hook"
     folded = _fold_tr(cleaned)
     # G4: an all-caps acronym ("CAN", "ONU", "IT") is a topic even when its lowercase form is a stopword
     acronyms = _prompt_acronyms(cleaned)
@@ -430,6 +457,8 @@ def extract_substantive_topic_tokens(prompt: str) -> list[str]:
         if len(tok) < 2 or (tok in _TOPICLESS_STRIP_WORDS and tok not in acronyms):
             continue
         if tok.isdigit() and len(tok) < 4:
+            continue
+        if len(tok) >= 5 and _VERB_FORM_RE.search(tok) and tok not in acronyms:
             continue
         if tok not in seen:
             seen.add(tok)
@@ -535,7 +564,9 @@ def _passes_lexical_overlap_gate(
         hit = False
         if qt in cand_words:
             hit = True
-        elif len(qt) >= 4 and any(cw.startswith(qt) or qt.startswith(cw) for cw in cand_words if len(cw) >= 4):
+        elif len(qt) >= 4 and any(
+            _inflection_prefix(qt, cw) or _inflection_prefix(cw, qt) for cw in cand_words if len(cw) >= 4
+        ):
             hit = True
         elif roots and any(qt.startswith(r) for r in roots):
             hit = True
@@ -3527,7 +3558,10 @@ def run_user_prompt(
         for vh in vault_hits:
             if vh.path in delivered or _is_empty_vault_note(vh):
                 continue
-            vh_blob = f"{vh.path} {vh.title} {vh.snippet}"
+            # the ".exomind/<project>/knowledge/..." prefix is storage layout, not topic: "exomind" in a
+            # prompt used to match EVERY compiled knowledge note through its path (natural-use E2E)
+            vh_path = re.sub(r"^\.?exomind[\\/][^\\/]+[\\/]", "", str(vh.path))
+            vh_blob = f"{vh_path} {vh.title} {vh.snippet}"
             if not _passes_lexical_overlap_gate(
                 gate_prompt,
                 vh_blob,

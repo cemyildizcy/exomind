@@ -4,6 +4,30 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.5] - 2026-12-21
+
+Findings from a natural-use E2E: real everyday Turkish prompts against a real 78-card vault, as a user types
+them, not as tests phrase them.
+
+### Fixed
+- **Everyday prompts no longer pull unrelated cards into the chat.** "kanka exomindte sürekli sorunlar
+  çıkıyor analiz et" injected an exam-analysis card, and "uçtan uca test etmeni istiyorum, hook'lar düzgün
+  çalışıyor mu" injected a rover field-test card.
+  - A prefix match now counts only when the leftover is a real Turkish/English inflection: `vize`~`vizesi`,
+    `analiz`~`analizi` and `hook`~`hooks` match, but `soru`~`sorunlar` (question vs problems) does not.
+  - Present-continuous verbs ("istiyorum", "çalışıyor") and verbal nouns of common verbs ("etmeni",
+    "yapmanı") are not topic words, and neither are "uçtan uca", "sürekli", "tamamen" or "sadece".
+  - Turkish apostrophe suffixes are dropped ("hook'lar" -> "hook").
+  - Compiled knowledge notes no longer match through their storage path: every note lives under
+    `.exomind/<project>/knowledge/`, so the word "exomind" in a prompt used to match all of them.
+  - Real topics still recall: "rover'da gps ne durumda", "vize sınavım ne zaman", "son durum nedir tez
+    danışmanı ile".
+- **Asking your AI "is there an update? then update" works right after a release.** `exomind update` read a
+  24-hour cache, so for a day after a release it answered "up to date". An explicit `exomind update` now always
+  asks PyPI. The cache remains for passive hook notices. A cached "latest" older than the running version is
+  treated as stale (it used to show `current=0.7.4 | latest=0.7.3`). When offline, the command falls back to a
+  cached "update available", never to "up to date".
+
 ## [0.7.4] - 2026-12-21
 
 ### Upgrading from 0.7.3 on Windows (pip installs)

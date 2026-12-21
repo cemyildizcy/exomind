@@ -127,7 +127,10 @@ def test_pypi_check_24h_ttl_cache_and_offline_safety(tmp_path: Path, monkeypatch
     # Offline / network failure must return "unavailable" and NEVER crash or claim up_to_date
     with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
         res_off = check_pypi_update(tmp_path, force=True)
-        assert res_off["status"] == "unavailable"
+        # v0.7.5: offline falls back to a cached "available" (never to "up to date")
+        assert res_off["status"] in ("unavailable", "available") and res_off["status"] != "up_to_date"
+        if res_off["status"] == "available":
+            assert res_off["cached"] is True
         assert res_off["error"] is not None
         assert res_off["status"] != "up_to_date"
 

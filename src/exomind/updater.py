@@ -422,7 +422,9 @@ def check_pypi_update(
         latest = uc.get("latest_version")
         checked_dt = _parse_utc_iso(uc.get("checked_at_utc"))
         ttl_hours = int(uc.get("ttl_hours") or DEFAULT_TTL_HOURS)
-        if latest and checked_dt is not None and (dt - checked_dt) < timedelta(hours=ttl_hours):
+        # a cached 'latest' older than the running package is stale by definition (we just upgraded)
+        fresh_enough = bool(latest) and compare_versions(str(latest), __version__) >= 0
+        if fresh_enough and checked_dt is not None and (dt - checked_dt) < timedelta(hours=ttl_hours):
             cached_res = get_cached_update_status(root)
             cached_res["cached"] = True
             cached_res["error"] = None
@@ -446,6 +448,16 @@ def check_pypi_update(
                 cur_state["update_check"]["last_error"] = str(exc)
                 if version_file_path(root).exists():
                     write_version_state(root, cur_state)
+            except Exception:
+                pass
+        # offline: fall back to the last known answer (explicit `exomind update` now always forces a fetch)
+        if state is not None and (state.get("update_check") or {}).get("latest_version"):
+            try:
+                cached_res = get_cached_update_status(root)
+                if cached_res.get("status") == "available":  # never claim "up to date" while offline
+                    cached_res["cached"] = True
+                    cached_res["error"] = str(exc)
+                    return cached_res
             except Exception:
                 pass
         return {
@@ -1393,7 +1405,10 @@ def run_update(
     vstate = read_version_state(root)
     ws_schema = int(vstate.get("schema_version", 1))
     schema_drift = ws_schema < CURRENT_SCHEMA_VERSION
-    pypi_info = check_pypi_update(root, force=check_only)
+    # v0.7.5 natural-use E2E: "is there an update? then update" is an explicit request, so it always asks
+    # PyPI. The 24h cache is only for passive hook notices; it used to answer "up to date" for a day
+    # after a release. Network failure still falls back to the cached answer inside check_pypi_update.
+    pypi_info = check_pypi_update(root, force=True)
     editable = is_editable_install()
 
     result: dict[str, Any] = {

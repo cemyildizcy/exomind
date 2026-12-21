@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exomind"
-version = "0.7.4"
+version = "0.7.5"
 description = "ExoMind — Local-first Markdown + SQLite second brain for desktop AI agents and mobile Claude, ChatGPT, and Gemini (13-tool stdio/HTTP MCP + OAuth 2.1 + OpenAPI 3.1)."
 readme = "README.md"
 license = { file = "LICENSE" }

@@ -34,7 +34,7 @@ from exomind.tokenization import TiktokenCounter
 
 def test_version_and_top_level_llm_backend_exports() -> None:
     """Verify v0.6.3 version and top-level lazy exports for LLM backends."""
-    assert __version__ == "0.7.4"
+    assert __version__ == "0.7.5"
     assert "OllamaLlamaCppBackend" in exomind.__all__
     assert "HuggingFaceNF4Backend" in exomind.__all__
 
