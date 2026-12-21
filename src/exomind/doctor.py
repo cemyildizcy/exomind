@@ -16,6 +16,7 @@ from typing import Any, Sequence
 
 import yaml
 
+from exomind.locking import vault_locked
 from exomind.contracts import MemoryCard, MemoryTier
 from exomind.storage.markdown_cards import card_to_dict
 from exomind.storage.sqlite_fts import SQLiteFTSStore
@@ -579,6 +580,7 @@ def _markdown_state_signature(ws: ExoMindWorkspace) -> str | None:
     return digest.hexdigest()
 
 
+@vault_locked
 def reconcile_markdown_if_changed(ws: ExoMindWorkspace) -> dict[str, Any] | None:
     """Mtime-gated Markdown -> SQLite reconcile for hooks (git pull from another machine, Rules.md hand edits).
 
@@ -623,7 +625,34 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
     4. Reconciles ``Rules.md`` <-> SQLite active ``RULE`` cards (honoring Markdown as Source
        of Truth when ``Rules.md`` exists, or restoring ``Rules.md`` from SQLite if missing).
     5. Rebuilds SQLite FTS5 index rows.
+
+    Steps 1-5 hold the vault lock. Indexing the vault's own notes afterwards only writes SQLite and can take
+    minutes on a large vault, so it must not block other agents.
     """
+    report = _sync_workspace_files(ws, skip_rules_sync=skip_rules_sync)
+    actions = report["actions"]
+
+    from exomind.vault_index import sync_vault_docs
+
+    v_sync = sync_vault_docs(ws)
+    if v_sync["added"] or v_sync["updated"] or v_sync["removed"]:
+        actions.append(
+            f"Synced vault Markdown index (total={v_sync['indexed_total']}, "
+            f"added={v_sync['added']}, updated={v_sync['updated']}, removed={v_sync['removed']})"
+        )
+
+    from exomind.portable import maybe_auto_export
+
+    auto_exp = maybe_auto_export(ws)
+    if auto_exp and auto_exp.get("exported"):
+        actions.append(f"Auto-exported context bundle to {auto_exp['path']}")
+    report["vault_docs"] = v_sync
+    report["auto_export"] = auto_exp
+    return report
+
+
+@vault_locked
+def _sync_workspace_files(ws: ExoMindWorkspace, *, skip_rules_sync: bool) -> dict[str, Any]:
     actions: list[str] = []
     _ensure_exomind_gitignore(ws.workspace_dir.parent)
     sqlite_ok, sqlite_msg = _check_sqlite_integrity(ws.sqlite_path)
@@ -703,21 +732,6 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
                 _record_reconciled_snapshot(ws)
 
     fts_rebuilt = ws.sqlite_store.rebuild_fts(ws.dialogue_id)
-
-    from exomind.vault_index import sync_vault_docs
-
-    v_sync = sync_vault_docs(ws)
-    if v_sync["added"] or v_sync["updated"] or v_sync["removed"]:
-        actions.append(
-            f"Synced vault Markdown index (total={v_sync['indexed_total']}, "
-            f"added={v_sync['added']}, updated={v_sync['updated']}, removed={v_sync['removed']})"
-        )
-
-    from exomind.portable import maybe_auto_export
-
-    auto_exp = maybe_auto_export(ws)
-    if auto_exp and auto_exp.get("exported"):
-        actions.append(f"Auto-exported context bundle to {auto_exp['path']}")
     try:
         ws.sqlite_store.set_meta({f"md_reconcile_sig:{ws.dialogue_id}": _markdown_state_signature(ws) or ""})
     except Exception:
@@ -731,9 +745,7 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
         "rules_added_to_db": rules_added_to_db,
         "rules_deactivated_in_db": rules_deactivated_in_db,
         "fts_rows_rebuilt": fts_rebuilt,
-        "vault_docs": v_sync,
         "actions": actions,
-        "auto_export": auto_exp,
     }
 
 

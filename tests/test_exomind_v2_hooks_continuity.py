@@ -36,7 +36,7 @@ def _init_project(tmp_path: Path, *, obsidian: bool = False, lang: str = "en") -
 
 
 def test_version_bumped_to_0_3_x() -> None:
-    assert __version__ == "0.7.5"
+    assert __version__ == "1.0.0"
 
 
 def test_obsidian_vs_no_obsidian_init_modes(tmp_path: Path) -> None:

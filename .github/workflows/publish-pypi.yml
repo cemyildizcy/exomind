@@ -24,6 +24,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Tag must match the package version
+        run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" pyproject.toml
+          grep -qx "__version__ = \"${GITHUB_REF_NAME#v}\"" src/exomind/__init__.py
       - name: Build distributions
         run: |
           python -m pip install --upgrade pip build twine

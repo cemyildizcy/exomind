@@ -1,10 +1,11 @@
-"""CLI entrypoint for `exomind` v0.7.5 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v1.0.0 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Callable, Sequence
@@ -2400,6 +2401,10 @@ def main(
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "bridge" or (args.command == "hook" and getattr(args, "harness", "default") != "default"):
+            from exomind.locking import HOOK_LOCK_TIMEOUT_S, set_total_wait_budget
+
+            set_total_wait_budget(HOOK_LOCK_TIMEOUT_S)
         if args.command is None:
             from exomind.onboarding import interactive_onboarding, load_active_workspace
 
@@ -2478,6 +2483,15 @@ def main(
         return 1
     except ValueError as exc:
         output_fn(f"Error: {exc}")
+        return 2
+    except OSError as exc:
+        # full disk, missing permission, unreadable file: say so instead of printing a traceback
+        output_fn(f"Error: {exc}")
+        return 1
+    except sqlite3.DatabaseError as exc:
+        from exomind.storage.sqlite_fts import describe_database_error
+
+        output_fn(f"Error: {describe_database_error(exc)}")
         return 2
 
 

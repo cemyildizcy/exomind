@@ -97,7 +97,7 @@ def test_pypi_check_24h_ttl_cache_and_offline_safety(tmp_path: Path, monkeypatch
     monkeypatch.delenv("EXOMIND_NO_UPDATE_CHECK", raising=False)
     _make_workspace(tmp_path)
 
-    fake_body = json.dumps({"info": {"version": "0.9.0"}}).encode("utf-8")
+    fake_body = json.dumps({"info": {"version": "9.9.0"}}).encode("utf-8")
     calls = 0
 
     def _fake_urlopen(req: Any, timeout: float = 2.0) -> _FakeHTTPResponse:
@@ -109,7 +109,7 @@ def test_pypi_check_24h_ttl_cache_and_offline_safety(tmp_path: Path, monkeypatch
     with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
         res1 = check_pypi_update(tmp_path, force=False, now_dt=t0)
         assert res1["status"] == "available"
-        assert res1["latest_version"] == "0.9.0"
+        assert res1["latest_version"] == "9.9.0"
         assert res1["cached"] is False
         assert calls == 1
 
@@ -138,16 +138,16 @@ def test_pypi_check_24h_ttl_cache_and_offline_safety(tmp_path: Path, monkeypatch
 def test_update_check_opt_out_and_dismiss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _make_workspace(tmp_path)
     state = read_version_state(tmp_path)
-    state["update_check"]["latest_version"] = "0.9.0"
+    state["update_check"]["latest_version"] = "9.9.0"
     write_version_state(tmp_path, state)
 
     monkeypatch.delenv("EXOMIND_NO_UPDATE_CHECK", raising=False)
     st1 = get_cached_update_status(tmp_path)
     assert st1["status"] == "available"
-    assert "0.9.0" in (st1["notice"] or "")
+    assert "9.9.0" in (st1["notice"] or "")
 
     # Dismiss suppresses notice
-    dismiss_update_version(tmp_path, "0.9.0")
+    dismiss_update_version(tmp_path, "9.9.0")
     st2 = get_cached_update_status(tmp_path)
     assert st2["status"] == "dismissed"
     assert st2["notice"] is None
@@ -243,7 +243,7 @@ def test_cli_update_and_rollback_editable_install(tmp_path: Path, monkeypatch: p
     _make_workspace(tmp_path)
     version_file_path(tmp_path).unlink()
 
-    fake_body = json.dumps({"info": {"version": "0.9.0"}}).encode("utf-8")
+    fake_body = json.dumps({"info": {"version": "9.9.0"}}).encode("utf-8")
     with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(fake_body)):
         out_check: list[str] = []
         rc = cli_main(["update", "--check", "--dir", str(tmp_path), "--json"], output_fn=out_check.append)
@@ -265,8 +265,8 @@ def test_cli_update_and_rollback_editable_install(tmp_path: Path, monkeypatch: p
 
     # Dismiss via CLI
     out_dis: list[str] = []
-    assert cli_main(["update", "--dismiss", "0.9.0", "--dir", str(tmp_path), "--json"], output_fn=out_dis.append) == 0
-    assert json.loads("\n".join(out_dis))["dismissed_version"] == "0.9.0"
+    assert cli_main(["update", "--dismiss", "9.9.0", "--dir", str(tmp_path), "--json"], output_fn=out_dis.append) == 0
+    assert json.loads("\n".join(out_dis))["dismissed_version"] == "9.9.0"
 
     # Rollback --list via CLI
     out_rb: list[str] = []
@@ -299,13 +299,13 @@ def test_updater_edge_cases_non_editable_upgrade_rollback_and_prune(
         cached_ahead = get_cached_update_status(tmp_path)
         assert cached_ahead["status"] == "ahead"
 
-    # Expire cache so next run_update fetches 0.9.9
+    # Expire cache so next run_update fetches 9.9.9
     st_exp = read_version_state(tmp_path)
     st_exp["update_check"]["checked_at_utc"] = None
     write_version_state(tmp_path, st_exp)
 
     # Non-editable install: non-TTY without --yes returns confirmation_required
-    fake_new = json.dumps({"info": {"version": "0.9.9"}}).encode("utf-8")
+    fake_new = json.dumps({"info": {"version": "9.9.9"}}).encode("utf-8")
     with (
         patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(fake_new)),
         patch("exomind.updater.is_editable_install", return_value=False),
@@ -326,7 +326,7 @@ def test_updater_edge_cases_non_editable_upgrade_rollback_and_prune(
         def _ok_run(cmd, **kw):
             proc = _OKProc()
             if "importlib.metadata" in " ".join(cmd):  # v0.7.4 fresh-process version verification
-                proc.stdout = "0.9.9\n"
+                proc.stdout = "9.9.9\n"
             return proc
 
         with patch("subprocess.run", side_effect=_ok_run) as mock_run:

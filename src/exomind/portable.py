@@ -15,6 +15,7 @@ from exomind.contracts import MemoryTier
 from exomind.tokenization import TiktokenCounter
 from exomind.continuity import _split_session_cards, upsert_thread
 from exomind.hooks import _strip_md_for_prompt, _truncate_at_boundary
+from exomind.locking import vault_locked
 from exomind.memory_policy import is_only_private, resolve_rule_lane_tokens, strip_private
 from exomind.onboarding import ExoMindWorkspace
 
@@ -22,7 +23,7 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # 1. Bearer tokens
     (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9\-._~+/]{12,}=*"), r"\1[REDACTED]"),
     # 2. OpenAI / Anthropic / Stripe-style sk- keys
-    (re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_\-]{16,}\b"), "[REDACTED]"),
+    (re.compile(r"(?<![A-Za-z0-9_\-])sk-(?=[A-Za-z0-9_\-]*[0-9])(?:proj-|ant-|live-|test-)?[A-Za-z0-9_\-]{16,}\b"), "[REDACTED]"),
     # 3. GitHub classic & fine-grained PAT tokens
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),
@@ -30,11 +31,40 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b"), "[REDACTED]"),
     # 5. Slack tokens
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{10,}\b"), "[REDACTED]"),
-    # 6. Generic key/secret/token/password assignments
+    # Other providers: Stripe, AWS, GitLab, npm, Hugging Face, PyPI
+    (re.compile(r"\b(?:sk|rk|whsec)_(?:live_|test_)?[A-Za-z0-9]{16,}\b"), "[REDACTED]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED]"),
+    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}"), "[REDACTED]"),
+    (re.compile(r"\b(?:npm|hf)_[A-Za-z0-9]{30,}\b"), "[REDACTED]"),
+    (re.compile(r"\bpypi-[A-Za-z0-9_\-]{50,}"), "[REDACTED]"),
+    # Password inside a connection URL (postgres://user:pass@host, redis://:pass@host), up to the last "@"
+    (
+        re.compile(r"""(?i)(\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@]{0,64}:)[^\s/,|)"'<>]{1,256}@"""),
+        r"\1[REDACTED]@",
+    ),
+    # PEM private keys (complete, or cut off after the first key lines)
     (
         re.compile(
-            r'(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|'
-            r'refresh[_-]?token|exomind_http_token|password)\s*([:=])\s*["\']?([A-Za-z0-9_\-./+=]{12,})["\']?'
+            r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----"
+            r"(?:(?:(?!-----BEGIN).)*?-----END [A-Z ]{0,30}PRIVATE KEY-----|\s*[A-Za-z0-9+/=]{40,}[A-Za-z0-9+/=\s]*)",
+            re.DOTALL,
+        ),
+        "[REDACTED]",
+    ),
+    # 6. Generic key/secret/token assignments, also behind a prefix (STRIPE_API_KEY=...)
+    (
+        re.compile(
+            r'(?i)(?<![A-Za-z0-9])(api[_-]?key|secret[_-]?access[_-]?key|secret[_-]?key|client[_-]?secret|'
+            r'access[_-]?token|auth[_-]?token|refresh[_-]?token|exomind_http_token|password)'
+            r'["\']?\s*([:=])\s*["\']?([A-Za-z0-9_\-./+=]{12,})["\']?'
+        ),
+        r"\1\2[REDACTED]",
+    ),
+    # Passwords with punctuation or fewer characters; a digit or symbol keeps "password: required" readable
+    (
+        re.compile(
+            r"""(?i)(?<![A-Za-z0-9])(password|passwd)["']?\s*([:=])\s*["']?"""
+            r"""(?!\[REDACTED)(?=[^\s"']{0,128}[0-9!@#$%^&*])[^\s"']{6,128}["']?"""
         ),
         r"\1\2[REDACTED]",
     ),
@@ -319,6 +349,7 @@ def _load_ingested_hashes(store_path: Path) -> dict[str, Any]:
     return default
 
 
+@vault_locked
 def ingest_inbox(
     ws: ExoMindWorkspace,
     inbox_path: Path | str,

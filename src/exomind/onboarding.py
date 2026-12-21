@@ -24,6 +24,7 @@ from exomind.cognitive.importance import (
     extract_entities_and_roots,
 )
 from exomind.contracts import CausalQuery, DialogueTurn, GateDecision, MemoryCard, MemoryTier
+from exomind.locking import vault_locked, write_text_atomic
 from exomind.memory_policy import (
     is_card_expired,
     is_only_private,
@@ -188,6 +189,7 @@ def _ensure_exomind_gitignore(exomind_root: Path) -> None:
         "*.sqlite-shm",
         "update.log",
         "update-rollback/",
+        ".*.tmp",
     )
     if gi_path.exists():
         lines = gi_path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -564,14 +566,15 @@ class _SharedConnection:
 class _bulk_store_session:
     """Context manager: route a store's per-call connections through one connection + one commit."""
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: Any, *, durable: bool = False) -> None:
         self._store = store
+        self._durable = durable  # True for the user's own index: normal fsync and an exclusive transaction
         self._conn: Any = None
 
     def __enter__(self) -> None:
         try:
             self._conn = self._store._connect()
-            self._conn.execute("PRAGMA synchronous=OFF;")
+            self._conn.execute("BEGIN IMMEDIATE;" if self._durable else "PRAGMA synchronous=OFF;")
         except Exception:
             self._conn = None
             return None
@@ -746,11 +749,9 @@ class ExoMindWorkspace:
         raise RuntimeError("Could not allocate a unique card id.")  # pragma: no cover
 
     def _save_profile(self) -> None:
-        self.profile_path.write_text(
-            yaml.safe_dump(profile_to_mapping(self.profile), allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
-        )
+        write_text_atomic(self.profile_path, yaml.safe_dump(profile_to_mapping(self.profile), allow_unicode=True, sort_keys=False))
 
+    @vault_locked
     def sync_rules_files(self) -> None:
         """Synchronize ``Rules.md`` and ``profile.yaml`` from authoritative SQLite rule states."""
         all_cards = self.sqlite_store.get_causal_cards(
@@ -784,10 +785,7 @@ class ExoMindWorkspace:
                 superseded.append((raw_txt, sup_by))
 
         self.profile.rules = active_texts
-        self.rules_path.write_text(
-            _render_rules_md(self.profile, superseded_entries=superseded, rule_meta=rule_meta),
-            encoding="utf-8",
-        )
+        write_text_atomic(self.rules_path, _render_rules_md(self.profile, superseded_entries=superseded, rule_meta=rule_meta))
         self._save_profile()
         self._record_rules_snapshot(all_cards)
 
@@ -850,6 +848,7 @@ class ExoMindWorkspace:
             if _is_card_active(c)
         ]
 
+    @vault_locked
     def remember(
         self,
         text: str,
@@ -1111,6 +1110,7 @@ class ExoMindWorkspace:
             "metadata": dict(card.metadata),
         }
 
+    @vault_locked
     def supersede_card(
         self,
         identifier: str,
@@ -1162,6 +1162,7 @@ class ExoMindWorkspace:
             "tier": new_card.tier.value,
         }
 
+    @vault_locked
     def forget_card(
         self,
         identifier: str,
@@ -1229,6 +1230,7 @@ class ExoMindWorkspace:
         flagged.sort(key=lambda d: -int(d["tokens"]))
         return flagged
 
+    @vault_locked
     def retier_card(
         self,
         identifier: str,
@@ -1446,14 +1448,15 @@ class ExoMindWorkspace:
             vecs = pipeline.embedder.encode(texts)
             pipeline.hnsw_index.add_cards(ordered, vecs, turn_indices=tidx_list)
 
-            decision = pipeline.select_memory(
-                query,
-                arm_id=arm_id,
-                budget_total=budget_total,
-                max_rule_tokens=0,
-                reinforce_selected=True,
-                lexical_scores=lexical_scores or None,
-            )
+            with _bulk_store_session(pipeline.sqlite_store):
+                decision = pipeline.select_memory(
+                    query,
+                    arm_id=arm_id,
+                    budget_total=budget_total,
+                    max_rule_tokens=0,
+                    reinforce_selected=True,
+                    lexical_scores=lexical_scores or None,
+                )
             if arm_id == "arm5":
                 decision.pinned_rules = product_pinned
                 decision.budget_rule_used = sum(c.token_count for c in product_pinned)
@@ -1473,8 +1476,15 @@ class ExoMindWorkspace:
                 decision.jev_report = jev_report
 
             # Git-sync-safe telemetry: reinforce ONLY final selected_cards in local SQLite (never dirty cards/*.md)
-            for sc in decision.selected_cards:
-                self.sqlite_store.upsert_card(sc)
+            with _bulk_store_session(self.sqlite_store, durable=True):
+                for sc in decision.selected_cards:
+                    # Another agent may have forgotten or replaced the card since it was read: never undo that
+                    current = self.sqlite_store.get_card(sc.card_id)
+                    if current is not None and _is_card_active(current) and current.text == sc.text:
+                        # Only telemetry: a tier promoted here would differ from the card's Markdown file
+                        current.last_access_ts_hours = max(current.last_access_ts_hours, sc.last_access_ts_hours)
+                        current.retrieval_count = max(current.retrieval_count, sc.retrieval_count)
+                        self.sqlite_store.upsert_card(current)
             decision.vault_hits = vault_hits
             return decision
         finally:

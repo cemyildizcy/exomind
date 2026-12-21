@@ -39,14 +39,17 @@ _PATH_RESULT_KEYS: frozenset[str] = frozenset(
 
 
 def _sanitize_remote_text(text: str) -> str:
-    """Strip host filesystem absolute paths from strings returned over remote HTTP."""
-    out = _WIN_PATH_RE.sub("<path>", text)
+    """Redact secrets and strip host filesystem absolute paths from strings returned over remote HTTP."""
+    from exomind.portable import redact_secrets
+
+    out, _count = redact_secrets(text)
+    out = _WIN_PATH_RE.sub("<path>", out)
     out = _POSIX_PATH_RE.sub("<path>", out)
     return out
 
 
 def _sanitize_remote_payload(obj: Any) -> Any:
-    """Recursively sanitize host filesystem paths in MCP tool responses when `remote_mode=True`."""
+    """Recursively redact secrets and host filesystem paths in MCP tool responses when `remote_mode=True`."""
     if isinstance(obj, dict):
         sanitized: dict[str, Any] = {}
         for k, v in obj.items():
@@ -687,7 +690,11 @@ class ExoMindMCPServer:
                     "error": {"code": -32602, "message": str(exc)},
                 }
             except Exception as exc:
-                err_msg = _sanitize_remote_text(str(exc)) if self.remote_mode else str(exc)
+                from exomind.storage.sqlite_fts import describe_database_error, is_corruption_error
+
+                err_msg = describe_database_error(exc) if is_corruption_error(exc) else str(exc)
+                if self.remote_mode:
+                    err_msg = _sanitize_remote_text(err_msg)
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,

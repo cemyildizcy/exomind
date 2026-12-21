@@ -378,10 +378,11 @@ def sync_vault_docs(ws: ExoMindWorkspace) -> dict[str, int]:
                         size_bytes,
                     ),
                 )
-                conn.execute(
-                    "DELETE FROM vault_docs_fts WHERE doc_path = ? AND dialogue_id = ?",
-                    (rel_path, dialogue_id),
-                )
+                if rel_path in existing:  # scans the whole FTS table, so skip it for new notes
+                    conn.execute(
+                        "DELETE FROM vault_docs_fts WHERE doc_path = ? AND dialogue_id = ?",
+                        (rel_path, dialogue_id),
+                    )
                 conn.execute(
                     """
                     INSERT INTO vault_docs_fts (

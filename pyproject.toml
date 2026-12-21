@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "exomind"
-version = "0.7.5"
+version = "1.0.0"
 description = "ExoMind — Local-first Markdown + SQLite second brain for desktop AI agents and mobile Claude, ChatGPT, and Gemini (13-tool stdio/HTTP MCP + OAuth 2.1 + OpenAPI 3.1)."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -29,7 +29,7 @@ keywords = [
     "second-brain",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
@@ -37,6 +37,9 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
@@ -49,6 +52,8 @@ dependencies = [
 Homepage = "https://www.exomind.tr"
 Repository = "https://github.com/cemyildizcy/exomind"
 Issues = "https://github.com/cemyildizcy/exomind/issues"
+Documentation = "https://www.exomind.tr/docs"
+Changelog = "https://github.com/cemyildizcy/exomind/blob/master/CHANGELOG.md"
 Instagram = "https://www.instagram.com/exomind.tr/"
 
 [project.optional-dependencies]

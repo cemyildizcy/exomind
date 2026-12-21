@@ -12,6 +12,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
+from exomind.locking import vault_locked, write_text_atomic
 from exomind.memory_policy import strip_private, tr_ascii_fold, tr_casefold
 from exomind.onboarding import ExoMindWorkspace, slugify_project
 
@@ -265,6 +266,7 @@ def _parse_existing_card_fields(block: str) -> tuple[list[str], list[str], str, 
     return decisions, open_items, next_step, refs
 
 
+@vault_locked
 def upsert_last_session_card(
     ws: ExoMindWorkspace,
     summary: str,
@@ -340,7 +342,7 @@ def upsert_last_session_card(
 
     parts = [preamble] if preamble else []
     parts.extend(blk for _, blk in new_cards)
-    ws.last_session_path.write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+    write_text_atomic(ws.last_session_path, "\n\n".join(parts) + "\n")
     return {
         "session_id": sid_norm,
         "heading": f"## {ts_str} · {clean_tag} · {sid_norm}",
@@ -447,6 +449,7 @@ def find_thread(
     return None, None
 
 
+@vault_locked
 def upsert_thread(
     ws: ExoMindWorkspace,
     title: str,
@@ -514,11 +517,11 @@ def upsert_thread(
                 removed = existing[: span[0]] + existing[span[1]:]
                 replaced = _insert_into_section(_tidy_threads_text(removed), target_section, new_block)
                 action = "reopened" if target_section == "open" else "updated"
-            ws.threads_path.write_text(_tidy_threads_text(replaced), encoding="utf-8")
+            write_text_atomic(ws.threads_path, _tidy_threads_text(replaced))
             return {"title": use_title, "status": status, "action": action, "matched": "exact", "similar_to": None}
 
     replaced = _insert_into_section(existing, target_section, new_block)
-    ws.threads_path.write_text(_tidy_threads_text(replaced), encoding="utf-8")
+    write_text_atomic(ws.threads_path, _tidy_threads_text(replaced))
     return {
         "title": clean_title,
         "status": status,
@@ -622,6 +625,7 @@ def parse_threads(text: str, *, now_dt: datetime | None = None) -> list[ThreadIt
     return items
 
 
+@vault_locked
 def close_thread(
     ws: ExoMindWorkspace,
     title: str,
@@ -668,7 +672,7 @@ def close_thread(
                 else:
                     updated_text = existing[: cspan[0]] + new_block + "\n\n" + existing[cspan[1]:]
                 updated_text = re.sub(r"\n{3,}", "\n\n", updated_text).rstrip() + "\n"
-                ws.threads_path.write_text(updated_text, encoding="utf-8")
+                write_text_atomic(ws.threads_path, updated_text)
                 return {
                     "title": matched_closed.title,
                     "status": "closed",
@@ -716,7 +720,7 @@ def close_thread(
     stripped = existing if ospan is None else existing[: ospan[0]] + existing[ospan[1]:]
     stripped = re.sub(r"\n{3,}", "\n\n", stripped).rstrip()
     replaced = _tidy_threads_text(_insert_into_section(stripped, "closed", new_block))
-    ws.threads_path.write_text(replaced, encoding="utf-8")
+    write_text_atomic(ws.threads_path, replaced)
 
     return {
         "title": matched_open.title,
@@ -835,6 +839,7 @@ def measure_continuity_hygiene(ws: ExoMindWorkspace) -> dict[str, Any]:
     }
 
 
+@vault_locked
 def append_daily_log(
     ws: ExoMindWorkspace,
     summary: str,
@@ -876,6 +881,7 @@ def append_daily_log(
     return day_path
 
 
+@vault_locked
 def append_journal_entry(
     ws: ExoMindWorkspace,
     entry: str,
@@ -892,6 +898,7 @@ def append_journal_entry(
     return ws.journal_path
 
 
+@vault_locked
 def record_knowledge_concept(
     ws: ExoMindWorkspace,
     concept_name: str,
@@ -914,7 +921,7 @@ def record_knowledge_concept(
             if r.strip():
                 lines.append(f"- `{r.strip()}`")
         lines.append("")
-    concept_path.write_text("\n".join(lines), encoding="utf-8")
+    write_text_atomic(concept_path, "\n".join(lines))
 
     idx_text = ws.knowledge_index_path.read_text(encoding="utf-8") if ws.knowledge_index_path.exists() else "# Knowledge Index\n\n"
     link_token = f"concepts/{slug}.md"
@@ -923,10 +930,11 @@ def record_knowledge_concept(
         idx_text = re.sub(rf"(?m)^- .*?{re.escape(link_token)}.*$", one_liner, idx_text)
     else:
         idx_text = idx_text.rstrip() + "\n" + one_liner + "\n"
-    ws.knowledge_index_path.write_text(idx_text, encoding="utf-8")
+    write_text_atomic(ws.knowledge_index_path, idx_text)
     return concept_path
 
 
+@vault_locked
 def record_receipt(
     ws: ExoMindWorkspace,
     summary: str,
@@ -986,6 +994,7 @@ def record_receipt(
     return payload
 
 
+@vault_locked
 def compact_workspace(
     ws: ExoMindWorkspace,
     *,
@@ -1040,10 +1049,7 @@ def compact_workspace(
                     for _, blk in to_archive:
                         fh.write(blk + "\n\n")
 
-                ws.last_session_path.write_text(
-                    _render_last_session_text(preamble, kept_cards, len(to_archive), ls_archive_name),
-                    encoding="utf-8",
-                )
+                write_text_atomic(ws.last_session_path, _render_last_session_text(preamble, kept_cards, len(to_archive), ls_archive_name))
 
     closed_count = 0
     threads_arch_path = ws.archive_dir / f"Threads-{month_tag}.md"
@@ -1104,7 +1110,7 @@ def compact_workspace(
                     rebuilt = before_closed.rstrip() + "\n\n" + "\n".join(closed_replacement_lines)
                     if tail_after_closed.strip():
                         rebuilt += "\n\n" + tail_after_closed.strip()
-                    ws.threads_path.write_text(rebuilt.rstrip() + "\n", encoding="utf-8")
+                    write_text_atomic(ws.threads_path, rebuilt.rstrip() + "\n")
 
     expired_ids: list[str] = []
     if archive_expired:
