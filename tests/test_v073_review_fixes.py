@@ -518,3 +518,192 @@ def test_f13_same_subject_contradiction_still_auto_supersedes(tmp_path: Path) ->
     old_tr = ws_tr.remember("Testlerde her zaman pytest kullan.", force_rule=True)
     new_tr = ws_tr.remember("Testlerde asla pytest kullanma, unittest kullan.", force_rule=True)
     assert old_tr.card_id in new_tr.metadata.get("superseded_card_ids", []), new_tr.metadata
+
+
+# ---------------------------------------------------------------------------
+# E2E fresh-PC findings (E1-E9)
+# ---------------------------------------------------------------------------
+
+from exomind.doctor import probe_hook_output_schema  # noqa: E402
+from exomind.hooks import validate_hook_output  # noqa: E402
+
+
+def test_e1_validator_rejects_precompact_hook_specific_output() -> None:
+    bad = json.dumps({"hookSpecificOutput": {"hookEventName": "PreCompact", "additionalContext": "x"}})
+    assert validate_hook_output("claude", "PreCompact", bad)
+    assert validate_hook_output("claude", "PreCompact", "{}") == []
+    assert validate_hook_output("claude", "SessionEnd", json.dumps({"decision": "block", "reason": "x"}))
+    ok = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "ctx"}})
+    assert validate_hook_output("claude", "SessionStart", ok) == []
+    assert validate_hook_output("claude", "Stop", json.dumps({"decision": "block", "reason": "r"})) == []
+    assert validate_hook_output("antigravity", "Stop", json.dumps({"decision": "maybe"}))
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_e1_precompact_emits_empty_object_but_still_resets_dedupe(tmp_path: Path, harness: str) -> None:
+    ws = _ws(tmp_path, lang="en")
+    ws.remember("Always use SQLite for the local database.", force_rule=True)
+    st = read_session_state(ws, "pc-1")
+    st["delivered_ids"] = ["card_x"]
+    write_session_state(ws, "pc-1", st)
+    out: list[str] = []
+    rc = cli_main(
+        ["hook", "pre-compact", "--harness", harness, "--dir", str(tmp_path)],
+        output_fn=out.append,
+        stdin_text=json.dumps({"session_id": "pc-1", "hook_event_name": "PreCompact", "trigger": "auto"}),
+    )
+    assert rc == 0 and json.loads(out[-1]) == {}
+    assert read_session_state(ws, "pc-1")["delivered_ids"] == []
+
+
+def test_e1_every_event_output_matches_harness_schema() -> None:
+    res = probe_hook_output_schema()
+    assert res["probed"] == 18
+    assert res["violations"] == [], res
+
+
+def _seed_ece(ws) -> None:
+    ws.remember("Her zaman Türkçe cevap ver", force_rule=True)
+    ws.remember("ML projesi: MNIST üzerinde PyTorch ile CNN. Teslim tarihi 2027-01-22.", force_semantic=True)
+    ws.remember("ML projesi henüz kod içermiyor; sıfırdan başlanacak. Eğitim donanımı: GPU yok, sadece laptop CPU.", force_semantic=True)
+    ws.remember(
+        "Ece genelde gece çalışıyor; sabahları verimsiz. Çalışma planları ve öneriler akşam/gece saatlerine göre yapılmalı.",
+        force_semantic=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("prompt", "needle"),
+    [
+        ("yarın için bana çalışma saati önerir misin", "gece çalışıyor"),
+        ("ML projesinde hangi kütüphaneyi kullanıyoruz?", "PyTorch"),
+    ],
+)
+def test_e2_fresh_pc_turkish_questions_get_preference_and_project_cards(tmp_path: Path, prompt: str, needle: str) -> None:
+    ws = _ws(tmp_path)
+    _seed_ece(ws)
+    res = run_user_prompt(ws, prompt=prompt, stdin_payload={"session_id": "e2-" + str(abs(hash(prompt)))})
+    assert needle in res["context_block"], res
+
+
+def test_e2_request_words_are_not_topic_terms() -> None:
+    from exomind.hooks import extract_substantive_topic_tokens
+
+    toks = extract_substantive_topic_tokens("yarın için bana çalışma saati önerir misin, ne zaman hangi")
+    for w in ("bana", "misin", "zaman", "onerir", "hangi"):
+        assert w not in toks
+    assert "calisma" in toks and "saati" in toks
+
+
+def test_e3_memory_written_session_gets_stop_nudge_and_auto_handoff(tmp_path: Path) -> None:
+    from exomind.hooks import run_stop
+
+    ws = _ws(tmp_path)
+    before = ws.last_session_path.read_text(encoding="utf-8")
+    run_post_tool(
+        ws,
+        stdin_payload={
+            "session_id": "mem-1",
+            "tool_name": "mcp__exomind__exomind_remember",
+            "tool_input": {"text": "Ece ML projesinde PyTorch kullanıyor."},
+        },
+    )
+    st = run_stop(ws, stdin_payload={"session_id": "mem-1"}, harness="claude")
+    assert st["decision"] == "block" and "Memory was written" in st["gate_reason"]
+    assert run_stop(ws, stdin_payload={"session_id": "mem-1"}, harness="claude")["decision"] == "allow"
+
+    res = run_session_end(ws, stdin_payload={"session_id": "mem-1", "hook_event_name": "SessionEnd"}, harness="claude")
+    assert not res.get("skipped"), res
+    after = ws.last_session_path.read_text(encoding="utf-8")
+    assert after != before and "PyTorch" in after
+
+    # Shell `exomind remember` seen only in the transcript also leaves a trace
+    tr = _write_transcript(
+        tmp_path / "shell_mem.jsonl",
+        [
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "name": "Bash", "input": {"command": 'exomind remember --rule "Commit mesajlari Turkce olsun"'}}
+                    ],
+                },
+            }
+        ],
+    )
+    res2 = run_session_end(ws, stdin_payload={"session_id": "mem-2", "transcript_path": str(tr)}, harness="claude")
+    assert not res2.get("skipped")
+    assert "Commit mesajlari Turkce olsun" in ws.last_session_path.read_text(encoding="utf-8")
+
+
+def test_e4_session_start_injects_open_goals(tmp_path: Path) -> None:
+    ws = init_exomind_workspace(
+        tmp_path,
+        ExoMindProfile(language="tr", user_name="Ece", project_name="EceOS", goals=["ML projesini 22 Ocak'ta teslim et", "IELTS 7.0"]),
+    )
+    ws.goals_path.write_text(ws.goals_path.read_text(encoding="utf-8") + "- [x] Eski bitmis hedef\n", encoding="utf-8")
+    res = run_session_start(ws, budget=1200)
+    assert "Active Goals" in res["context_block"]
+    assert "ML projesini 22 Ocak'ta teslim et" in res["context_block"]
+    assert "Eski bitmis hedef" not in res["context_block"]
+
+
+def test_e5_handoff_open_items_follow_live_threads(tmp_path: Path) -> None:
+    from exomind.continuity import close_thread
+
+    ws = _ws(tmp_path)
+    upsert_thread(ws, "MNIST Egitimi", "baslanacak", status="open")
+    run_session_end(ws, summary="ML ortam karari verildi.", threads=["MNIST Egitimi: baslanacak"], session_id="th-1")
+    close_thread(ws, "MNIST Egitimi", note="bitti")
+    res = run_session_start(ws, budget=1200)
+    block = res["context_block"]
+    assert "- **Open:** MNIST Egitimi" not in block
+    assert "Closed since:** MNIST Egitimi" in block
+
+
+def test_e6_continuity_prompt_does_not_repeat_session_start_handoff(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    _seed_tr(ws)
+    run_session_start(ws, stdin_payload={"session_id": "dup-1"})
+    up = run_user_prompt(ws, prompt="nerede kaldık?", stdin_payload={"session_id": "dup-1"})
+    assert "### Latest Session Handoff" not in up["context_block"]
+    assert "oturumun başında" in up["context_block"]
+    # after compaction the handoff may surface again
+    from exomind.hooks import run_pre_compact
+
+    run_pre_compact(ws, stdin_payload={"session_id": "dup-1"})
+    up2 = run_user_prompt(ws, prompt="nerede kaldık?", stdin_payload={"session_id": "dup-1"})
+    assert "### Latest Session Handoff" in up2["context_block"]
+
+
+def test_e7_previous_handoff_survives_a_trivial_closeout(tmp_path: Path) -> None:
+    ws = _ws(tmp_path)
+    upsert_last_session_card(ws, "MNIST CNN eğitim ortamı kararı: laptop CPU + Colab GPU.", session_id="big-1")
+    upsert_last_session_card(ws, "README typo düzeltildi.", session_id="tiny-2")
+    res = run_session_start(ws, budget=1200)
+    assert "README typo" in res["context_block"]
+    assert "Previous Session Handoff" in res["context_block"]
+    assert "Colab GPU" in res["context_block"]
+
+
+def test_e8_session_end_hook_timeout_is_10s(tmp_path: Path) -> None:
+    from exomind.hooks import install_agent_hooks
+
+    _ws(tmp_path, lang="en")
+    install_agent_hooks(tmp_path, agent="claude")
+    data = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    se = data["hooks"]["SessionEnd"][0]["hooks"][0]
+    assert se["timeout"] == 10
+    pt = data["hooks"]["PostToolUse"][0]["matcher"]
+    assert "exomind_(?:remember" in pt and pt.startswith("Edit|Write")
+
+
+def test_e9_supersede_semantic_card_label(tmp_path: Path) -> None:
+    ws = _ws(tmp_path, lang="en")
+    card = ws.remember("Project deadline is 2027-01-15.", force_semantic=True)
+    out: list[str] = []
+    rc = cli_main(["supersede", card.card_id, "Project deadline is 2027-01-22.", "--dir", str(tmp_path)], output_fn=out.append)
+    assert rc == 0
+    joined = "\n".join(out)
+    assert "New rule:" not in joined and "New semantic card:" in joined

@@ -77,7 +77,7 @@ def test_codex_native_hooks_install_detect_doctor_and_uninstall(tmp_path: Path) 
         handler = entry["hooks"][0]
         assert handler["type"] == "command"
         assert cmd_sub in handler["command"]
-        expected_to = 3 if ev == "SessionEnd" else (20 if os.name == "nt" else 5)
+        expected_to = 10 if ev == "SessionEnd" else (20 if os.name == "nt" else 5)  # v0.7.3 E8
         assert handler["timeout"] == expected_to
 
     # Verify .codex/config.toml has [features] hooks = true and parses cleanly

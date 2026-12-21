@@ -717,9 +717,10 @@ def _cmd_supersede(args: argparse.Namespace, output_fn: Callable[[str], None] = 
     if args.json:
         output_fn(json.dumps(res, ensure_ascii=False, indent=2))
     else:
+        label = "New rule" if res.get("tier") == "rule" else f"New {res.get('tier') or 'card'} card"
         output_fn(
             f"[superseded] {res['superseded_card_id']} -> {res['new_card_id']} ({res['new_rule_id']})\n"
-            f"  New rule: {res['new_text']}"
+            f"  {label}: {res['new_text']}"
         )
     return 0
 
@@ -748,6 +749,7 @@ def _cmd_hook(
     import time
 
     from exomind.hooks import (
+        CLAUDE_CONTEXT_EVENTS,
         _antigravity_notice_waiting_fast,
         consume_antigravity_notice,
         detect_antigravity_checkpoint_count,
@@ -822,6 +824,10 @@ def _cmd_hook(
             return 0
         if harness in json_harnesses:
             if not cleaned:
+                output_fn("{}")
+                return 0
+            if harness in ("claude", "codex") and pascal_event not in CLAUDE_CONTEXT_EVENTS:
+                # Side effects already ran; these events reject hookSpecificOutput (E2E E1: PreCompact)
                 output_fn("{}")
                 return 0
             if harness == "codex":

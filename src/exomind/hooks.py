@@ -148,6 +148,10 @@ _TOPICLESS_STRIP_WORDS: frozenset[str] = frozenset(
         "mi", "mu", "miyim", "misin", "musun", "muyum", "miyiz", "musunuz", "misiniz", "midir", "mudur",
         "nedir", "neydi", "hatirliyor", "hatirliyormusun", "hatirla", "hatirlat", "hatirladin",
         "remember",
+        # Turkish pronoun/request/function words (E2E E2: "bana ... önerir misin", "ne zaman", "hangi")
+        "bana", "sana", "bize", "size", "beni", "seni", "bizi", "sizi", "bende", "sende", "zaman", "nasil",
+        "hangi", "hangisi", "oner", "onerir", "onerirmisin", "onerebilir", "onerebilirmisin", "soyle",
+        "soyler", "soylermisin", "verir", "verirmisin", "olur", "olurmu", "icinde", "uzerine",
     }
 )
 # Words that only describe the continuity request itself ("son oturumda ... ne karar verdik").
@@ -220,6 +224,64 @@ def strip_voice_note(text: str) -> str:
         pos = nxt.end()
     rest = text[pos:]
     return rest if rest.strip() else text
+
+
+# Claude Code (and Codex, which mirrors its schema) accept ``hookSpecificOutput.additionalContext`` only on
+# these events; PreCompact / SessionEnd / Stop output with hookSpecificOutput fails validation and the
+# user sees an error on every /compact (https://code.claude.com/docs/en/hooks, "decision control" table).
+CLAUDE_CONTEXT_EVENTS: frozenset[str] = frozenset({"SessionStart", "UserPromptSubmit", "PostToolUse", "PreToolUse"})
+_CLAUDE_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
+    {"continue", "stopReason", "suppressOutput", "systemMessage", "decision", "reason", "hookSpecificOutput"}
+)
+_CLAUDE_DECISION_EVENTS: frozenset[str] = frozenset({"UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop"})
+CLAUDE_ADDITIONAL_CONTEXT_MAX_CHARS = 10_000
+
+
+def validate_hook_output(harness: str, event: str, raw: str) -> list[str]:
+    """Return schema violations of one hook stdout for ``harness``/``event`` (empty list == valid)."""
+    try:
+        obj = json.loads(raw) if raw.strip() else {}
+    except ValueError as exc:
+        return [f"not JSON: {exc}"]
+    if not isinstance(obj, dict):
+        return ["top-level JSON must be an object"]
+    errs: list[str] = []
+    if harness in ("claude", "codex"):
+        extra = set(obj) - _CLAUDE_TOP_LEVEL_KEYS
+        if extra:
+            errs.append(f"unknown top-level keys: {sorted(extra)}")
+        hso = obj.get("hookSpecificOutput")
+        if hso is not None:
+            if not isinstance(hso, dict):
+                errs.append("hookSpecificOutput must be an object")
+            else:
+                if hso.get("hookEventName") != event:
+                    errs.append(f"hookSpecificOutput.hookEventName {hso.get('hookEventName')!r} != {event!r}")
+                if event not in CLAUDE_CONTEXT_EVENTS:
+                    errs.append(f"{event} does not accept hookSpecificOutput")
+                ctx = hso.get("additionalContext")
+                if ctx is not None and not isinstance(ctx, str):
+                    errs.append("additionalContext must be a string")
+                elif isinstance(ctx, str) and len(ctx) > CLAUDE_ADDITIONAL_CONTEXT_MAX_CHARS:
+                    errs.append(f"additionalContext exceeds {CLAUDE_ADDITIONAL_CONTEXT_MAX_CHARS} chars")
+        if "decision" in obj:
+            if event not in _CLAUDE_DECISION_EVENTS:
+                errs.append(f"{event} must not return a top-level decision")
+            elif obj.get("decision") != "block" or not isinstance(obj.get("reason"), str):
+                errs.append('decision must be "block" with a string reason')
+    elif harness == "antigravity":
+        extra = set(obj) - {"injectSteps", "decision", "reason"}
+        if extra:
+            errs.append(f"unknown top-level keys: {sorted(extra)}")
+        if "decision" in obj and obj["decision"] not in ("stop", "continue"):
+            errs.append('antigravity decision must be "stop" or "continue"')
+        steps = obj.get("injectSteps")
+        if steps is not None and not (
+            isinstance(steps, list)
+            and all(isinstance(s, dict) and isinstance((s.get("systemMessage") or {}).get("systemMessage"), str) for s in steps)
+        ):
+            errs.append("injectSteps must be a list of {systemMessage: {systemMessage: str}}")
+    return errs
 
 
 def sanitize_hook_output(text: str) -> str:
@@ -352,6 +414,24 @@ def _candidate_tokens(text: str) -> tuple[set[str], set[str], set[str]]:
     return words, hyphs, dotted
 
 
+_TR_FINAL_VOWELS = frozenset("aeiou")
+
+
+def _tr_vowel_stem_match(qt: str, cand_words: set[str]) -> bool:
+    """Turkish buffer-vowel suffix tolerance: ``saati`` ~ ``saatlerine``, ``secimi`` ~ ``secimler``.
+
+    Drops one final vowel from a >= 5-char token (stem >= 4 chars) and prefix-matches the other side.
+    """
+    if len(qt) >= 5 and qt[-1] in _TR_FINAL_VOWELS:
+        stem = qt[:-1]
+        if any(len(cw) >= 4 and cw.startswith(stem) for cw in cand_words):
+            return True
+    for cw in cand_words:
+        if len(cw) >= 5 and cw[-1] in _TR_FINAL_VOWELS and qt.startswith(cw[:-1]) and len(qt) >= 4:
+            return True
+    return False
+
+
 def _passes_lexical_overlap_gate(
     prompt: str,
     candidate_text: str,
@@ -407,6 +487,8 @@ def _passes_lexical_overlap_gate(
         elif len(qt) >= 4 and any(cw.startswith(qt) or qt.startswith(cw) for cw in cand_words if len(cw) >= 4):
             shared += 1
         elif roots and any(qt.startswith(r) for r in roots):
+            shared += 1
+        elif _tr_vowel_stem_match(qt, cand_words):
             shared += 1
 
     if recall_matched:
@@ -696,6 +778,8 @@ def _default_session_state(session_id: str = "default") -> dict[str, Any]:
         "topic_anchor_ids": [],
         "topic_anchor_at": None,
         "missing_receipts_noticed": False,
+        "memory_writes": [],
+        "handoff_delivered": False,
     }
 
 
@@ -748,6 +832,8 @@ def _normalize_session_state(raw: Any, session_id: str) -> dict[str, Any]:
     base["topic_anchor_ids"] = _str_list(raw.get("topic_anchor_ids"), 10)
     base["topic_anchor_at"] = _opt_float(raw.get("topic_anchor_at"))
     base["missing_receipts_noticed"] = bool(raw.get("missing_receipts_noticed", False))
+    base["memory_writes"] = _str_list(raw.get("memory_writes"), 10)
+    base["handoff_delivered"] = bool(raw.get("handoff_delivered", False))
     return base
 
 
@@ -808,6 +894,7 @@ def mark_session_receipt_recorded(ws: ExoMindWorkspace, session_id: str | None =
         sid = session_id.strip()
         sstate = read_session_state(ws, sid)
         sstate["last_receipt_at"] = now_ts
+        sstate["memory_writes"] = []
         sstate["dirty_since"] = None
         sstate["deferred_receipt_reminder"] = None
         write_session_state(ws, sid, sstate)
@@ -815,6 +902,7 @@ def mark_session_receipt_recorded(ws: ExoMindWorkspace, session_id: str | None =
     # Clear default + any active dirty session state files
     sstate = read_session_state(ws, "default")
     sstate["last_receipt_at"] = now_ts
+    sstate["memory_writes"] = []
     sstate["dirty_since"] = None
     sstate["deferred_receipt_reminder"] = None
     write_session_state(ws, "default", sstate)
@@ -829,6 +917,7 @@ def mark_session_receipt_recorded(ws: ExoMindWorkspace, session_id: str | None =
                     file_sid = str(raw_data.get("session_id") or "default").strip() or "default"
                     norm = _normalize_session_state(raw_data, file_sid)
                     norm["last_receipt_at"] = now_ts
+                    norm["memory_writes"] = []
                     norm["dirty_since"] = None
                     norm["deferred_receipt_reminder"] = None
                     _atomic_write_text(p, json.dumps(norm, ensure_ascii=False, indent=2) + "\n")
@@ -1566,6 +1655,7 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
     last_assistant_text = ""
     last_user_text = ""
     touched_files: list[str] = []
+    memory_writes: list[str] = []
 
     def _extract_text_and_files(content: Any) -> str:
         if isinstance(content, str):
@@ -1581,6 +1671,9 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
                         parts.append(block["text"].strip())
                     elif btype == "tool_use" and isinstance(block.get("input"), dict):
                         inp = block["input"]
+                        mem = detect_memory_write({"tool_name": block.get("name") or "", "tool_input": inp})
+                        if mem is not None:
+                            memory_writes.append(mem[:100] or "memory card")
                         for key in ("file_path", "path", "TargetFile", "filename"):
                             val = inp.get(key)
                             if isinstance(val, str) and val.strip() and val.strip() not in touched_files:
@@ -1612,7 +1705,12 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
     chosen = _clip(last_assistant_text or last_user_text)
     # Passive SessionEnd capture: the last *meaningful* assistant turn of a session that had a real user turn
     substantive = _clip(substantive_assistant) if substantive_user and substantive_assistant else ""
-    return {"summary": chosen, "files": touched_files[:20], "substantive_summary": substantive}
+    return {
+        "summary": chosen,
+        "files": touched_files[:20],
+        "substantive_summary": substantive,
+        "memory_writes": list(dict.fromkeys(memory_writes))[-10:],
+    }
 
 
 def _is_substantive_turn_text(text: str, *, min_tokens: int) -> bool:
@@ -2032,6 +2130,7 @@ def run_session_start(
     lane_info: dict[str, Any] = {"total": 0, "full": 0, "indexed": 0, "tokens": 0, "truncated": False}
     scoped_count = 0
     recalled_items: list[dict[str, Any]] = []
+    handoff_injected = False
     reconciled = _reconcile_from_markdown(ws) if budget > 0 else None
 
     raw_cwd = payload.get("cwd")
@@ -2065,11 +2164,26 @@ def run_session_start(
             core_body = _strip_md_for_prompt(ws.core_path.read_text(encoding="utf-8-sig"))
             asm.add("core", "Core Identity", core_body, 220, hint="read Core.md")
 
+        # 2b. Active Goals (E4: wizard goals were collected but never injected); open items only
+        goals_body = _render_open_goals(ws)
+        if goals_body:
+            asm.add("goals", "Active Goals", goals_body, 120, hint="read Goals.md")
+
         # 3. Latest Last-Session Handoff Card (+ post-compaction own handoff card recovery)
         if ws.last_session_path.exists():
             _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8-sig"))
             if cards:
-                asm.add("handoff", "Latest Session Handoff", cards[0][1], 220, hint="read Last-Session.md")
+                asm.add(
+                    "handoff", "Latest Session Handoff", _live_handoff_body(ws, cards[0][1]), 220,
+                    hint="read Last-Session.md",
+                )
+                handoff_injected = True
+                # E7: one trivial closeout must not hide the previous meaningful handoff
+                if not is_compact and len(cards) > 1:
+                    asm.add(
+                        "prev_handoff", "Previous Session Handoff", _live_handoff_body(ws, cards[1][1]), 90,
+                        hint="read Last-Session.md",
+                    )
                 if is_compact and explicit_sid and len(cards) > 1:
                     sid_tag = _normalize_session_id(explicit_sid, explicit_sid)[:8]
                     for _hdr, card_body in cards[1:]:
@@ -2149,8 +2263,15 @@ def run_session_start(
 
     if explicit_sid:
         sstate = read_session_state(ws, explicit_sid)
+        changed = False
         if sstate.get("started_at") is None:
             sstate["started_at"] = time.time()
+            changed = True
+        if handoff_injected and not sstate.get("handoff_delivered"):
+            # E6: a continuity first prompt in the same session must not re-inject the same handoff
+            sstate["handoff_delivered"] = True
+            changed = True
+        if changed:
             write_session_state(ws, explicit_sid, sstate)
 
     rules_report = {
@@ -2285,8 +2406,19 @@ def run_session_end(
             cand = str(transcript_info.get("substantive_summary") or "").strip()
             if not cand and lam and _is_substantive_turn_text(re.sub(r"\s+", " ", lam), min_tokens=4):
                 cand = lam if len(lam) <= 240 else lam[:237].rstrip() + "..."
-            if cand and not is_only_private(cand):
-                passive_auto_summary = strip_private(cand).strip()
+            if cand and is_only_private(cand):
+                cand = ""
+            cand = strip_private(cand).strip() if cand else ""
+            # E3: memory stored this session (MCP via PostToolUse state, shell via transcript) is a trace too
+            writes = list(
+                dict.fromkeys([*sstate.get("memory_writes", []), *transcript_info.get("memory_writes", [])])
+            )
+            writes = [w for w in writes if w and not is_only_private(w)]
+            if writes:
+                stored = "; ".join(w[:60] for w in writes[:3]) + (f" (+{len(writes) - 3} more)" if len(writes) > 3 else "")
+                cand = (cand + f" | Stored memory: {stored}") if cand else f"Session stored {len(writes)} memory item(s): {stored}"
+            if cand:
+                passive_auto_summary = cand
         if passive_auto_summary:
             is_passive_harness_end = False
     if is_passive_harness_end:
@@ -2398,6 +2530,7 @@ def run_session_end(
     if raw_sid:
         sstate = read_session_state(ws, raw_sid)
         sstate["last_receipt_at"] = now_ts
+        sstate["memory_writes"] = []
         sstate["dirty_since"] = None
         sstate["delivered_ids"] = []
         sstate["scoped_rules_delivered"] = []
@@ -2409,6 +2542,7 @@ def run_session_end(
         for tsid in dict.fromkeys(target_sids):
             sstate = read_session_state(ws, tsid)
             sstate["last_receipt_at"] = now_ts
+            sstate["memory_writes"] = []
             sstate["dirty_since"] = None
             sstate["delivered_ids"] = []
             write_session_state(ws, tsid, sstate)
@@ -2421,6 +2555,7 @@ def run_session_end(
                         file_sid = str(raw_data.get("session_id") or "default").strip() or "default"
                         norm = _normalize_session_state(raw_data, file_sid)
                         norm["last_receipt_at"] = now_ts
+                        norm["memory_writes"] = []
                         norm["dirty_since"] = None
                         norm["delivered_ids"] = []
                         _atomic_write_text(p, json.dumps(norm, ensure_ascii=False, indent=2) + "\n")
@@ -2676,13 +2811,24 @@ def run_user_prompt(
     if continuity_matched:
         rem_budget = max(0, budget - used_tokens)
         handoff_cap, threads_cap = (140, 140) if continuity_only else (80, 50)
-        if rem_budget >= 24:
+        # E6: SessionStart of this same session already injected the handoff + threads -> do not repeat
+        already_in_context = bool(read_session_state(ws, sid).get("handoff_delivered")) and sid != "default"
+        if already_in_context:
+            note = (
+                "[ExoMind] Son oturum devri ve açık konular bu oturumun başında enjekte edildi (yukarıda)."
+                if ws.profile.language == "tr"
+                else "[ExoMind] The latest session handoff and open threads were injected at session start (above)."
+            )
+            parts.append(note)
+            used_tokens += tok.count_tokens(note)
+        if rem_budget >= 24 and not already_in_context:
             cont_parts: list[str] = []
             if ws.last_session_path.exists():
                 _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8-sig"))
                 if cards:
                     h_snip, h_om = _truncate_with_marker(
-                        tok, cards[0][1], min(handoff_cap, rem_budget), hint="read Last-Session.md"
+                        tok, _live_handoff_body(ws, cards[0][1]), min(handoff_cap, rem_budget),
+                        hint="read Last-Session.md",
                     )
                     if h_om:
                         truncated.append({"section": "handoff", "reason": "token_budget", "omitted": h_om})
@@ -2936,7 +3082,10 @@ def run_pre_compact(
         if ws.last_session_path.exists():
             _, cards = _split_session_cards(ws.last_session_path.read_text(encoding="utf-8"))
             if cards:
-                asm.add("handoff", "Latest Session Handoff", cards[0][1], 140, hint="read Last-Session.md")
+                asm.add(
+                    "handoff", "Latest Session Handoff", _live_handoff_body(ws, cards[0][1]), 140,
+                    hint="read Last-Session.md",
+                )
 
         # 4. Session touched files (<= 60 tok)
         if touched_files:
@@ -2951,9 +3100,10 @@ def run_pre_compact(
     # Reset delivered_ids (and path-scoped rule deliveries) so post-compaction context can re-surface
     sid = _resolve_session_id(payload)
     sstate = read_session_state(ws, sid)
-    if sstate.get("delivered_ids") or sstate.get("scoped_rules_delivered"):
+    if sstate.get("delivered_ids") or sstate.get("scoped_rules_delivered") or sstate.get("handoff_delivered"):
         sstate["delivered_ids"] = []
         sstate["scoped_rules_delivered"] = []
+        sstate["handoff_delivered"] = False
         write_session_state(ws, sid, sstate)
     if sid == "default":
         state_dir = session_state_dir(ws)
@@ -3006,6 +3156,67 @@ def run_pre_compact(
         "touched_files": touched_files,
         "context_block": context_block,
     }
+
+
+def _live_handoff_body(ws: ExoMindWorkspace, body: str) -> str:
+    """Re-render a handoff card's frozen ``- **Open:**`` items against live Threads.md (E5).
+
+    Items whose thread is now closed are marked ``(closed)`` so the agent never reports them as open.
+    """
+    if "- **Open:**" not in body:
+        return body
+    try:
+        items = parse_threads(ws.threads_path.read_text(encoding="utf-8-sig")) if ws.threads_path.exists() else []
+    except Exception:
+        return body
+    from exomind.continuity import thread_key
+
+    closed = {thread_key(t.title) for t in items if t.section == "closed"}
+    open_keys = {thread_key(t.title) for t in items if t.section == "open"}
+    out_lines: list[str] = []
+    for ln in body.splitlines():
+        stripped = ln.strip()
+        if stripped.startswith("- **Open:**"):
+            prefix = ln[: len(ln) - len(ln.lstrip())]
+            parts = [p.strip() for p in stripped[len("- **Open:**") :].split(";") if p.strip()]
+            still_open = [p for p in parts if thread_key(p) not in closed or thread_key(p) in open_keys]
+            done = [p for p in parts if p not in still_open]
+            if still_open:
+                out_lines.append(prefix + "- **Open:** " + "; ".join(still_open))
+            if done:
+                out_lines.append(prefix + "- **Closed since:** " + "; ".join(done))
+            continue
+        out_lines.append(ln)
+    return "\n".join(out_lines)
+
+
+def _render_open_goals(ws: ExoMindWorkspace, *, max_items: int = 8) -> str:
+    """Open goals from Goals.md as compact bullets (done ``- [x]`` items and placeholders skipped)."""
+    path = getattr(ws, "goals_path", None) or (ws.workspace_dir / "Goals.md")
+    try:
+        if not path.is_file():
+            return ""
+        text = _FRONTMATTER_RE.sub("", path.read_text(encoding="utf-8-sig"))
+    except OSError:
+        return ""
+    items: list[str] = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if re.match(r"^[-*]\s+\[[xX]\]", s):
+            continue
+        m = re.match(r"^[-*]\s+(?:\[\s\]\s+)?(.+)$", s)
+        if m and m.group(1).strip() and not m.group(1).strip().startswith("_"):
+            items.append(f"- {m.group(1).strip()}")
+        if len(items) >= max_items:
+            break
+    return "\n".join(items)
+
+
+def _quote_shell_arg(value: str) -> str:
+    """Quote a CLI argument only when it is not a plain token (session ids with spaces stay one arg)."""
+    if value and re.fullmatch(r"[A-Za-z0-9_.:/\\@+=-]+", value):
+        return value
+    return '"' + value.replace('"', '\\"') + '"'
 
 
 def _should_block_stop(
@@ -3072,12 +3283,18 @@ def _should_block_stop(
         return False, ""
 
     edited = list(sstate.get("edited_files") or read_session_touched(ws).get("files", []))
+    mem_writes = list(sstate.get("memory_writes") or [])
     files_preview = ", ".join(edited[:5]) if edited else "edited workspace files"
     if len(edited) > 5:
         files_preview += f", +{len(edited) - 5} more"
-    sid_arg = f" --session-id {sid}" if sid and sid != "default" else ""
+    sid_arg = f" --session-id {_quote_shell_arg(sid)}" if sid and sid != "default" else ""
+    what = (
+        f"Files were edited in this session ({files_preview})"
+        if edited or not mem_writes
+        else f"Memory was written in this session ({len(mem_writes)} item(s))"
+    )
     reason = (
-        f"ExoMind Stop Gate: Files were edited in this session ({files_preview}) without a recorded "
+        f"ExoMind Stop Gate: {what} without a recorded "
         "handoff receipt. Before finishing, run "
         f'`exomind hook session-end{sid_arg} --summary "<what changed and why>" --decision "<key decision>" --file <path>` '
         f'(or `exomind receipt{sid_arg} --summary "<result>"`; ignore if trivial).'
@@ -3181,6 +3398,36 @@ def _extract_post_tool_candidates(
     return candidates
 
 
+# File edits + ExoMind MCP memory writes (E3: a session that only stored memory still owes a handoff)
+CLAUDE_POST_TOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|mcp__.*exomind_(?:remember|supersede|retier)"
+_SHELL_MEMORY_WRITE_RE = re.compile(
+    r"\bexomind(?:\.exe)?\b(?:\s+--dir\s+(?:\"[^\"]*\"|'[^']*'|\S+))?\s+(remember|supersede|retier)\b(.*)",
+    re.IGNORECASE | re.DOTALL,
+)
+_QUOTED_ARG_RE = re.compile(r"\"((?:[^\"\\]|\\.)+)\"|'([^']+)'")
+
+
+def detect_memory_write(payload: dict[str, Any]) -> str | None:
+    """Return a short label when a PostToolUse payload is an ExoMind memory write, else ``None``."""
+    tool_name = str(payload.get("tool_name") or payload.get("toolName") or "")
+    tin = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    low = tool_name.lower()
+    if "exomind_remember" in low or "exomind_supersede" in low or "exomind_retier" in low:
+        for key in ("text", "new_text", "replacement", "card_id"):
+            val = tin.get(key)
+            if isinstance(val, str) and val.strip():
+                return re.sub(r"\s+", " ", strip_private(val)).strip()
+        return ""
+    cmd = tin.get("command")
+    if isinstance(cmd, str) and "exomind" in cmd.lower():
+        m = _SHELL_MEMORY_WRITE_RE.search(cmd)
+        if m:
+            q = _QUOTED_ARG_RE.search(m.group(2) or "")
+            label = (q.group(1) or q.group(2)) if q else m.group(1)
+            return re.sub(r"\s+", " ", strip_private(label or "")).strip()
+    return None
+
+
 def run_post_tool(
     ws: ExoMindWorkspace,
     *,
@@ -3210,6 +3457,17 @@ def run_post_tool(
         norm = _normalize_touched_file(ws, raw)
         if norm and norm not in valid_paths:
             valid_paths.append(norm)
+
+    # E3: memory writes (exomind remember/supersede/retier via MCP or shell) mark the session as having
+    # durable changes, so Stop nudges once for a receipt and a passive SessionEnd can leave a handoff.
+    mem_text = detect_memory_write(payload)
+    if mem_text is not None:
+        sstate_m = read_session_state(ws, sid)
+        writes = list(sstate_m.get("memory_writes", []))
+        writes.append(mem_text[:100] or "memory card")
+        sstate_m["memory_writes"] = writes[-10:]
+        sstate_m["dirty_since"] = time.time()
+        write_session_state(ws, sid, sstate_m)
 
     explicit_sid = sid if sid != "default" else None
     before = len(read_session_touched(ws)["files"])
@@ -3293,7 +3551,7 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
             f"`{cli_cmd} remember --rule \"<kural>\"` (eskiyi değiştirmek için `{cli_cmd} supersede <id> \"<yeni kural>\"`). "
             "Tek seferlik istekleri kalıcı kural yapma.\n"
             "3. **Yaşam Döngüsü Hook'ları (6 Hook):** Desteklenen ajanlarda `session-start`, `user-prompt`, `post-tool`, `pre-compact`, `stop` ve `session-end` otomatik çalışır; "
-            "önemli bir iş bitince son yanıttan önce somut bir devir kaydı yaz (asla genel \"dosyalar güncellendi\" yazma):\n"
+            "yalnızca anlamlı bir iş bitince (tek satırlık/önemsiz düzenlemeler için değil) son yanıttan önce somut bir devir kaydı yaz (asla genel \"dosyalar güncellendi\" yazma):\n"
             f"   `{cli_cmd} hook session-end{proj_flag} --summary \"<ne değişti ve neden>\" --decision \"<temel karar>\" "
             "--thread \"<Konu>: <güncel durum>\" --file <yol>`\n"
             f"4. **Konu Yönetimi:** Biten konuları `{cli_cmd} thread close \"<Konu>\" --note \"<sonuç>\"` ile kapat; "
@@ -3314,7 +3572,7 @@ def _protocol_markdown(lang: str, cli_cmd: str, proj_flag: str) -> str:
         f"`{cli_cmd} remember --rule \"<rule>\"` (or `{cli_cmd} supersede <id> \"<new rule>\"` to replace an old one). "
         "Never turn one-off requests into permanent rules.\n"
         "3. **Lifecycle Hooks (6 Hooks) & Closeout:** Supported agents wire `session-start`, `user-prompt`, `post-tool`, `pre-compact`, `stop`, and `session-end` automatically; "
-        "before your final reply on non-trivial work, record a concrete handoff (never generic \"updated files\"):\n"
+        "before your final reply, only when meaningful work finished (not for one-line/trivial edits), record a concrete handoff (never generic \"updated files\"):\n"
         f"   `{cli_cmd} hook session-end{proj_flag} --summary \"<what changed & why>\" --decision \"<key decision>\" "
         "--thread \"<Topic>: <current state>\" --file <path>`\n"
         f"4. **Manage Threads:** Close completed topics with `{cli_cmd} thread close \"<Topic>\" --note \"<outcome>\"`. "
@@ -3341,9 +3599,13 @@ def _load_json_dict(path: Path) -> dict[str, Any]:
 
 
 def _platform_hook_timeout(event_name: str) -> int:
-    """Platform-safe hook timeout: 3s for SessionEnd, 20s on Windows / 5s on POSIX for other events."""
+    """Platform-safe hook timeout: 10s for SessionEnd, 20s on Windows / 5s on POSIX for other events.
+
+    Claude Code cancels SessionEnd hooks after 1.5s unless a per-hook ``timeout`` raises the budget; the
+    passive handoff capture (transcript parse + Last-Session/receipt write) needs more than 3s on Windows.
+    """
     if event_name == "SessionEnd":
-        return 3
+        return 10
     return 20 if os.name == "nt" else 5
 
 
@@ -3460,7 +3722,7 @@ def _install_claude_hooks(
         (
             "PostToolUse",
             f"{cli_cmd} hook post-tool{proj_flag} --harness claude",
-            "Edit|Write|MultiEdit|NotebookEdit",
+            CLAUDE_POST_TOOL_MATCHER,
         ),
         ("PreCompact", f"{cli_cmd} hook pre-compact{proj_flag} --harness claude", ""),
         ("Stop", f"{cli_cmd} hook stop{proj_flag} --harness claude", ""),

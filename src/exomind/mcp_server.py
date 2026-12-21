@@ -385,7 +385,8 @@ class ExoMindMCPServer:
         self.project_slug = project_slug
         self.remote_mode = bool(remote_mode)
         self.read_only = bool(read_only)
-        self.default_source = default_source or ("remote-http" if remote_mode else None)
+        # E9: cards written through the local stdio MCP are agent-authored; tag them so audits can tell
+        self.default_source = default_source or ("remote-http" if remote_mode else "agent-mcp")
         self._lock = threading.RLock()
 
     def _load_workspace(self, *, connect_db: bool = True) -> Any:

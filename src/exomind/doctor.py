@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -11,7 +12,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import yaml
 
@@ -187,6 +188,66 @@ def _scan_locks_and_corruption(ws: ExoMindWorkspace, root_dir: Path) -> dict[str
         "corrupt_files": corrupt_files,
         "conflict_markers": conflict_markers,
     }
+
+
+_SCHEMA_PROBE_EVENTS: tuple[tuple[str, str, dict[str, Any]], ...] = (
+    ("session-start", "SessionStart", {"hook_event_name": "SessionStart", "source": "startup"}),
+    ("user-prompt", "UserPromptSubmit", {"hook_event_name": "UserPromptSubmit", "prompt": "doctor probe database rule"}),
+    ("post-tool", "PostToolUse", {"hook_event_name": "PostToolUse", "tool_input": {"file_path": "src/probe.py"}}),
+    ("pre-compact", "PreCompact", {"hook_event_name": "PreCompact", "trigger": "manual"}),
+    ("stop", "Stop", {"hook_event_name": "Stop"}),
+    ("session-end", "SessionEnd", {"hook_event_name": "SessionEnd", "reason": "exit"}),
+)
+
+
+def probe_hook_output_schema(harnesses: Sequence[str] = ("claude", "codex", "antigravity")) -> dict[str, Any]:
+    """Run each hook event in a temporary workspace and validate stdout against the harness schema."""
+    import tempfile
+
+    from exomind.cli import main as cli_main
+    from exomind.hooks import validate_hook_output
+    from exomind.onboarding import ExoMindProfile, init_exomind_workspace
+
+    violations: list[str] = []
+    probed = 0
+    prev_update = os.environ.get("EXOMIND_NO_UPDATE_CHECK")
+    os.environ["EXOMIND_NO_UPDATE_CHECK"] = "1"
+    try:
+        with tempfile.TemporaryDirectory(prefix="exomind-schema-") as tmp:
+            root = Path(tmp)
+            ws = init_exomind_workspace(root, ExoMindProfile(language="en", user_name="Probe", project_name="Probe"))
+            ws.remember("Always use SQLite for the local database.", force_rule=True)
+            ws.remember("Prefer pathlib in python files.", force_rule=True, paths="src/**/*.py")
+            for harness in harnesses:
+                for action, event, payload in _SCHEMA_PROBE_EVENTS:
+                    body = dict(payload)
+                    if harness == "antigravity":
+                        body = {"conversationId": f"probe-{action}", "invocationNum": 0, "fullyIdle": True, **body}
+                        cli_action = "pre-invocation" if action in ("session-start", "user-prompt") else action
+                    else:
+                        body["session_id"] = f"probe-{harness}"
+                        cli_action = action
+                    out: list[str] = []
+                    try:
+                        cli_main(
+                            ["hook", cli_action, "--harness", harness, "--dir", str(root)],
+                            output_fn=out.append,
+                            stdin_text=json.dumps(body),
+                        )
+                    except SystemExit:
+                        pass
+                    probed += 1
+                    raw = out[-1] if out else ""
+                    for err in validate_hook_output(harness, event, raw):
+                        violations.append(f"[{harness}] {event}: {err}")
+    except Exception as exc:  # never let the probe itself break doctor
+        return {"ok": True, "probed": probed, "violations": [], "skipped": str(exc)[:200]}
+    finally:
+        if prev_update is None:
+            os.environ.pop("EXOMIND_NO_UPDATE_CHECK", None)
+        else:
+            os.environ["EXOMIND_NO_UPDATE_CHECK"] = prev_update
+    return {"ok": not violations, "probed": probed, "violations": violations}
 
 
 def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[str, Any]]:
@@ -1036,6 +1097,12 @@ def run_doctor(
             warnings.append(f"Global bridge issue: {iss}")
         recommendations.append("Run `exomind bridge status` or reinstall with `exomind bridge install`.")
 
+    # 12. Hook output schema probe: run every lifecycle event in a throwaway workspace per harness and
+    #     validate the stdout envelope against the agent's hook schema (catches E1-style PreCompact errors)
+    hook_schema_check = probe_hook_output_schema()
+    for viol in hook_schema_check.get("violations", []):
+        errors.append(f"Hook output schema: {viol}")
+
     if errors:
         status = "fail"
     elif warnings:
@@ -1062,6 +1129,7 @@ def run_doctor(
             "jev": jev_check,
             "version": version_check,
             "executability": executability_probes,
+            "hook_output_schema": hook_schema_check,
             "locks_and_corruption": locks_and_corruption,
             "hygiene": {
                 "last_session_cards": ls_cards_cnt,

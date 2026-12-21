@@ -96,7 +96,12 @@ def test_harness_envelopes_codex_10kb_truncation_and_fail_open(tmp_path: Path) -
         )
         assert rc_pc == 0
         env_pc = json.loads(out_pc[-1])
-        assert env_pc["hookSpecificOutput"]["hookEventName"] == "PreCompact"
+        if harness in ("claude", "codex"):
+            # v0.7.3 (E2E E1): Claude Code rejects hookSpecificOutput for PreCompact; SessionStart(source=compact)
+            # re-injects the context after compaction instead.
+            assert env_pc == {}
+        else:
+            assert env_pc["hookSpecificOutput"]["hookEventName"] == "PreCompact"
 
         out_up: list[str] = []
         rc_up = exomind_cli_main(

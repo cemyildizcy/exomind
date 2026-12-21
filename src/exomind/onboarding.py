@@ -1028,6 +1028,7 @@ class ExoMindWorkspace:
             "new_card_id": new_card.card_id,
             "new_rule_id": new_ref,
             "new_text": cleaned,
+            "tier": new_card.tier.value,
         }
 
     def forget_card(
