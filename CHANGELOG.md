@@ -4,6 +4,21 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-22
+
+### Fixed
+- **An upgrade no longer puts one machine's paths into configs that you sync.** The migration re-wires the installed
+  hooks and MCP entries. When `exomind` was not on the PATH of that shell (a plain `ssh host command`, a cron job), it
+  replaced the portable `exomind` command with the absolute path of the local Python, for example in
+  `.cursor/mcp.json` and `.hermes/exomind-hooks.yaml`. In a vault synced with Git this broke the hooks on every other
+  machine. A config that calls plain `exomind` now stays that way. Configs with an absolute path are still refreshed.
+
+If 1.0.0 already changed your configs: run `exomind hooks install --auto --mcp` in a normal terminal, where
+`exomind --version` works, and commit the result.
+
+### Added
+- Each release is registered in the official MCP Registry as `io.github.cemyildizcy/exomind`.
+
 ## [1.0.0] - 2026-12-21
 
 First stable release. The CLI, MCP tools, HTTP API and vault format now follow Semantic Versioning (see

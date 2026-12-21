@@ -5247,13 +5247,36 @@ def _remove_codex_mcp_toml(toml_path: Path) -> str:
     return "removed"
 
 
+# Files that hold the ExoMind command of each agent (Cursor rules and the OpenCode plugin contain no such path)
+_HOOK_COMMAND_FILES: dict[str, str] = {
+    "claude": ".claude/settings.json",
+    "codex": ".codex/hooks.json",
+    "hermes": ".hermes/exomind-hooks.yaml",
+    "antigravity": ".agents/hooks.json",
+}
+
+
+def _uses_portable_command(path: Path) -> bool:
+    """True when an installed hook or MCP config calls plain ``exomind`` instead of an absolute path."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return re.search(r'"exomind hook |"?command"?\s*[:=]\s*"exomind"', text) is not None
+
+
 def install_mcp_config(
     base_dir: Path | str,
     *,
     targets: Sequence[str] = ("claude",),
     project_slug: str | None = None,
+    keep_portable: bool = False,
 ) -> list[dict[str, str]]:
-    """Idempotently wire ``exomind mcp`` into `.mcp.json`, `.cursor/mcp.json` (Cursor), and `.codex/config.toml` (Codex)."""
+    """Idempotently wire ``exomind mcp`` into `.mcp.json`, `.cursor/mcp.json` (Cursor), and `.codex/config.toml` (Codex).
+
+    ``keep_portable`` leaves a config that already calls plain ``exomind`` portable, even when ``exomind`` is not
+    on the PATH of this process: the file may be synced to other machines.
+    """
     root = Path(base_dir).resolve()
     cli_cmd, py_exe, py_args = resolve_exomind_command(base_dir=root)
     if cli_cmd == "exomind":
@@ -5266,7 +5289,12 @@ def install_mcp_config(
         mcp_args = [*py_args, "mcp", "--dir", str(root)]
         if project_slug:
             mcp_args.extend(["--project", project_slug])
-    server_entry = {"command": mcp_cmd, "args": mcp_args}
+    portable_args = ["mcp", *(["--project", project_slug] if project_slug else [])]
+
+    def command_for(path: Path) -> tuple[str, list[str]]:
+        if keep_portable and _uses_portable_command(path):
+            return "exomind", portable_args
+        return mcp_cmd, mcp_args
 
     config_paths = [root / ".mcp.json"]
     if "cursor" in targets or "all" in targets:
@@ -5284,7 +5312,8 @@ def install_mcp_config(
             data = {}
         servers = data.setdefault("mcpServers", {})
         existed = "exomind" in servers
-        servers["exomind"] = server_entry
+        command, args = command_for(cfg_path)
+        servers["exomind"] = {"command": command, "args": args}
         cfg_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         installed.append(
             {
@@ -5296,7 +5325,7 @@ def install_mcp_config(
 
     if "codex" in targets or "all" in targets:
         codex_toml = root / ".codex" / "config.toml"
-        st = _upsert_codex_mcp_toml(codex_toml, mcp_cmd, mcp_args)
+        st = _upsert_codex_mcp_toml(codex_toml, *command_for(codex_toml))
         installed.append({"agent": "codex-mcp", "file": str(codex_toml), "status": st})
 
     return installed
@@ -5310,8 +5339,12 @@ def install_agent_hooks(
     auto: bool = False,
     mcp: bool = False,
     hermes_home: Path | str | None = None,
+    keep_portable: bool = False,
 ) -> dict[str, Any]:
-    """Idempotently install native automatic ExoMind hook configs for one, detected (`--auto`), or all agents."""
+    """Idempotently install native automatic ExoMind hook configs for one, detected (`--auto`), or all agents.
+
+    ``keep_portable``: see :func:`install_mcp_config`.
+    """
     root = Path(base_dir)
     proj_flag = f" --project {project_slug}" if project_slug else ""
     cli_cmd, _, _ = resolve_exomind_command(base_dir=root)
@@ -5341,10 +5374,16 @@ def install_agent_hooks(
     for t in targets:
         if t not in installers:
             raise ValueError(f"Unsupported agent target: {t}")
-        installed.extend(installers[t](root, proj_flag, cli_cmd, lang))
+        command_file = _HOOK_COMMAND_FILES.get(t)
+        stay_portable = keep_portable and command_file is not None and _uses_portable_command(root / command_file)
+        installed.extend(installers[t](root, proj_flag, "exomind" if stay_portable else cli_cmd, lang))
 
     if mcp:
-        installed.extend(install_mcp_config(root, targets=targets or ("claude",), project_slug=project_slug))
+        installed.extend(
+            install_mcp_config(
+                root, targets=targets or ("claude",), project_slug=project_slug, keep_portable=keep_portable
+            )
+        )
 
     return {
         "base_dir": str(root),

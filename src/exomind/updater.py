@@ -1324,7 +1324,7 @@ def migrate_workspace(
         installed_hooks = detect_installed_hooks(root)
         active_agents = [ag for ag, present in installed_hooks.items() if present]
         for ag in active_agents:
-            install_agent_hooks(root, agent=ag, project_slug=project_slug, mcp=False)  # type: ignore[arg-type]
+            install_agent_hooks(root, agent=ag, project_slug=project_slug, mcp=False, keep_portable=True)  # type: ignore[arg-type]
         if active_agents:
             actions.append(f"Re-wired installed hooks: {', '.join(active_agents)}")
 
@@ -1337,7 +1337,9 @@ def migrate_workspace(
                 mcp_agent_flags.append("cursor")
             if ".codex/config.toml" in mcp_targets:
                 mcp_agent_flags.append("codex")
-            install_mcp_config(root, targets=mcp_agent_flags or ("claude",), project_slug=project_slug)
+            install_mcp_config(
+                root, targets=mcp_agent_flags or ("claude",), project_slug=project_slug, keep_portable=True
+            )
             actions.append(f"Re-wired installed MCP configs: {', '.join(mcp_targets)}")
 
         # 4. Post-migration non-destructive sync
