@@ -489,6 +489,8 @@ def _extract_clause_terms(
 
     def _add_unique(bucket: list[str], term: str) -> None:
         cleaned = _normalize_text(term.strip(" .,;:!?\"'()[]{}"), language)
+        if bucket is mandatory and cleaned in forbidden:
+            return  # "never use mongodb." (with its full stop) must not also count as "use mongodb"
         if _is_valid_rule_term(cleaned, language) and cleaned not in bucket:
             bucket.append(cleaned)
 

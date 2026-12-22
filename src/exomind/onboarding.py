@@ -38,16 +38,13 @@ from exomind.memory_policy import (
     strip_private,
     validate_path_globs,
 )
+from exomind.rule_scope import is_other_choice, rule_scope, scope_covers
 from exomind.storage.markdown_cards import MarkdownCardStore
 from exomind.storage.sqlite_fts import SQLiteFTSStore
 from exomind.tokenization import count_tokens
 from exomind.turkish_change import decision_change, read_decision
 
 ArmId = Literal["arm1", "arm2", "arm3", "arm4", "arm5"]
-
-_CANONICAL_RULE_BUCKETS: frozenset[str] = frozenset(
-    {"database", "language", "format", "diet", "security", "framework"}
-)
 
 _TR_ASCII_MAP = str.maketrans(
     {
@@ -606,27 +603,29 @@ def _decision_change_level(new_card: MemoryCard, old_card: MemoryCard) -> str | 
     level = decision_change(
         _card_plain_text(new_card), _card_plain_text(old_card), imperative=new_card.tier == MemoryTier.RULE
     )
-    if level != "strong":
-        return level
+    return "weak" if level == "strong" and not _may_replace(new_card, old_card) else level
+
+
+def _may_replace(new_card: MemoryCard, old_card: MemoryCard) -> bool:
+    """Whether the speaker, path scope, lifetime and tier of ``new_card`` allow it to replace ``old_card`` at all."""
     speaker = _ascii_fold_text(new_card.metadata.get("speaker", "user")).strip()
     same_paths = parse_path_globs(new_card.metadata.get("paths")) == parse_path_globs(old_card.metadata.get("paths"))
     # An assistant's remark never replaces the user's decision, a path-scoped or expiring note never a general one,
     # and a plain memory never a pinned rule.
-    if (
+    return not (
         speaker in _NON_USER_SPEAKERS
         or not same_paths
         or (new_card.metadata.get("expires_at") and not old_card.metadata.get("expires_at"))
         or (old_card.tier == MemoryTier.RULE and new_card.tier != MemoryTier.RULE)
-    ):
-        return "weak"
-    return "strong"
+    )
 
 
 def _rules_conflict_strength(new_card: MemoryCard, old_card: MemoryCard) -> str | None:
     """Classify a rule pair: ``"strong"`` (same subject, contradictory -> auto-supersede), ``"weak"``
-    (one shared target with opposite polarity but different subject -> report only) or ``None``.
+    (possibly contradictory, but about a different or narrower subject -> report only) or ``None``.
 
     v0.7.3: a single shared target term ("gemini") is no longer enough to deactivate an unrelated rule.
+    v1.0.5: neither is a shared domain (database, language, format, ...); the scopes of both rules must match.
     """
     if new_card.card_id == old_card.card_id:
         return None
@@ -642,31 +641,39 @@ def _rules_conflict_strength(new_card: MemoryCard, old_card: MemoryCard) -> str 
     if change == "strong":
         return "strong"
 
-    new_mand = {t.lower() for t in np_prop.mandatory_terms}
     new_forb = {t.lower() for t in np_prop.forbidden_terms}
-    old_mand = {t.lower() for t in op_prop.mandatory_terms}
     old_forb = {t.lower() for t in op_prop.forbidden_terms}
+    # Cards stored before v1.0.5 can list the target of "Never use X." as mandatory too
+    new_mand = {t.lower() for t in np_prop.mandatory_terms} - new_forb
+    old_mand = {t.lower() for t in op_prop.mandatory_terms} - old_forb
     new_key = np_prop.entity_key.strip().lower()
     old_key = op_prop.entity_key.strip().lower()
 
-    candidate = False
-    # 1. Explicit polarity inversion on shared target terms (e.g. old mandates postgresql, new forbids postgresql)
-    if (new_forb & old_mand) or (new_mand & old_forb):
-        candidate = True
-    # 2. Same entity key: canonical domain buckets (database/language/...) hold ONE active choice
-    elif new_key and new_key == old_key:
-        if new_key in _CANONICAL_RULE_BUCKETS:
-            if np_prop.polarity != op_prop.polarity or (new_mand and old_mand and new_mand != old_mand):
-                return "strong"
-        elif np_prop.polarity != op_prop.polarity:
-            candidate = True
-    if not candidate:
+    inverted = (new_forb & old_mand) | (new_mand & old_forb)
+    # 1. Explicit polarity inversion on shared target terms (old mandates postgresql, new forbids postgresql)
+    if inverted:
+        # A target of the old rule that the new one does not mention would be lost with it
+        replaces = not old_mand - new_forb - new_mand
+        # Words extracted as a target of the old rule only may be its scope ("backend"), so they stay in it
+        new_scope = rule_scope(np_prop.raw_text, inverted | new_mand)
+        old_scope = rule_scope(op_prop.raw_text, inverted | new_mand)
+        same_subject = (
+            replaces
+            and scope_covers(new_scope, old_scope)
+            and _rule_subject_overlap(new_card, old_card) >= _RULE_SUPERSEDE_MIN_SUBJECT_OVERLAP
+        )
+    # 2. Another pick from the same alternatives (PostgreSQL -> SQLite); only one can apply to one scope
+    elif is_other_choice(new_mand, old_mand):
+        new_scope = rule_scope(np_prop.raw_text, ())
+        old_scope = rule_scope(op_prop.raw_text, ())
+        same_subject = scope_covers(new_scope, old_scope) and scope_covers(old_scope, new_scope)
+    # 3. Opposite polarity about one named target, but no term says which way: report only. A shared domain such as
+    # "database" is not enough ("never use MongoDB" and "always use PostgreSQL" agree with each other)
+    elif np_prop.polarity != op_prop.polarity and new_key == old_key and new_key in (new_mand | new_forb):
+        return "weak"
+    else:
         return change
-    if new_key and new_key == old_key and new_key in _CANONICAL_RULE_BUCKETS:
-        return "strong"
-    if _rule_subject_overlap(new_card, old_card) >= _RULE_SUPERSEDE_MIN_SUBJECT_OVERLAP:
-        return "strong"
-    return "weak"
+    return "strong" if same_subject and _may_replace(new_card, old_card) else "weak"
 
 
 def _rules_conflict(new_card: MemoryCard, old_card: MemoryCard) -> bool:

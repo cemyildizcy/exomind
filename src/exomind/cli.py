@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v1.0.4 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v1.0.5 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -202,6 +202,20 @@ def _format_import_summary_box(res: dict[str, object]) -> str:
     return _render_unicode_box(f"ExoMind v{__version__} · First-60-Second Importer{dry_tag}", rows)
 
 
+def _format_import_notes(res: dict[str, object]) -> list[str]:
+    """Lines below the import box: contradictions left for the user and lines that were already replaced."""
+    lines: list[str] = []
+    if replaced := int(res.get("skipped_replaced", 0)):  # type: ignore[call-overload]
+        lines.append(f"  [skipped] {replaced} line(s) that a newer memory already replaced were not brought back.")
+    for c in list(res.get("conflicts") or []):  # type: ignore[call-overload]
+        lines.append(
+            f"  [possible conflict] Both stay active; `exomind forget <id>` removes the outdated one:\n"
+            f"    imported {c['card_id']}: {c['text'][:120]}\n"
+            f"    existing {c['existing_card_id']}: {c['existing_text'][:120]}"
+        )
+    return lines
+
+
 def _format_init_import_hint(base_dir: Path, lang: str) -> str | None:
     from exomind.importer import discover_instruction_files
 
@@ -278,6 +292,8 @@ def _cmd_init(
 
         if import_res is not None:
             output_fn(_format_import_summary_box(import_res))
+            for line in _format_import_notes(import_res):
+                output_fn(line)
         else:
             hint = _format_init_import_hint(ws_root, lang)
             if hint:
@@ -347,6 +363,8 @@ def _cmd_import(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
         output_fn(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         output_fn(_format_import_summary_box(res))
+        for line in _format_import_notes(res):
+            output_fn(line)
         if res["missing_files"]:
             output_fn(f"Warning: Missing file(s) skipped: {', '.join(res['missing_files'])}")
     return 0
