@@ -64,7 +64,7 @@ Open it, edit it, commit it, delete it. The Markdown is the source of truth.
 ## How it works
 
 1. **When a chat starts**, a hook gives the agent your rules, goals, open work and last session.
-2. **While you work**, the agent looks up related memories within a fixed token budget. New decisions become cards. When a decision changes, the agent replaces the old one with `exomind supersede`, and clear contradictions between English rules are replaced automatically.
+2. **While you work**, the agent looks up related memories within a fixed token budget. New decisions become cards. When a decision changes, ExoMind replaces the old one automatically if the contradiction is clear: between English rules, and between Turkish rules or memories ("Stripe'tan vazgeçtik, iyzico kullanacağız"). When it is not sure, it keeps both, reports a possible conflict, and the agent settles it with `exomind supersede`.
 3. **When a chat ends**, a short handoff is saved for the next one, in whichever agent you open.
 
 Rules have their own lane: every active rule is delivered in full by default, so it does not compete with other memories for space. Search combines SQLite full-text search, how recent a memory is, and how memories are linked. The core package needs no server, no Docker and no external database.

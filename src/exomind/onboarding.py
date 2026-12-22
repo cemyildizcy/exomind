@@ -17,6 +17,7 @@ import yaml
 
 from exomind.cognitive.ebbinghaus import compute_card_retention
 from exomind.cognitive.importance import (
+    _NON_USER_SPEAKERS,
     OMEGA_RULE,
     OMEGA_SEMANTIC,
     build_rule_proposition,
@@ -40,6 +41,7 @@ from exomind.memory_policy import (
 from exomind.storage.markdown_cards import MarkdownCardStore
 from exomind.storage.sqlite_fts import SQLiteFTSStore
 from exomind.tokenization import count_tokens
+from exomind.turkish_change import decision_change, read_decision
 
 ArmId = Literal["arm1", "arm2", "arm3", "arm4", "arm5"]
 
@@ -599,6 +601,27 @@ class _bulk_store_session:
         return None
 
 
+def _decision_change_level(new_card: MemoryCard, old_card: MemoryCard) -> str | None:
+    """Turkish decision change between two cards; ``"strong"`` only when their speaker and scope allow replacing."""
+    level = decision_change(
+        _card_plain_text(new_card), _card_plain_text(old_card), imperative=new_card.tier == MemoryTier.RULE
+    )
+    if level != "strong":
+        return level
+    speaker = _ascii_fold_text(new_card.metadata.get("speaker", "user")).strip()
+    same_paths = parse_path_globs(new_card.metadata.get("paths")) == parse_path_globs(old_card.metadata.get("paths"))
+    # An assistant's remark never replaces the user's decision, a path-scoped or expiring note never a general one,
+    # and a plain memory never a pinned rule.
+    if (
+        speaker in _NON_USER_SPEAKERS
+        or not same_paths
+        or (new_card.metadata.get("expires_at") and not old_card.metadata.get("expires_at"))
+        or (old_card.tier == MemoryTier.RULE and new_card.tier != MemoryTier.RULE)
+    ):
+        return "weak"
+    return "strong"
+
+
 def _rules_conflict_strength(new_card: MemoryCard, old_card: MemoryCard) -> str | None:
     """Classify a rule pair: ``"strong"`` (same subject, contradictory -> auto-supersede), ``"weak"``
     (one shared target with opposite polarity but different subject -> report only) or ``None``.
@@ -613,6 +636,11 @@ def _rules_conflict_strength(new_card: MemoryCard, old_card: MemoryCard) -> str 
     op_prop = old_card.rule_prop
     if np_prop is None or op_prop is None or not op_prop.active:
         return None
+
+    # Turkish negates inside the verb ("X ile alma"), which term extraction cannot see
+    change = _decision_change_level(new_card, old_card)
+    if change == "strong":
+        return "strong"
 
     new_mand = {t.lower() for t in np_prop.mandatory_terms}
     new_forb = {t.lower() for t in np_prop.forbidden_terms}
@@ -633,7 +661,7 @@ def _rules_conflict_strength(new_card: MemoryCard, old_card: MemoryCard) -> str 
         elif np_prop.polarity != op_prop.polarity:
             candidate = True
     if not candidate:
-        return None
+        return change
     if new_key and new_key == old_key and new_key in _CANONICAL_RULE_BUCKETS:
         return "strong"
     if _rule_subject_overlap(new_card, old_card) >= _RULE_SUPERSEDE_MIN_SUBJECT_OVERLAP:
@@ -835,6 +863,25 @@ class ExoMindWorkspace:
                 weak.append(old)
         return strong, weak
 
+    def classify_decision_changes(self, candidate: MemoryCard) -> tuple[list[MemoryCard], list[MemoryCard]]:
+        """Return ``(replaced, possible)`` active cards whose Turkish decision ``candidate`` changes.
+
+        Rule against rule is left to :meth:`classify_rule_conflicts`.
+        """
+        if not read_decision(_card_plain_text(candidate)).changes_something:
+            return [], []
+        replaced: list[MemoryCard] = []
+        possible: list[MemoryCard] = []
+        for old in self.list_cards():
+            if old.card_id == candidate.card_id or (old.tier == candidate.tier == MemoryTier.RULE):
+                continue
+            level = _decision_change_level(candidate, old)
+            if level == "strong":
+                replaced.append(old)
+            elif level == "weak":
+                possible.append(old)
+        return replaced, possible
+
     def _active_rule_cards(self) -> list[MemoryCard]:
         return [
             c
@@ -1021,21 +1068,31 @@ class ExoMindWorkspace:
         # Write-time conflict detection & automatic supersession to prevent split-brain
         superseded_ids: list[str] = []
         superseded_texts: list[str] = []
+        conflicts: list[MemoryCard] = []
+        possible: list[MemoryCard] = []
         if tier == MemoryTier.RULE and rule_prop is not None:
             conflicts, possible = self.classify_rule_conflicts(card)
+        if not card.metadata.get("retiered_from"):  # moving an old card to another tier is not a new decision
+            changed, maybe_changed = self.classify_decision_changes(card)
+            conflicts, possible = conflicts + changed, possible + maybe_changed
+        if conflicts or possible:
             if possible:
                 # Weak overlap (e.g. one shared target term, different subject): never deactivate, only report
                 card.metadata["possible_conflict_card_ids"] = [c.card_id for c in possible]
-                card.metadata["possible_conflict_texts"] = [_card_raw_rule_text(c) for c in possible]
+                card.metadata["possible_conflict_texts"] = [_card_plain_text(c) for c in possible]
             if conflicts and auto_supersede:
                 for old in conflicts:
+                    new_ref = rule_prop.rule_id if rule_prop is not None else card.card_id
                     if old.rule_prop is not None:
                         old.rule_prop.active = False
-                        old.rule_prop.superseded_by = rule_prop.rule_id
-                        self.sqlite_store.upsert_card(old)
-                        self.markdown_store.save_card(old)
-                        superseded_ids.append(old.card_id)
-                        superseded_texts.append(_card_raw_rule_text(old))
+                        old.rule_prop.superseded_by = new_ref
+                    else:
+                        old.metadata["archived"] = True
+                        old.metadata["archived_reason"] = f"superseded_by:{new_ref}"
+                    self.sqlite_store.upsert_card(old)
+                    self.markdown_store.save_card(old)
+                    superseded_ids.append(old.card_id)
+                    superseded_texts.append(_card_plain_text(old))
             elif conflicts:
                 card.metadata["conflict_warning_card_ids"] = [c.card_id for c in conflicts]
 

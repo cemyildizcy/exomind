@@ -4,6 +4,23 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-22
+
+### Fixed
+- **A changed Turkish decision now replaces the old one.** After "Ödemeleri her zaman Stripe ile al", the rule
+  "Ödemeleri artık Stripe ile alma, iyzico kullan" left both active, because Turkish puts the negation inside the verb.
+  These shapes are now understood: "X ile alma", "X kullanmıyoruz", "X'ten vazgeçtik", "X'i bıraktık", "X yerine Y" and
+  "X'ten Y'ye geçtik". The language chosen in `exomind init` does not matter.
+- **This also works for normal memories.** After "Ödemelerde Stripe'tan vazgeçtik, iyzico kullanacağız", the question
+  "Ödemeyi nasıl yapıyorduk?" is answered with iyzico. Before, the old Stripe card came first. The old card is archived
+  with a pointer to its successor, not deleted (`exomind list --inactive`).
+
+### Changed
+- `exomind remember` can report `superseded_card_ids` and `possible_conflict_card_ids` for normal memories too, not only
+  for rules. An older text is replaced only when both are about the same subject, tool and action. A narrower scope, a
+  second instruction or an unknown word is reported as a possible conflict, and both stay active. A normal memory never
+  replaces a pinned rule, and an assistant's remark never replaces the user's decision.
+
 ## [1.0.3] - 2026-12-22
 
 ### Fixed

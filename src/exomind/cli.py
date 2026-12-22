@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v1.0.3 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v1.0.4 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -471,16 +471,18 @@ def _cmd_remember(args: argparse.Namespace, output_fn: Callable[[str], None] = p
                 f"Rules should be short durable constraints; consider `exomind demote {card.card_id}` "
                 "(pass --force to silence this warning)."
             )
+        what = "rule(s)" if card.tier.value == "rule" else "memory card(s)"
         if superseded_ids:
             output_fn(
-                f"  [conflict] Superseded {len(superseded_ids)} conflicting rule(s): {', '.join(superseded_ids)}"
+                f"  [conflict] Superseded {len(superseded_ids)} conflicting {what}: {', '.join(superseded_ids)}"
             )
+        kind = "rule" if card.tier.value == "rule" else "memory"
         for pid, ptxt in zip(
             card.metadata.get("possible_conflict_card_ids", []), card.metadata.get("possible_conflict_texts", [])
         ):
             output_fn(
                 f"  [possible conflict] {pid} stays active: {ptxt[:120]}\n"
-                f"    If the new rule replaces it, run `exomind supersede {pid} \"<new rule>\"`."
+                f"    If the new {kind} replaces it, run `exomind supersede {pid} \"<new {kind}>\"`."
             )
     return 0
 
