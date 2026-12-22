@@ -379,6 +379,19 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _read_utf8_bytes(reader: TextIO, length: int) -> str:
+    """Read ``length`` UTF-8 bytes from a text stream. ``Content-Length`` counts bytes, ``read()`` counts characters."""
+    parts: list[str] = []
+    left = length
+    while left > 0:
+        chunk = reader.read(max(1, left // 4))  # a character is at most 4 bytes, so this never reads too far
+        if not chunk:
+            break
+        parts.append(chunk)
+        left -= len(chunk.encode("utf-8"))
+    return "".join(parts)
+
+
 class ExoMindMCPServer:
     """Zero-dependency MCP JSON-RPC 2.0 server backed by a local `.exomind/` workspace."""
 
@@ -719,6 +732,12 @@ class ExoMindMCPServer:
     ) -> int:
         """Run the blocking JSON-RPC 2.0 stdio loop until EOF."""
         reader = in_stream if in_stream is not None else sys.stdin
+        if in_stream is None and hasattr(reader, "reconfigure"):
+            # JSON-RPC is always UTF-8. Windows would decode stdin with the ANSI code page and store broken text.
+            try:
+                reader.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
         writer = out_stream if out_stream is not None else sys.stdout
 
         while True:
@@ -741,7 +760,7 @@ class ExoMindMCPServer:
                     hdr = reader.readline()
                     if not hdr or not hdr.strip():
                         break
-                payload_text = reader.read(length)
+                payload_text = _read_utf8_bytes(reader, length)
             else:
                 payload_text = stripped
 

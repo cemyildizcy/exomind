@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ExoMindProfile": ("exomind.onboarding", "ExoMindProfile"),
