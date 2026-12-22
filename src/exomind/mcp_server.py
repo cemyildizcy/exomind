@@ -105,7 +105,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "name": "exomind_remember",
         "description": (
             "Classify and store a new fact, preference, or hard-pinned invariant rule (omega=5.0) "
-            "in SQLite + plain Markdown. Automatically detects and supersedes conflicting rules."
+            "in SQLite + plain Markdown. Replaces a clearly contradicted older memory "
+            "(superseded_card_ids) and only reports uncertain ones (possible_conflict_card_ids): check those and call "
+            "exomind_supersede if the new decision replaces them."
         ),
         "inputSchema": {
             "type": "object",

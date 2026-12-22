@@ -13,7 +13,8 @@ exomind import
 exomind import --dry-run
 exomind import --files CLAUDE.md .cursorrules --json
 
-# Pin invariant rules (omega = 5.0; auto-supersedes conflicting rules) & store memories
+# Pin invariant rules (omega = 5.0) & store memories. A clearly contradicted older one is superseded; an uncertain
+# one stays active and is printed as [possible conflict]
 exomind remember "Always use PostgreSQL in production." --rule
 exomind remember "Stripe webhook idempotency keys use a 72-hour TTL."
 exomind remember "Use pathlib instead of os.path." --paths "src/**/*.py"   # path-scoped rule (v0.7.0)

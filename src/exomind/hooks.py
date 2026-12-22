@@ -49,6 +49,7 @@ from exomind.memory_policy import (
 )
 from exomind.onboarding import ExoMindWorkspace, _card_raw_rule_text, _is_card_active, load_active_workspace
 from exomind.updater import get_cached_update_status
+from exomind.turkish_change import TR_TAIL, TR_TAIL_RE, inflection_siblings as _inflection_siblings
 
 AgentTarget = Literal["claude", "codex", "cursor", "opencode", "hermes", "antigravity", "all", "auto"]
 ALL_AGENTS: tuple[str, ...] = ("claude", "codex", "cursor", "opencode", "hermes", "antigravity")
@@ -253,12 +254,7 @@ def _fold_tr(text: str) -> str:
 # v0.7.5 (natural-use E2E): a prefix match counts only when the leftover is a real inflection.
 # "vize" ~ "vizesi" / "analiz" ~ "analizi" / "hook" ~ "hooks" pass; "soru" ~ "sorunlar" (question vs problem)
 # used to pass too, so "exomindte sorunlar cikiyor analiz et" pulled an unrelated exam-analysis card.
-_TR_TAIL = (
-    r"(?:lar|ler)?(?:[sy]?[iu]|[iu]?m(?:[iu]z)?|[iu]n|[iu]?n[iu]z)?(?:[ny]?(?:da|de|ta|te|dan|den|tan|ten|a|e|in|un|la|le|ca|ce|i|u))?"
-    r"(?:ki|dir|dur|tir|tur)?"
-)
-_TR_TAIL_RE = re.compile(rf"^{_TR_TAIL}$")
-_INFLECTION_TAIL_RE = re.compile(rf"^{_TR_TAIL}$|^(?:s|es|ed|ing|er|ers|ly)$")
+_INFLECTION_TAIL_RE = re.compile(rf"^{TR_TAIL}$|^(?:s|es|ed|ing|er|ers|ly)$")
 
 
 def _inflection_prefix(short: str, long: str) -> bool:
@@ -266,20 +262,6 @@ def _inflection_prefix(short: str, long: str) -> bool:
     if len(short) < 4 or not long.startswith(short):
         return False
     return bool(_INFLECTION_TAIL_RE.match(long[len(short):]))
-
-
-def _inflection_siblings(a: str, b: str) -> bool:
-    """True when two words are different inflections of one stem: ``odemeyi`` ~ ``odemeleri``.
-
-    Neither is a prefix of the other, so :func:`_inflection_prefix` cannot see it. The stem needs >= 4 letters and
-    both leftovers must be real Turkish suffixes (``shorter`` ~ ``shorts`` is not a match), which keeps false friends apart (``sorunlar`` vs ``soruyu``).
-    """
-    n = 0
-    for x, y in zip(a, b):
-        if x != y:
-            break
-        n += 1
-    return any(_TR_TAIL_RE.match(a[k:]) and _TR_TAIL_RE.match(b[k:]) for k in range(n, 3, -1))
 
 
 # Present-continuous verbs ("calisiyor", "istiyorum") and verbal nouns ("etmeni", "yapmasini") carry no topic.
@@ -3130,7 +3112,7 @@ def _fts_prefix_card_hits(ws: ExoMindWorkspace, prompt: str, *, limit: int = 10)
                     variants.append(folded[:-cut])
             # any suffix down to a >= 5-letter stem: "odemelerimizi" -> "odeme" finds "odemeleri"
             for cut in range(3, len(folded) - 4):
-                if _TR_TAIL_RE.match(folded[-cut:]):
+                if TR_TAIL_RE.match(folded[-cut:]):
                     variants.append(folded[:-cut])
             for cand in variants:
                 if _FTS_PREFIX_TOKEN_RE.match(cand) and cand not in terms:
