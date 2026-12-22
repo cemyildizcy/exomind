@@ -8,6 +8,9 @@ managed hook blocks, classifies constraint statements as pinned `RULE` cards
 unlimited; status-shaped text is kept out of the rule tier by the rule-shape lint) and substantive context bullets as
 `SEMANTIC` cards, deduplicates idempotently against active workspace cards, and
 estimates per-turn token savings vs. ExoMind's `<=1,000`-token budgeted recall.
+
+An instruction file does not say when a line was written, so an import never replaces a stored memory: contradictions
+are returned in `conflicts` for the user to decide, and a line that was already superseded is not brought back.
 """
 
 from __future__ import annotations
@@ -181,6 +184,13 @@ def import_existing_rules(
         if c.tier == MemoryTier.RULE
     )
 
+    replaced_norm: set[str] = {
+        _normalize_for_dedup(_card_plain_text(c))
+        for c in ws.list_cards(include_inactive=True)
+        if (c.rule_prop is not None and c.rule_prop.superseded_by)
+        or str(c.metadata.get("archived_reason") or "").startswith("superseded_by:")
+    } - existing_norm
+
     raw_tokens_total = 0
     scanned_labels: list[str] = []
     candidates: list[tuple[str, str]] = []  # (item_text, source_label)
@@ -197,7 +207,9 @@ def import_existing_rules(
 
     rules_imported: list[dict[str, Any]] = []
     context_imported: list[dict[str, Any]] = []
+    conflicts: list[dict[str, Any]] = []
     skipped_duplicates = 0
+    skipped_replaced = 0
     rule_cap_demoted = 0
     seen_this_run: set[str] = set()
     running_rule_tokens = existing_rule_tokens
@@ -208,6 +220,9 @@ def import_existing_rules(
             skipped_duplicates += 1
             continue
         seen_this_run.add(norm)
+        if norm in replaced_norm:
+            skipped_replaced += 1
+            continue
 
         wants_rule = is_constraint_item(item_text)
         item_tok = counter.count_tokens(f"- {item_text}")
@@ -234,6 +249,7 @@ def import_existing_rules(
                     item_text,
                     speaker="user",
                     force_rule=True,
+                    auto_supersede=False,
                     source=f"import:{src_label}",
                 )
             else:
@@ -241,8 +257,25 @@ def import_existing_rules(
                     item_text,
                     speaker="user",
                     force_semantic=True,
+                    auto_supersede=False,
                     source=f"import:{src_label}",
                 )
+            clash_ids = [
+                *card.metadata.get("conflict_warning_card_ids", []),
+                *card.metadata.get("possible_conflict_card_ids", []),
+            ]
+            for other_id in clash_ids:
+                other = ws.sqlite_store.get_card(other_id)
+                if other is not None:
+                    conflicts.append(
+                        {
+                            "card_id": card.card_id,
+                            "text": item_text,
+                            "source": f"import:{src_label}",
+                            "existing_card_id": other_id,
+                            "existing_text": _card_plain_text(other),
+                        }
+                    )
             entry = {
                 "card_id": card.card_id,
                 "tier": card.tier.value,
@@ -270,6 +303,8 @@ def import_existing_rules(
         "rules_pinned": len(rules_imported),
         "context_cards_indexed": len(context_imported),
         "skipped_duplicates": skipped_duplicates,
+        "skipped_replaced": skipped_replaced,
+        "conflicts": conflicts,
         "rule_cap_demoted": rule_cap_demoted,
         "rule_tokens_used": running_rule_tokens,
         "rule_token_cap": rule_token_cap,

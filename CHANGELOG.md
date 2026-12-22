@@ -4,6 +4,27 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.5] - 2026-12-22
+
+### Fixed
+- **A rule about something else no longer switches off a valid rule.** Rules in a shared domain (database, language,
+  format, framework, ...) replaced each other without a look at what they apply to: "Always use SQLite for the mobile
+  app" deactivated "Always use PostgreSQL for the billing service". Now a rule is replaced only when both apply to the
+  same thing. A different or narrower scope is reported as a possible conflict, and both stay active.
+- "Never use MongoDB" and "Always use PostgreSQL" agree with each other, so neither replaces the other. The same goes for
+  tools that can be used together, such as React and FastAPI.
+- **`exomind import` never replaces a stored memory.** An old line in `CLAUDE.md` could switch off your current decision,
+  because an import looked like something you had just said. Contradictions are now listed after the import and both stay
+  active. A line that a newer memory already replaced is not brought back.
+- "Never use X." at the end of a sentence was stored as both forbidden and required.
+- A temporary, path-scoped or assistant-written rule no longer replaces a general rule of the user.
+
+### Added
+- `exomind import --json` returns `conflicts` and `skipped_replaced`.
+
+To look for rules that an earlier version switched off by mistake, run `exomind list --inactive`. To bring one back, save
+its text again with `exomind remember --rule "<text>"`.
+
 ## [1.0.4] - 2026-12-22
 
 ### Fixed
