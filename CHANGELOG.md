@@ -4,6 +4,34 @@ All notable changes to **ExoMind** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.6] - 2026-12-24
+
+Security release. Please update, above all if you open repositories you do not know or run `exomind serve`.
+
+### Security
+- **A repository can no longer choose what ExoMind runs or where it writes.** `exomind doctor` checks agent configs
+  without starting the commands written in them. `exomind rollback`, `export_path` in `profile.yaml` and the active
+  project name are limited to the project. Notes, cards and memory files that lead out of the project through a link are
+  not read.
+- **`exomind serve` without a token accepts requests only from your own machine's address.** It checks `Host` and `Origin`
+  and wants a JSON content type, so a web page in your browser can no longer write to or read your memory.
+- **Secrets in automatically captured session text are redacted before they are stored.** Redaction also covers names
+  such as `GITHUB_TOKEN`, `JWT_SECRET` and `openaiApiKey`, JWTs, Slack app tokens and PGP private keys.
+
+### Fixed
+- **Two agents can no longer overwrite each other when the memory is busy.** After the wait ran out, a write went on
+  without the lock. Now nothing is written and you get an error. A session handoff that could not be stored is kept in
+  `session-state/pending/`; it is not replayed automatically.
+- **Installing hooks no longer wipes a config it cannot read.** A file with a UTF-8 BOM keeps its other entries, and an
+  invalid file is left untouched with an error that names it. This covers JSON configs and Codex `config.toml`.
+- One `exomind doctor` call in a long-running server no longer shortens all later lock waits.
+- Hooks no longer wait for the lock when no Markdown file changed.
+
+### Changed
+- `exomind hook session-end` run by hand exits with 1 when the memory is busy. Hooks started by an agent still exit with 0.
+- A `cards` folder linked to a place outside the project is refused. Link the whole `.exomind` folder instead.
+- An `export_path` outside the project is refused with a message. Set `EXOMIND_EXPORT_PATH` to export elsewhere.
+
 ## [1.0.5] - 2026-12-22
 
 ### Fixed

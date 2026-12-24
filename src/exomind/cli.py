@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v1.0.5 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v1.0.6 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
