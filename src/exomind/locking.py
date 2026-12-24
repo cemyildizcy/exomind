@@ -8,6 +8,7 @@ crash can never leave a stale lock behind.
 
 from __future__ import annotations
 
+import errno
 import functools
 import os
 import secrets
@@ -19,7 +20,6 @@ from typing import Any, Callable, TypeVar
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-# How long a writer waits before it goes on without the lock (losing the write would be worse).
 DEFAULT_LOCK_TIMEOUT_S = 30.0
 # Lifecycle hooks are killed by the harness after 5-20s and take the lock several times, so this is the
 # budget for ALL waits of the hook process together.
@@ -38,10 +38,19 @@ class _LockState:
         self.fh: Any = None
 
 
-def set_total_wait_budget(seconds: float | None) -> None:
-    """Limit how long all vault lock waits of this process may take together (``None``: no total limit)."""
+class VaultLockTimeout(TimeoutError):
+    """Raised when another writer holds the vault lock past the wait budget."""
+
+    def __init__(self, message: str = "Memory is busy, nothing was written, try again.") -> None:
+        super().__init__(message)
+
+
+def set_total_wait_budget(seconds: float | None) -> float | None:
+    """Set the total vault lock wait limit and return the previous budget."""
     global _wait_budget_s
+    previous = _wait_budget_s
     _wait_budget_s = None if seconds is None else max(0.0, float(seconds))
+    return previous
 
 
 def _spend_wait_budget(seconds: float) -> None:
@@ -58,8 +67,10 @@ if os.name == "nt":
             fh.seek(0)
             msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
             return True
-        except OSError:
-            return False
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                return False
+            raise
 
     def _unlock(fh: Any) -> None:
         fh.seek(0)
@@ -72,8 +83,10 @@ else:
         try:
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
-        except OSError:
-            return False
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                return False
+            raise
 
     def _unlock(fh: Any) -> None:
         fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -85,10 +98,10 @@ class vault_lock:
     def __init__(self, workspace_dir: Path | str, *, timeout: float | None = None) -> None:
         self.path = Path(workspace_dir) / "session-state" / "vault.lock"
         self.timeout = timeout
-        key = os.path.normcase(os.path.abspath(self.path))
+        key = os.path.normcase(os.path.realpath(self.path))
         with _registry_guard:
             self._state = _registry.setdefault(key, _LockState())
-        self._entered = False
+        self._entered = 0
 
     def __enter__(self) -> "vault_lock":
         start = time.monotonic()
@@ -104,30 +117,41 @@ class vault_lock:
         deadline = time.monotonic() + wait
         st = self._state
         if not st.rlock.acquire(timeout=wait):
-            return self
-        self._entered = True
+            raise VaultLockTimeout()
+        try:
+            if st.depth == 0:
+                st.fh = self._acquire_file(deadline)
+        except BaseException:
+            st.rlock.release()
+            raise
+        self._entered += 1
         st.depth += 1
-        if st.depth > 1:
-            return self
+        return self
+
+    def _acquire_file(self, deadline: float) -> Any:
         fh: Any = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fh = open(self.path, "a+b")
             while not _try_lock(fh):
-                if time.monotonic() >= deadline:
-                    fh.close()
-                    return self
-                time.sleep(0.01)
-            st.fh = fh
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise VaultLockTimeout()
+                time.sleep(min(0.01, remaining))
+            held, fh = fh, None
+            return held
+        except VaultLockTimeout:
+            raise
         except OSError:  # e.g. a filesystem without lock support: go on unlocked
+            return None
+        finally:
             if fh is not None:
                 fh.close()
-        return self
 
     def __exit__(self, *exc: Any) -> None:
         if not self._entered:
             return
-        self._entered = False
+        self._entered -= 1
         st = self._state
         st.depth -= 1
         try:
