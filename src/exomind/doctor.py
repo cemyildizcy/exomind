@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -17,7 +19,7 @@ from typing import Any, Sequence
 
 import yaml
 
-from exomind.locking import vault_locked
+from exomind.locking import vault_lock, vault_locked
 from exomind.contracts import MemoryCard, MemoryTier
 from exomind.storage.markdown_cards import card_to_dict
 from exomind.storage.sqlite_fts import SQLiteFTSStore
@@ -262,18 +264,27 @@ def _probe_args(entry: dict[str, Any], root: Path) -> list[str] | None:
     prefix = Path(sys.prefix).resolve()
     own_project_venv = sys.prefix != sys.base_prefix and prefix.is_relative_to(root)
 
+    def find(path: Path) -> Path | None:
+        found = shutil.which(str(path))
+        if not found and os.name == "nt" and not path.suffix:
+            # Python 3.11 does not apply PATHEXT to absolute commands.
+            for ext in (".exe", ".com", ".cmd", ".bat"):
+                found = shutil.which(str(path.with_suffix(ext)))
+                if found:
+                    break
+        return Path(found) if found else None
+
     def resolve(command: str) -> Path | None:
         path = Path(command)
         if path.name != command:
-            found = shutil.which(str(root / path))
-            return Path(found) if found else None
+            return find(root / path)
         search = os.get_exec_path()
         if os.name == "nt":
             search = [str(root), *search]
         for directory in search:
-            found = shutil.which(str(Path(directory).absolute() / command))
+            found = find(Path(directory).absolute() / command)
             if found:
-                return Path(found)
+                return found
         return None
 
     def own_python(path: Path) -> bool:
@@ -284,23 +295,28 @@ def _probe_args(entry: dict[str, Any], root: Path) -> list[str] | None:
         )
 
     path = resolve(exe)
+    opencode = entry["file"] == ".opencode/plugins/exomind.js"
     if module:
         if path is None or not own_python(path):
             return None
-    elif path is None and exe == "exomind" and entry["file"] == ".opencode/plugins/exomind.js":
-        # The plugin can fall back to a Python module invocation.
+    elif path is None and exe == "exomind" and opencode:
+        # The v1.0.5 plugin has only the default Python fallbacks.
         fallback = entry.get("python_fallback")
-        candidates = [fallback] if fallback else ["python3", "python"]
-        if not any((candidate := resolve(name)) is not None and own_python(candidate) for name in candidates):
+        if fallback and ((candidate := resolve(fallback)) is None or not own_python(candidate)):
             return None
-    elif (
-        path is None
-        or path.name.lower() not in ("exomind", "exomind.exe", "exomind.cmd", "exomind.bat")
-        or ((path.absolute().is_relative_to(root) or path.resolve().is_relative_to(root))
-            and not (own_project_venv and path.parent.resolve() == scripts and path.resolve().is_relative_to(prefix)))
-        or not (path.parent.resolve() == scripts or path == resolve("exomind"))
-    ):
-        return None
+    else:
+        if path is None or path.name.lower() not in ("exomind", "exomind.exe", "exomind.cmd", "exomind.bat"):
+            return None
+        target = path.resolve()
+        own_launcher = target.parent == scripts and target.name.lower() in ("exomind", "exomind.exe", "exomind.cmd", "exomind.bat")
+        if path.absolute().is_relative_to(root) or target.is_relative_to(root):
+            if not own_launcher or (target.is_relative_to(root) and not (own_project_venv and target.is_relative_to(prefix))):
+                return None
+        elif not (
+            own_launcher or path == resolve("exomind")
+            or path.parent.resolve() == (Path.home() / ".local" / "bin").resolve()
+        ):
+            return None
 
     if entry["kind"] == "mcp":
         if not options or options[0] != "mcp":
@@ -312,7 +328,7 @@ def _probe_args(entry: dict[str, Any], root: Path) -> list[str] | None:
             flags[flag] = value
         if len(options) != 1 + 2 * len(flags):
             return None
-        if "--dir" in flags and Path(os.path.abspath(root / flags["--dir"])) != root:
+        if "--dir" in flags and (root / flags["--dir"]).resolve() != root:
             return None
         return ["mcp", "--dir", str(root), *(["--project", flags["--project"]] if "--project" in flags else [])]
 
@@ -323,12 +339,39 @@ def _probe_args(entry: dict[str, Any], root: Path) -> list[str] | None:
     program = rf"""(?:{prefix}|"{prefix}"|'{prefix}')"""
     if module:
         program += r"\s+-m\s+exomind"
-    if entry["file"] == ".opencode/plugins/exomind.js":
+    if opencode:
         return ["--version"] if re.fullmatch(program, raw) else None
-    hook = r"\s+hook\s+(?:session-start|user-prompt|post-tool|pre-compact|stop|session-end|pre-invocation)"
-    project = r"(?:\s+--project\s+[\w.][\w.-]*)?"
-    harness = r"(?:\s+--harness\s+(?:claude|codex|hermes|antigravity))?"
-    return ["--version"] if re.fullmatch(program + hook + project + harness, raw) else None
+    match = re.fullmatch(program + r"\s+(hook\s+[^\r\n]+)", raw)
+    if match is None:
+        return None
+    lexer = shlex.shlex(match[1], posix=True, punctuation_chars=";&|<>")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if os.name == "nt":
+        lexer.escape = ""
+    argv = list(lexer)
+    if any(arg in ("--help", "-h") or (arg and not arg.strip(";&|<>")) for arg in argv):
+        return None
+
+    from exomind.cli import build_parser
+
+    class ProbeParser(argparse.ArgumentParser):
+        def error(self, message: str) -> None:
+            raise ValueError(message)
+
+        def exit(self, status: int = 0, message: str | None = None) -> None:
+            raise ValueError(message or "Unexpected argument requesting help or version")
+
+        def _print_message(self, message: str | None, file: Any = None) -> None:
+            pass
+
+    try:
+        parsed = build_parser(ProbeParser).parse_args(argv)
+    except ValueError:
+        return None
+    if getattr(parsed, "dir", None) is not None and (root / parsed.dir).resolve() != root:
+        return None
+    return ["--version"]
 
 
 def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[str, Any]]:
@@ -643,21 +686,15 @@ def _markdown_state_signature(ws: ExoMindWorkspace) -> str | None:
         digest.update(f"rules:{st.st_mtime_ns}:{st.st_size}".encode())
     except OSError:
         digest.update(b"rules:missing")
-    card_dir = ws.cards_dir / ws.dialogue_id
-    try:
-        names = sorted(e.name for e in os.scandir(card_dir) if e.name.endswith(".md"))
-    except OSError:
-        names = []
-    for name in names:
+    for path in ws.markdown_store.list_card_paths(ws.dialogue_id):
         try:
-            st = os.stat(card_dir / name)
+            st = path.stat()
         except OSError:
             continue
-        digest.update(f"{name}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8", "replace"))
+        digest.update(f"{path.name}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8", "replace"))
     return digest.hexdigest()
 
 
-@vault_locked
 def reconcile_markdown_if_changed(ws: ExoMindWorkspace) -> dict[str, Any] | None:
     """Mtime-gated Markdown -> SQLite reconcile for hooks (git pull from another machine, Rules.md hand edits).
 
@@ -671,6 +708,14 @@ def reconcile_markdown_if_changed(ws: ExoMindWorkspace) -> dict[str, Any] | None
     sig = _markdown_state_signature(ws)
     if sig is None or ws.sqlite_store.get_meta(key) == sig:
         return None
+    with vault_lock(ws.workspace_dir):
+        sig = _markdown_state_signature(ws)
+        if sig is None or ws.sqlite_store.get_meta(key) == sig:
+            return None
+        return _reconcile_markdown(ws, key)
+
+
+def _reconcile_markdown(ws: ExoMindWorkspace, key: str) -> dict[str, Any]:
     if ws.rules_path.exists():
         rules_text = ws.rules_path.read_text(encoding="utf-8", errors="replace")
         if any(_CONFLICT_MARKER_RE.match(ln) for ln in rules_text.splitlines()):
@@ -723,6 +768,8 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
     auto_exp = maybe_auto_export(ws)
     if auto_exp and auto_exp.get("exported"):
         actions.append(f"Auto-exported context bundle to {auto_exp['path']}")
+    elif auto_exp and auto_exp.get("error"):
+        actions.append(f"Auto-export failed: {auto_exp['error']}")
     report["vault_docs"] = v_sync
     report["auto_export"] = auto_exp
     return report
@@ -925,6 +972,8 @@ def run_doctor(
     errors: list[str] = []
     warnings: list[str] = []
     recommendations: list[str] = []
+    if fix_report is not None and (auto_exp := fix_report.get("auto_export")) and auto_exp.get("error"):
+        warnings.append(f"Auto-export failed: {auto_exp['error']}")
 
     # 1. Companion files & directories
     required_files = [
@@ -1164,7 +1213,7 @@ def run_doctor(
         )
 
     # 10. Optional Jev CLI Integration Check (non-fatal warning on fallback)
-    jev_check = probe_jev_status(ws.profile)
+    jev_check = probe_jev_status(ws.profile, project_root=ws.project_root)
     if jev_check["state"] == "enabled (fallback)":
         warnings.append(
             f"Jev integration enabled but in fallback mode ({jev_check.get('reason') or 'unavailable'}); "

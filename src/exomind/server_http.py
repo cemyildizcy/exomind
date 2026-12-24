@@ -470,15 +470,19 @@ class _ExoMindHTTPHandler(BaseHTTPRequestHandler):
             return False
 
         origins = self.headers.get_all("Origin", [])
-        own_origin = f"http://{host[1]}"
-        if self.server.server_address[1] != 80:
-            own_origin += f":{self.server.server_address[1]}"
         if not origins:
             return True
         if len(origins) == 1:
-            origin = origins[0].strip()
-            if origin == own_origin or (origin not in ("", "null", "*") and origin in self.server.cors_origins):
-                return True
+            origin = origins[0].strip().lower()
+            match = re.fullmatch(r"(https?)://(\[[0-9a-f:.]*:[0-9a-f:.]*\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?", origin)
+            if match:
+                own_origin = (
+                    match[1] == "http" and _is_loopback_host(match[2].strip("[]"))
+                    and int(match[3] or 80) == self.server.server_address[1]
+                )
+                allowed = {item.lower() for item in self.server.cors_origins}
+                if own_origin or "*" in allowed or origin in allowed:
+                    return True
         self._send_json(403, {"error": "forbidden", "message": "Origin is not allowed."})
         return False
 
@@ -493,7 +497,7 @@ class _ExoMindHTTPHandler(BaseHTTPRequestHandler):
                 "Access-Control-Allow-Headers": "Authorization, Content-Type",
             }
         req_origin = (self.headers.get("Origin") or "").strip()
-        if req_origin and req_origin in origins:
+        if req_origin and req_origin.lower() in {origin.lower() for origin in origins}:
             return {
                 "Access-Control-Allow-Origin": req_origin,
                 "Vary": "Origin",
@@ -740,8 +744,11 @@ class _ExoMindHTTPHandler(BaseHTTPRequestHandler):
         path = parsed.path
         if path in ("/mcp", "/v1/recall", "/v1/remember", "/v1/threads/close", "/v1/session-end", "/oauth/register"):
             types = self.headers.get_all("Content-Type", [])
-            if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
-                self._send_json(415, {"error": "unsupported_media_type", "message": "Expected application/json."})
+            media_type = types[0].split(";", 1)[0].strip().lower() if len(types) == 1 else ""
+            if media_type not in ("application/json", "application/json-rpc") and not re.fullmatch(
+                r"application/[a-z0-9!#$%&'*+.^_\x60|~-]+\+json", media_type,
+            ):
+                self._send_json(415, {"error": "unsupported_media_type", "message": "Expected a JSON media type."})
                 return
 
         # Public OAuth 2.1 endpoints

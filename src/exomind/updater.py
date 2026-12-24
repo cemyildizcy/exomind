@@ -18,6 +18,7 @@ from typing import Any, Callable, Sequence
 import yaml
 
 from exomind import __version__
+from exomind.vault_index import resolve_workspace_path
 
 CURRENT_SCHEMA_VERSION: int = 2
 PYPI_URL: str = "https://pypi.org/pypi/exomind/json"
@@ -1022,8 +1023,8 @@ def create_backup_snapshot(
     # 1. ExoMind metadata files
     exomind_root = root / ".exomind"
     for meta_name in ("version.json", "active.json"):
-        src = exomind_root / meta_name
-        if src.exists() and src.is_file():
+        src = resolve_workspace_path(exomind_root / meta_name, root)
+        if src is not None and src.is_file():
             _copy_verified(
                 src,
                 meta_dir / meta_name,
@@ -1034,8 +1035,8 @@ def create_backup_snapshot(
     if exomind_root.is_dir():
         for child in sorted(exomind_root.iterdir()):
             if child.is_dir() and child.name != "backups":
-                prof = child / "profile.yaml"
-                if prof.exists() and prof.is_file():
+                prof = resolve_workspace_path(child / "profile.yaml", root)
+                if prof is not None and prof.is_file():
                     _copy_verified(
                         prof,
                         profiles_dir / f"{child.name}.profile.yaml",
@@ -1164,6 +1165,10 @@ def run_rollback(
     NEVER touches user-authored memory Markdown, SQLite, cards, daily, knowledge, or receipts.
     """
     root = Path(project_root).resolve()
+    exomind_root = (root / ".exomind").resolve()
+    backups_root = backups_dir_path(root).resolve()
+    if backups_root != exomind_root / "backups":
+        raise ValueError(f"Refusing backup directory outside its expected location: {backups_root}")
     backups = list_backups(root)
     if not backups:
         raise FileNotFoundError("No backup snapshots found in `.exomind/backups/`.")
@@ -1177,7 +1182,7 @@ def run_rollback(
         selected = backups[0]
 
     snap_dir = Path(selected["path"]).resolve()
-    if not snap_dir.is_relative_to(backups_dir_path(root)):
+    if not snap_dir.is_relative_to(backups_root):
         raise ValueError(f"Refusing snapshot outside the workspace backups: {snap_dir}")
     manifest_path = snap_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1194,9 +1199,15 @@ def run_rollback(
         _check_rollback_destination(orig_path)
         src = (snap_dir / _rollback_relpath(bak_rel)).resolve()
         dst = (root / orig_path).resolve()
-        if not src.is_relative_to(snap_dir) or not dst.is_relative_to(root):
+        if dst.is_relative_to(exomind_root):
+            managed_dst = Path(".exomind") / dst.relative_to(exomind_root)
+        elif dst.is_relative_to(root):
+            managed_dst = dst.relative_to(root)
+        else:
             raise ValueError(f"Refusing rollback path outside its directory: {bak_rel!r} -> {orig_rel!r}")
-        _check_rollback_destination(dst.relative_to(root))
+        if not src.is_relative_to(snap_dir):
+            raise ValueError(f"Refusing rollback source outside its snapshot: {bak_rel!r}")
+        _check_rollback_destination(managed_dst)
         if (dst.exists() and not dst.is_file()) or any(
             p.exists() and not p.is_dir() for p in dst.parents
         ):
@@ -1220,7 +1231,7 @@ def run_rollback(
 
     # Clear migration_in_progress flag and stale lock file
     vpath = version_file_path(root)
-    if vpath.exists() and vpath.resolve() == vpath:
+    if vpath.exists() and vpath.resolve() == exomind_root / vpath.name:
         try:
             vstate = read_version_state(root)
             vstate["migration_in_progress"] = False
@@ -1228,7 +1239,7 @@ def run_rollback(
         except Exception:
             pass
     lpath = migration_lock_path(root)
-    if lpath.exists() and lpath.parent.resolve() == lpath.parent:
+    if lpath.exists() and lpath.parent.resolve() == exomind_root:
         try:
             lpath.unlink()
         except Exception:
@@ -1306,10 +1317,12 @@ def migrate_workspace(
         raise FileNotFoundError(f"No ExoMind workspace found under {root}.")
 
     # Validate active.json & profile.yaml before acquiring lock
-    active_file = exomind_dir / "active.json"
+    active_file = resolve_workspace_path(exomind_dir / "active.json", root)
+    if active_file is None:
+        raise ValueError(f"Refusing active.json outside the project or .exomind: {exomind_dir}")
     if active_file.exists():
         try:
-            json.loads(active_file.read_text(encoding="utf-8"))
+            json.loads(active_file.read_text(encoding="utf-8-sig"))
         except json.JSONDecodeError as exc:
             raise ValueError(f".exomind/active.json line {exc.lineno}: invalid JSON ({exc.msg})") from exc
 

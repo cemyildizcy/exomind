@@ -52,6 +52,7 @@ def link(path, target, *, directory=False):
     "Gemini.md", ".mcp.json", ".exomind/Project/Rules.md", ".exomind/Project/cards/card.md",
     ".exomind/Project/session-state/pending/request.json", ".exomind/active.json",
     ".exomind/backups/snapshot/manifest.json", "nested/.exomind/Another/Rules.md",
+    "notes./bundle.md", "notes /bundle.md", "bundle.md ", "bundle.md.",
 ])
 def test_profile_export_refuses_protected_target(workspace, monkeypatch, target):
     (workspace.project_root / "existing.md").mkdir()
@@ -278,6 +279,84 @@ def test_import_accepts_file_the_user_named_outside_the_project(workspace, tmp_p
     result = importer.import_existing_rules(workspace, files=[outside], dry_run=True)
     assert result["files_scanned"] == ["global-rules.md"]
     assert result["missing_files"] == []
+
+
+def test_import_refuses_escape_through_lexical_base_alias(workspace, tmp_path):
+    root = workspace.project_root
+    alias = tmp_path / "repo-alias"
+    outside = tmp_path / "outside.md"
+    outside.write_text("- Keep this external file out of the import.\n", encoding="utf-8")
+    link(alias, root, directory=True)
+    link(root / "AGENTS.md", outside)
+    requested = alias / "AGENTS.md"
+    result = importer.import_existing_rules(workspace, base_dir=alias, files=[requested], dry_run=True)
+    assert result["files_scanned"] == []
+    assert result["missing_files"] == [str(requested)]
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_knowledge_folder_links_must_stay_in_project_or_shared_vault(tmp_path, shared):
+    root = tmp_path / "repo"
+    root.mkdir()
+    if shared:
+        vault = tmp_path / "vault"
+        vault.mkdir()
+        link(root / ".exomind", vault, directory=True)
+    workspace_dir = root / ".exomind/Project"
+    workspace_dir.mkdir(parents=True)
+    inside = root / "docs"
+    outside = tmp_path / "outside"
+    for directory in (inside, outside):
+        directory.mkdir()
+        (directory / "note.md").write_text("# A project note", encoding="utf-8")
+    knowledge = workspace_dir / "knowledge"
+    link(knowledge, outside, directory=True)
+    assert knowledge / "note.md" not in vault_index.discover_vault_markdown_files(root, workspace_dir)
+    knowledge.unlink()
+    link(knowledge, inside, directory=True)
+    assert knowledge / "note.md" in vault_index.discover_vault_markdown_files(root, workspace_dir)
+
+
+@pytest.mark.parametrize("attribute", [
+    "core_path", "rules_path", "goals_path", "threads_path", "last_session_path", "journal_path",
+    "dashboard_path", "profile_path",
+])
+def test_workspace_path_guard_allows_internal_and_refuses_external_files(workspace, tmp_path, attribute):
+    path = getattr(workspace, attribute)
+    inside = workspace.project_root / "inside.md"
+    outside = tmp_path / "outside.md"
+    for target in (inside, outside):
+        target.write_text("project_name: Linked\n", encoding="utf-8")
+    if path.exists():
+        path.unlink()
+    link(path, inside)
+    assert getattr(workspace, attribute).read_text(encoding="utf-8") == "project_name: Linked\n"
+    path.unlink()
+    link(path, outside)
+    with pytest.raises(ValueError, match="Refusing workspace path"):
+        getattr(workspace, attribute).read_text(encoding="utf-8")
+    if attribute == "profile_path":
+        assert load_active_workspace(workspace.project_root, connect_db=False) is None
+
+
+def test_sync_skips_external_card_and_keeps_internal_card_link(workspace, tmp_path):
+    card = workspace.remember("Use the project configuration for every deployment.", force_semantic=True)
+    path, = workspace.markdown_store.list_card_paths(workspace.dialogue_id)
+    inside = workspace.project_root / "inside.md"
+    outside = tmp_path / "outside.md"
+    inside.write_bytes(path.read_bytes())
+    outside.write_bytes(path.read_bytes())
+    path.unlink()
+    link(path, inside)
+    external_link = path.with_name("external.md")
+    link(external_link, outside)
+    assert workspace.markdown_store.list_card_paths(workspace.dialogue_id) == [path]
+    with pytest.raises(ValueError, match="Refusing card path"):
+        workspace.markdown_store.load_path(external_link)
+    from exomind.doctor import sync_workspace
+
+    sync_workspace(workspace)
+    assert workspace.markdown_store.load_path(path).card_id == card.card_id
 
 
 def test_nested_lock_survives_unstable_realpath_of_the_lock_file(tmp_path, monkeypatch):

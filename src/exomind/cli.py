@@ -1196,6 +1196,8 @@ def _cmd_hook(
                       "Review and retry it manually. There is no automatic replay.", file=sys.stderr)
             except OSError as save_error:
                 print(f"{exc} Could not save the pending session-end request: {save_error}", file=sys.stderr)
+            if harness == "default":
+                return 1
         else:
             print(str(exc), file=sys.stderr)
         return _fail_open()
@@ -1980,8 +1982,8 @@ def _cmd_info(output_fn: Callable[[str], None] = print) -> int:
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser) -> argparse.ArgumentParser:
+    parser = parser_class(
         prog="exomind",
         description="ExoMind — Local-first memory for coding agents.",
     )

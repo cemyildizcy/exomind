@@ -43,6 +43,7 @@ from exomind.storage.markdown_cards import MarkdownCardStore
 from exomind.storage.sqlite_fts import SQLiteFTSStore
 from exomind.tokenization import count_tokens
 from exomind.turkish_change import decision_change, read_decision
+from exomind.vault_index import resolve_workspace_path
 
 ArmId = Literal["arm1", "arm2", "arm3", "arm4", "arm5"]
 
@@ -702,8 +703,32 @@ def _machine_tag() -> str:
     return hashlib.sha256(seed.encode("utf-8", "replace")).hexdigest()[:4]
 
 
+def _workspace_path(relative: str) -> property:
+    def get(workspace: ExoMindWorkspace) -> Path:
+        path = workspace.workspace_dir / relative
+        if resolve_workspace_path(path, workspace.project_root) is None:
+            raise ValueError(f"Refusing workspace path outside the project or .exomind: {path}")
+        return path
+
+    return property(get)
+
+
 class ExoMindWorkspace:
     """Project-scoped `.exomind/<project_slug>/` workspace with full companion layer + SQLite/FTS5 + Markdown cards."""
+
+    profile_path = _workspace_path("profile.yaml")
+    core_path = _workspace_path("Core.md")
+    rules_path = _workspace_path("Rules.md")
+    goals_path = _workspace_path("Goals.md")
+    last_session_path = _workspace_path("Last-Session.md")
+    threads_path = _workspace_path("Threads.md")
+    journal_path = _workspace_path("Journal.md")
+    dashboard_path = _workspace_path("Dashboard.md")
+    knowledge_dir = _workspace_path("knowledge")
+    knowledge_index_path = _workspace_path("knowledge/index.md")
+    knowledge_concepts_dir = _workspace_path("knowledge/concepts")
+    cards_dir = _workspace_path("cards")
+    sqlite_path = _workspace_path("memory.sqlite")
 
     def __init__(
         self,
@@ -715,27 +740,16 @@ class ExoMindWorkspace:
         self.workspace_dir = Path(workspace_dir)
         self.project_root = self.workspace_dir.parent.parent
         self.profile = profile
-        self.profile_path = self.workspace_dir / "profile.yaml"
-        self.core_path = self.workspace_dir / "Core.md"
-        self.rules_path = self.workspace_dir / "Rules.md"
-        self.goals_path = self.workspace_dir / "Goals.md"
-        self.last_session_path = self.workspace_dir / "Last-Session.md"
-        self.threads_path = self.workspace_dir / "Threads.md"
-        self.journal_path = self.workspace_dir / "Journal.md"
         self.daily_dir = self.workspace_dir / "daily"
-        self.knowledge_dir = self.workspace_dir / "knowledge"
-        self.knowledge_index_path = self.knowledge_dir / "index.md"
-        self.knowledge_concepts_dir = self.knowledge_dir / "concepts"
         self.receipts_dir = self.workspace_dir / "receipts"
         self.archive_dir = self.workspace_dir / "archive"
-        self.dashboard_path = self.workspace_dir / "Dashboard.md"
-        self.sqlite_path = self.workspace_dir / "memory.sqlite"
-        self.cards_dir = self.workspace_dir / "cards"
 
         self._sqlite_store: SQLiteFTSStore | None = (
             SQLiteFTSStore(self.sqlite_path) if connect_db else None
         )
-        self.markdown_store = MarkdownCardStore(self.cards_dir, guard_card_ids=True)
+        self.markdown_store = MarkdownCardStore(
+            self.cards_dir, guard_card_ids=True, project_root=self.project_root,
+        )
         self._last_vault_sync_mono: float | None = None
 
     @property
@@ -1534,6 +1548,7 @@ class ExoMindWorkspace:
                     decision.selected_cards,
                     top_k=len(decision.selected_cards),
                     timeout_s=jev_timeout,
+                    project_root=self.project_root,
                 )
                 decision.selected_cards = filtered_cards
                 decision.budget_dyn_used = sum(c.token_count for c in filtered_cards)
@@ -1583,7 +1598,7 @@ class ExoMindWorkspace:
             "tier_counts": tier_counts,
             "goals_count": len(self.profile.goals),
             "active_rules": [_card_raw_rule_text(c) for c in cards if c.tier == MemoryTier.RULE],
-            "jev": probe_jev_status(self.profile),
+            "jev": probe_jev_status(self.profile, project_root=self.project_root),
             "rule_lane_tokens": resolve_rule_lane_tokens(self.profile),
             "expired_cards": sum(1 for c in cards if is_card_expired(c)),
             "path_scoped_rules": sum(
@@ -1710,9 +1725,11 @@ def load_active_workspace(
 
     slug = project_slug
     if not slug:
-        active_file = exomind_root / "active.json"
+        active_file = resolve_workspace_path(exomind_root / "active.json", resolved_root)
+        if active_file is None:
+            return None
         try:
-            active_data = json.loads(active_file.read_text(encoding="utf-8"))
+            active_data = json.loads(active_file.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             return None
         if not isinstance(active_data, dict) or not isinstance(active_data.get("active_project"), str):
@@ -1724,8 +1741,8 @@ def load_active_workspace(
         ws_dir = resolve_workspace_child(exomind_root, slug.strip())
     if ws_dir is None:
         return None
-    profile_path = ws_dir / "profile.yaml"
-    if not profile_path.exists():
+    profile_path = resolve_workspace_path(ws_dir / "profile.yaml", resolved_root)
+    if profile_path is None or not profile_path.is_file():
         return None
     raw = yaml.safe_load(profile_path.read_text(encoding="utf-8")) or {}
     profile = profile_from_mapping(raw if isinstance(raw, dict) else {})

@@ -175,6 +175,19 @@ def _is_excluded_dir(dir_name: str) -> bool:
     return False
 
 
+def resolve_workspace_path(path: Path, project_root: Path) -> Path | None:
+    """Resolve a vault path within the project or its shared .exomind directory."""
+    try:
+        target = path.resolve()
+        if target.is_relative_to(project_root.resolve()) or target.is_relative_to(
+            (project_root / ".exomind").resolve()
+        ):
+            return target
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
 def resolve_file_in_root(path: Path, root: Path) -> Path | None:
     """Resolve a regular file within an already resolved scan root."""
     try:
@@ -208,8 +221,8 @@ def discover_vault_markdown_files(
 
     # 1. Always scan workspace_dir/knowledge (*.md) if it exists
     knowledge_dir = Path(workspace_dir) / "knowledge"
-    if knowledge_dir.is_dir():
-        knowledge_root = knowledge_dir.resolve()
+    knowledge_root = resolve_workspace_path(knowledge_dir, Path(project_root))
+    if knowledge_root is not None and knowledge_root.is_dir():
         for dirpath, dirs, files in os.walk(knowledge_dir):
             dirs[:] = sorted(d for d in dirs if not _is_excluded_dir(d))
             for fname in sorted(files):
@@ -289,7 +302,7 @@ def sync_vault_docs(ws: ExoMindWorkspace) -> dict[str, int]:
     dialogue_id = ws.dialogue_id
     knowledge_dir = ws.workspace_dir / "knowledge"
     project_root = ws.project_root.resolve()
-    knowledge_root = knowledge_dir.resolve() if knowledge_dir.is_dir() else None
+    knowledge_root = resolve_workspace_path(knowledge_dir, ws.project_root)
     files = discover_vault_markdown_files(ws.project_root, ws.workspace_dir)
 
     with closing(store._connect()) as conn:
@@ -523,7 +536,9 @@ def vault_dir_fingerprint(project_root: Path, workspace_dir: Path) -> str:
     """
     digest = hashlib.sha256()
     count = 0
-    roots = [Path(workspace_dir) / "knowledge", Path(project_root)]
+    root = Path(project_root)
+    knowledge = Path(workspace_dir) / "knowledge"
+    roots = [knowledge, root] if resolve_workspace_path(knowledge, root) is not None else [root]
     for base in roots:
         if not base.is_dir():
             continue

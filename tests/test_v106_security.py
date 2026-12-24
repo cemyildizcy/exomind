@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+import tomllib
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,9 +13,9 @@ from types import SimpleNamespace
 import pytest
 import tiktoken
 
-from exomind import doctor, hooks, server_http, tokenization, updater
+from exomind import doctor, hooks, jev, locking, portable, server_http, tokenization, updater
 from exomind.cli import main
-from exomind.onboarding import ExoMindProfile, init_exomind_workspace
+from exomind.onboarding import ExoMindProfile, init_exomind_workspace, load_active_workspace
 
 
 @pytest.fixture(autouse=True)
@@ -23,6 +25,8 @@ def isolated_home(tmp_path, monkeypatch):
     for variable in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA", "HERMES_HOME", "CODEX_HOME"):
         monkeypatch.setenv(variable, str(home))
     monkeypatch.setenv("EXOMIND_NO_UPDATE_CHECK", "1")
+    monkeypatch.setenv("EXOMIND_JEV_ENABLED", "0")
+    monkeypatch.delenv("EXOMIND_EXPORT_PATH", raising=False)
 
 
 @pytest.fixture
@@ -208,9 +212,9 @@ def test_oauth_token_accepts_json_and_forms(request_status):
     assert request_status("POST", "/oauth/token", {**headers, "Content-Type": "text/application/json"}) == 415
 
 
-def _symlink(path, target):
+def _symlink(path, target, *, directory=False):
     try:
-        path.symlink_to(target)
+        path.symlink_to(target, target_is_directory=directory)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"File symlinks unavailable: {exc}")
 
@@ -353,3 +357,273 @@ def test_mcp_install_preserves_bom_config_entries(tmp_path):
     assert installed["mcpServers"]["other"] == other
     assert installed["extra"] is True
     assert "exomind" in installed["mcpServers"]
+
+
+def test_jev_from_profile_uses_only_external_absolute_path(workspace, monkeypatch, tmp_path):
+    # The workspace fixture supplies an offline tokenizer.
+    trusted_bin = tmp_path / "tools"
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "bin").mkdir()
+    ws = init_exomind_workspace(project, ExoMindProfile(project_name="Jev"))
+    ws.profile_path.write_text("project_name: Jev\njev:\n  enabled: true\n", encoding="utf-8")
+    ws = load_active_workspace(project)
+    trusted_bin.mkdir()
+    name = "jev.exe" if os.name == "nt" else "jev"
+    for folder in (project, project / "bin", trusted_bin):
+        launcher = folder / name
+        launcher.touch()
+        launcher.chmod(0o755)
+    monkeypatch.delenv("EXOMIND_JEV_ENABLED", raising=False)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PATH", os.pathsep.join(("", ".", "bin", str(project), str(project / "bin"))))
+    launches = []
+
+    def run(argv, **kwargs):
+        launches.append((argv, kwargs["cwd"]))
+        return subprocess.CompletedProcess(argv, 0, '{"key":{"present":true},"jev":{"reachable":true}}', "")
+
+    monkeypatch.setattr(jev.subprocess, "run", run)
+    assert ws.status()["jev"]["reason"] == "jev_not_installed"
+    assert not launches
+    monkeypatch.setenv("PATH", os.pathsep.join((os.environ["PATH"], str(trusted_bin))))
+    assert ws.status()["jev"]["reachable"] is True
+    assert launches == [([str((trusted_bin / name).resolve()), "doctor"], trusted_bin.resolve())]
+
+
+@pytest.mark.parametrize("install", ["hooks", "mcp"])
+@pytest.mark.parametrize("raw", [b"\xef\xbb\xbf[features]\nhooks =\n", b"\xff"])
+def test_invalid_codex_toml_prevents_config_writes(tmp_path, install, raw):
+    path = tmp_path / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="config.toml.*invalid TOML"):
+        if install == "hooks":
+            hooks.install_agent_hooks(tmp_path, agent="codex", mcp=True)
+        else:
+            hooks.install_mcp_config(tmp_path, targets=("cursor", "codex"))
+    assert path.read_bytes() == raw
+    assert not any((tmp_path / target).exists() for target in (
+        ".codex/hooks.json", "AGENTS.md", ".cursor/mcp.json", ".mcp.json",
+    ))
+
+
+def test_codex_install_accepts_bom_and_preserves_unmarked_mcp(tmp_path):
+    path = tmp_path / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_text(
+        '[features]\nhooks = false\nunified_exec = true\n'
+        '[mcp_servers.exomind]\ncommand = "user-launcher"\nargs = ["mcp"]\n',
+        encoding="utf-8-sig",
+    )
+    for _ in range(2):
+        hooks.install_agent_hooks(tmp_path, agent="codex", mcp=True)
+    installed = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    assert installed["features"] == {"hooks": True, "unified_exec": True}
+    assert installed["mcp_servers"] == {"exomind": {"command": "user-launcher", "args": ["mcp"]}}
+
+
+@pytest.mark.parametrize("assignment", [
+    "GITHUB_TOKEN: literalvalue",
+    "JWT_SECRET=plainvalue",
+    "openaiApiKey=value:with:colons",
+    "SUPABASE_SERVICE_ROLE_KEY=opaquevalue",
+    "customPrivateKey='some opaque value'",
+    r'\"SPECIAL_PASSWORD\": \"spaced:value 123\"',
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.someSignature",
+    "xapp-1-A1234567890-1234567890",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nopaque content\n-----END PGP PRIVATE KEY BLOCK-----",
+])
+def test_redacts_new_secret_formats(assignment):
+    result, count = portable.redact_secrets(assignment)
+    assert count == 1 and "[REDACTED]" in result and assignment not in result
+    assert portable.redact_secrets(result) == (result, 0)
+    prose = "token: the word\npassword reset flow\npassword: required field"
+    assert portable.redact_secrets(prose) == (prose, 0)
+
+
+def test_extended_redaction_is_linear():
+    for hostile in ("custom_secret-" * 16000, r'\"customSecret\": ' * 12000,
+                    "-----BEGIN PGP PRIVATE KEY BLOCK-----" * 5500):
+        start = time.perf_counter()
+        portable.redact_secrets(hostile)
+        assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize("harness", [None, "codex"])
+def test_session_end_timeout_exit_status_and_pending_file(workspace, capsys, monkeypatch, harness):
+    monkeypatch.setattr(locking, "_timeout_s", 0)
+    monkeypatch.setattr(locking, "_try_lock", lambda _: False)
+    argv = ["hook", "session-end", "--dir", str(workspace.project_root), "--summary", "Keep the handoff"]
+    if harness:
+        argv.extend(("--harness", harness))
+    out = []
+    result = main(argv, output_fn=out.append, stdin_text="{}")
+    assert (result == 0) == bool(harness)
+    if harness:
+        assert list(map(json.loads, out)) == [{}]
+    pending, = (workspace.workspace_dir / "session-state/pending").glob("*.json")
+    assert json.loads(pending.read_text(encoding="utf-8"))["summary"] == "Keep the handoff"
+    assert str(pending.resolve()) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("failure", [
+    {"exit_code": 1}, {"tool_response": {"exitCode": "1"}}, {"tool_response": {"success": False}},
+    {"tool_response": {"interrupted": True}}, {"hook_event_name": "PostToolUseFailure"},
+    {"tool_response": "Process exited with code 1\nMemory is busy."},
+])
+def test_failed_shell_command_does_not_mark_receipt(workspace, failure):
+    payload = {
+        "session_id": "receipt", "tool_name": "Bash",
+        "tool_input": {"command": "exomind hook session-end --summary 'Work done'"},
+    }
+    hooks.run_post_tool(workspace, stdin_payload={**payload, **failure})
+    assert hooks.read_session_state(workspace, "receipt").get("last_receipt_at") is None
+    hooks.run_post_tool(workspace, stdin_payload={**payload, "tool_response": {"exitCode": 0}})
+    assert hooks.read_session_state(workspace, "receipt")["last_receipt_at"] is not None
+
+
+def test_reconcile_skips_lock_when_unchanged_and_rechecks_after_wait(workspace, monkeypatch):
+    doctor.reconcile_markdown_if_changed(workspace)
+    key = f"md_reconcile_sig:{workspace.dialogue_id}"
+    calls = []
+
+    class ConcurrentReconcile:
+        def __init__(self, path):
+            calls.append(path)
+
+        def __enter__(self):
+            workspace.sqlite_store.set_meta({key: doctor._markdown_state_signature(workspace)})
+
+        def __exit__(self, *exc):
+            pass
+
+    monkeypatch.setattr(doctor, "vault_lock", ConcurrentReconcile)
+    assert doctor.reconcile_markdown_if_changed(workspace) is None
+    assert calls == []
+    with workspace.rules_path.open("a", encoding="utf-8") as stream:
+        stream.write("\n")
+    assert doctor.reconcile_markdown_if_changed(workspace) is None
+    assert calls == [workspace.workspace_dir]
+
+
+@pytest.mark.parametrize("launcher_kind", ["symlink", "shim", "legacy-opencode"])
+def test_doctor_probes_off_path_launcher_workspace_alias_and_hook_flags(tmp_path, monkeypatch, launcher_kind):
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    scripts = tmp_path / "installation"
+    scripts.mkdir()
+    python = scripts / ("python.exe" if os.name == "nt" else "python")
+    python.touch()
+    monkeypatch.setattr(sys, "executable", str(python))
+    name = "exomind.exe" if os.name == "nt" else "exomind"
+    installed = scripts / name
+    installed.touch()
+    installed.chmod(0o755)
+    if launcher_kind == "legacy-opencode":
+        plugin = root / ".opencode/plugins/exomind.js"
+        plugin.parent.mkdir(parents=True)
+        plugin.write_text('const EXOMIND_BIN = process.env.EXOMIND_BIN || "exomind";\n', encoding="utf-8")
+    else:
+        bin_dir = Path.home() / ".local/bin"
+        bin_dir.mkdir(parents=True)
+        launcher = bin_dir / name
+        if launcher_kind == "symlink":
+            _symlink(launcher, installed)
+        else:
+            launcher.touch()
+            launcher.chmod(0o755)
+        alias = tmp_path / "workspace alias"
+        _symlink(alias, root, directory=True)
+        _write_mcp(root, str(launcher), ["mcp", "--project", "demo", "--dir", str(alias)])
+        config = root / ".codex/hooks.json"
+        config.parent.mkdir()
+        command = f'"{launcher}" hook session-start --harness opencode --json --dir "{alias}" --budget 200 --project demo'
+        config.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"command": command}]}]}}), encoding="utf-8")
+
+    launches = []
+
+    def run(argv, **kwargs):
+        launches.append(argv)
+        stdout = "exomind"
+        if "input" in kwargs:
+            stdout = '{"id":1,"result":{"serverInfo":{"name":"exomind"}}}\n{"id":2,"result":{}}'
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    monkeypatch.setattr(doctor.subprocess, "run", run)
+    results = doctor._probe_executability(root)
+    assert len(results) == (1 if launcher_kind == "legacy-opencode" else 2)
+    assert all(result["ok"] for result in results)
+    assert all(argv[:4] == [str(python), "-P", "-m", "exomind"] for argv in launches)
+
+
+@pytest.mark.parametrize("escape", [False, True])
+def test_rollback_shared_vault_checks_resolved_destinations(tmp_path, escape):
+    root = tmp_path / "project"
+    shared = tmp_path / "shared"
+    root.mkdir()
+    shared.mkdir()
+    _symlink(root / ".exomind", shared, directory=True)
+    profile = shared / "demo/profile.yaml"
+    profile.parent.mkdir()
+    profile.write_text("before", encoding="utf-8")
+    updater.create_backup_snapshot(root, from_package_version="1.0.0", from_schema_version=1)
+    profile.write_text("after", encoding="utf-8")
+    if escape:
+        external = tmp_path / "profile.yaml"
+        external.write_text("untouched", encoding="utf-8")
+        profile.unlink()
+        _symlink(profile, external)
+        with pytest.raises(ValueError, match="Refusing"):
+            updater.run_rollback(root)
+        assert external.read_text(encoding="utf-8") == "untouched"
+    else:
+        assert updater.run_rollback(root)["restored_files"] == [".exomind/demo/profile.yaml"]
+        assert profile.read_text(encoding="utf-8") == "before"
+
+
+def test_tokenless_http_accepts_origin_aliases_wildcard_and_json_media(request_status):
+    headers = {"Host": "localhost:8765", "Origin": "HTTP://[::1]:8765"}
+    for media_type in ("application/json-rpc", "Application/Vnd.Exomind+JSON; charset=utf-8"):
+        assert request_status("POST", "/v1/recall", {**headers, "Content-Type": media_type}) == 200
+    for media_type in ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data"):
+        assert request_status("POST", "/v1/recall", {**headers, "Content-Type": media_type}) == 415
+    assert request_status("GET", "/v1/status", {**headers, "Origin": "https://external.test"}, origins=("*",)) == 200
+    assert request_status("GET", "/v1/status", {**headers, "Origin": "null"}, origins=("*",)) == 403
+    assert request_status("GET", "/v1/status", {**headers, "Host": "external.test:8765"}, origins=("*",)) == 403
+    assert request_status("GET", "/v1/status", {**headers, "Origin": "HTTPS://ALLOWED.TEST"},
+                          origins=("https://allowed.test",)) == 200
+
+
+@pytest.mark.parametrize(("agent", "relative", "field"), [
+    ("claude", ".claude/settings.json", "hooks"), ("codex", ".codex/hooks.json", "hooks"),
+    ("antigravity", ".agents/hooks.json", "exomind"),
+])
+def test_hook_install_accepts_null_and_preserves_unmanaged_events(tmp_path, agent, relative, field):
+    path = tmp_path / relative
+    path.parent.mkdir()
+    unmanaged = {"FutureEvent": {"custom": True}}
+    for events in (None, unmanaged):
+        path.write_text(json.dumps({field: events}), encoding="utf-8")
+        hooks.install_agent_hooks(tmp_path, agent=agent)
+        installed = json.loads(path.read_text(encoding="utf-8"))[field]
+        assert installed["SessionStart"]
+        if events:
+            assert installed["FutureEvent"] == unmanaged["FutureEvent"]
+
+
+def test_workspace_loads_active_json_with_bom(workspace):
+    active = workspace.workspace_dir.parent / "active.json"
+    active.write_text(json.dumps({"active_project": workspace.dialogue_id}), encoding="utf-8-sig")
+    assert load_active_workspace(workspace.project_root, connect_db=False).dialogue_id == workspace.dialogue_id
+
+
+@pytest.mark.parametrize("command", [["sync"], ["doctor", "--fix"]])
+def test_cli_prints_refused_auto_export(workspace, command):
+    workspace.profile.export_path = ".codex/context.md"
+    workspace._save_profile()
+    out = []
+    main([*command, "--dir", str(workspace.project_root)], output_fn=out.append)
+    assert "Refused profile export_path" in "\n".join(out)
+    assert not (workspace.project_root / ".codex/context.md").exists()

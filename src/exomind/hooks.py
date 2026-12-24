@@ -4097,6 +4097,21 @@ _SHELL_RECEIPT_RE = re.compile(
 
 def detect_receipt_write(payload: dict[str, Any]) -> bool:
     """True when a PostToolUse payload recorded a handoff (MCP exomind_session_end/receipt or shell CLI)."""
+    if payload.get("hook_event_name") == "PostToolUseFailure":
+        return False
+    for result in (payload, payload.get("tool_response"), payload.get("toolResponse"), payload.get("tool_result")):
+        if isinstance(result, str):
+            exit_code = re.search(r"(?mi)^(?:exit code:\s*|process exited with code )(-?\d+)\b", result)
+            if exit_code and exit_code[1] != "0":
+                return False
+        if not isinstance(result, dict):
+            continue
+        if any(result.get(key) for key in ("error", "isError", "is_error", "interrupted")):
+            return False
+        if result.get("success") is False or str(result.get("status", "")).lower() in {"failed", "error", "failure"}:
+            return False
+        if any(result.get(key) not in (None, 0, "0") for key in ("exit_code", "exitCode", "exit_status", "returncode")):
+            return False
     tool_name = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
     if "exomind_session_end" in tool_name or "exomind_receipt" in tool_name:
         return True
@@ -4322,13 +4337,17 @@ def _read_install_json(path: Path, field: str) -> dict[str, Any]:
         raise ValueError(f"{path}: invalid JSON ({exc})") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object")
+    if data.get(field) is None:
+        data.pop(field, None)
     if field in data and not isinstance(data[field], dict):
         raise ValueError(f"{path}: expected '{field}' to be an object")
     return data
 
 
-def _validate_hook_events(path: Path, events: dict[str, Any]) -> None:
+def _validate_hook_events(path: Path, events: dict[str, Any], managed: set[str]) -> None:
     for event, entries in events.items():
+        if event not in managed:
+            continue
         if not isinstance(entries, list):
             raise ValueError(f"{path}: expected '{event}' to be an array of hooks")
         for entry in entries:
@@ -4364,7 +4383,7 @@ def _upsert_hooks_json(
     existed = path.exists()
     data = _read_install_json(path, "hooks")
     hooks = data.setdefault("hooks", {})
-    _validate_hook_events(path, hooks)
+    _validate_hook_events(path, hooks, {event[0] for event in events})
 
     def _upsert_event(event_name: str, cmd: str, matcher: str = "", handler_if: str | None = None) -> None:
         entries = hooks.setdefault(event_name, [])
@@ -4395,6 +4414,23 @@ def _upsert_hooks_json(
     return "updated" if existed else "configured"
 
 
+def _parse_install_toml(path: Path, text: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{path}: invalid TOML ({exc})") from exc
+
+
+def _read_install_toml(path: Path) -> tuple[str, dict[str, Any]]:
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except FileNotFoundError:
+        return "", {}
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path}: invalid TOML encoding ({exc})") from exc
+    return text, _parse_install_toml(path, text)
+
+
 def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
     """Idempotently ensure ``[features]`` has ``hooks = true`` in ``.codex/config.toml`` without clobbering other keys or sections."""
     toml_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4402,23 +4438,29 @@ def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
         toml_path.write_text("[features]\nhooks = true\n", encoding="utf-8")
         return "configured"
 
-    existing = toml_path.read_bytes().decode("utf-8")
-    feat_match = re.search(r"(?m)^\[features\][ \t]*(?:#[^\r\n]*)?(?=\r?$)", existing)
+    existing, parsed = _read_install_toml(toml_path)
+    features = parsed.get("features")
+    if isinstance(features, dict) and features.get("hooks") is True:
+        toml_path.write_bytes(existing.encode("utf-8"))
+        return "updated"
+    feat_match = re.search(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?(?=\r?$)""", existing)
     if not feat_match:
         if not existing.strip():
             toml_path.write_text("[features]\nhooks = true\n", encoding="utf-8")
             return "updated"
         nl = "\r\n" if "\r\n" in existing else "\n"
         sep = nl if existing.endswith(("\n", "\r\n")) else f"{nl}{nl}"
-        toml_path.write_bytes(f"{existing}{sep}[features]{nl}hooks = true{nl}".encode("utf-8"))
+        updated = f"{existing}{sep}[features]{nl}hooks = true{nl}"
+        _parse_install_toml(toml_path, updated)
+        toml_path.write_bytes(updated.encode("utf-8"))
         return "updated"
 
     body_start = feat_match.end()
-    next_tbl = re.search(r"(?m)^\[", existing[body_start:])
+    next_tbl = re.search(r"(?m)^[ \t]*\[", existing[body_start:])
     body_end = body_start + next_tbl.start() if next_tbl else len(existing)
     section_body = existing[body_start:body_end]
 
-    hooks_re = re.compile(r"(?m)^([ \t]*hooks[ \t]*=[ \t]*)([^\r\n#]*?)([ \t]*(?:#[^\r\n]*)?)(\r?)$")
+    hooks_re = re.compile(r"""(?m)^([ \t]*(?:hooks|"hooks"|'hooks')[ \t]*=[ \t]*)([^\r\n#]*?)([ \t]*(?:#[^\r\n]*)?)(\r?)$""")
     if hooks_re.search(section_body):
         new_body = hooks_re.sub(r"\g<1>true\3\4", section_body, count=1)
     elif section_body.startswith("\r\n"):
@@ -4435,6 +4477,9 @@ def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
     updated = existing[:body_start] + new_body + existing[body_end:]
     if not updated.endswith(("\n", "\r\n")):
         updated += "\r\n" if "\r\n" in existing else "\n"
+    new_features = _parse_install_toml(toml_path, updated).get("features")
+    if not isinstance(new_features, dict) or new_features.get("hooks") is not True:
+        raise ValueError(f"{toml_path}: could not set features.hooks")
     toml_path.write_bytes(updated.encode("utf-8"))
     return "updated"
 
@@ -5160,7 +5205,7 @@ def _install_antigravity_hooks(
 ) -> list[dict[str, str]]:
     hooks_path = base_dir / ".agents" / "hooks.json"
     data = _read_install_json(hooks_path, "exomind")
-    _validate_hook_events(hooks_path, data.get("exomind", {}))
+    _validate_hook_events(hooks_path, data.get("exomind", {}), {"SessionStart", "PreInvocation", "PostToolUse", "Stop"})
 
     skill_path = base_dir / ".agents" / "skills" / "exomind" / "SKILL.md"
     skill_path.parent.mkdir(parents=True, exist_ok=True)
@@ -5178,6 +5223,7 @@ def _install_antigravity_hooks(
     ag_timeout = _platform_hook_timeout("PreInvocation")
     existed = "exomind" in data
     data["exomind"] = {
+        **data.get("exomind", {}),
         "SessionStart": [
             {
                 "type": "command",
@@ -5265,15 +5311,23 @@ def _upsert_codex_mcp_toml(toml_path: Path, command: str, args: Sequence[str]) -
         "# exomind:mcp:end\n"
     )
     if toml_path.exists():
-        existing = toml_path.read_text(encoding="utf-8")
-        pattern = re.compile(r"# exomind:mcp:start.*?# exomind:mcp:end\n?", re.DOTALL)
+        existing, parsed = _read_install_toml(toml_path)
+        pattern = re.compile(r"(?ms)^# exomind:mcp:start[ \t]*\r?\n.*?^# exomind:mcp:end[ \t]*(?:\r?\n|$)")
         if pattern.search(existing):
-            updated = pattern.sub(lambda _: block, existing)
-            toml_path.write_text(updated, encoding="utf-8")
-            return "updated"
-        sep = "\n" if existing.endswith("\n") or not existing else "\n\n"
-        toml_path.write_text(existing + sep + block, encoding="utf-8")
+            updated = pattern.sub(lambda _: block, existing, count=1)
+        else:
+            servers = parsed.get("mcp_servers")
+            if isinstance(servers, dict) and "exomind" in servers:
+                return "unchanged"
+            sep = "\n" if existing.endswith("\n") or not existing else "\n\n"
+            updated = existing + sep + block
+        servers = _parse_install_toml(toml_path, updated).get("mcp_servers")
+        server = servers.get("exomind") if isinstance(servers, dict) else None
+        if not isinstance(server, dict) or server.get("command") != command or server.get("args") != list(args):
+            raise ValueError(f"{toml_path}: could not set mcp_servers.exomind")
+        toml_path.write_bytes(updated.encode("utf-8"))
         return "updated"
+    _parse_install_toml(toml_path, block)
     toml_path.write_text(block, encoding="utf-8")
     return "configured"
 
@@ -5352,6 +5406,11 @@ def install_mcp_config(
             raise ValueError(f"{path}: expected MCP server entries to be objects")
 
     installed: list[dict[str, str]] = []
+    codex_config = None
+    if "codex" in targets or "all" in targets:
+        codex_toml = root / ".codex" / "config.toml"
+        st = _upsert_codex_mcp_toml(codex_toml, *command_for(codex_toml))
+        codex_config = {"agent": "codex-mcp", "file": str(codex_toml), "status": st}
     for cfg_path, data in configs:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         servers = data.setdefault("mcpServers", {})
@@ -5367,10 +5426,8 @@ def install_mcp_config(
             }
         )
 
-    if "codex" in targets or "all" in targets:
-        codex_toml = root / ".codex" / "config.toml"
-        st = _upsert_codex_mcp_toml(codex_toml, *command_for(codex_toml))
-        installed.append({"agent": "codex-mcp", "file": str(codex_toml), "status": st})
+    if codex_config is not None:
+        installed.append(codex_config)
 
     return installed
 
@@ -5403,6 +5460,9 @@ def install_agent_hooks(
     else:
         targets = [agent]
         effective_agent = agent
+
+    if "codex" in targets:
+        _read_install_toml(root / ".codex" / "config.toml")
 
     installers = {
         "claude": _install_claude_hooks,
@@ -5720,7 +5780,7 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                         if not isinstance(h, dict):
                             continue
                         cmd = str(h.get("command") or "").strip()
-                        if "exomind hook" in cmd and cmd not in seen_cmds:
+                        if re.search(r"""(?i)\bexomind(?:\.exe|\.cmd|\.bat)?["']?\s+hook\b""", cmd) and cmd not in seen_cmds:
                             seen_cmds.add(cmd)
                             exe = _extract_executable_from_cmd(cmd)
                             is_module = " -m exomind" in cmd
@@ -5829,7 +5889,7 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                         if not isinstance(h, dict):
                             continue
                         cmd = str(h.get("command") or "").strip()
-                        if "exomind hook" in cmd and cmd not in seen_ag_cmds:
+                        if re.search(r"""(?i)\bexomind(?:\.exe|\.cmd|\.bat)?["']?\s+hook\b""", cmd) and cmd not in seen_ag_cmds:
                             seen_ag_cmds.add(cmd)
                             exe = _extract_executable_from_cmd(cmd)
                             is_module = " -m exomind" in cmd

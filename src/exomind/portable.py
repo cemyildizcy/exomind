@@ -30,7 +30,8 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # 4. Google API keys
     (re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b"), "[REDACTED]"),
     # 5. Slack tokens
-    (re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{10,}\b"), "[REDACTED]"),
+    (re.compile(r"\b(?:xox[baprs]|xapp)-[0-9A-Za-z\-]{10,}\b"), "[REDACTED]"),
+    (re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![\w-])"), "[REDACTED]"),
     # Other providers: Stripe, AWS, GitLab, npm, Hugging Face, PyPI
     (re.compile(r"\b(?:sk|rk|whsec)_(?:live_|test_)?[A-Za-z0-9]{16,}\b"), "[REDACTED]"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED]"),
@@ -45,29 +46,21 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # PEM private keys (complete, or cut off after the first key lines)
     (
         re.compile(
-            r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----"
-            r"(?:(?:(?!-----BEGIN).)*?-----END [A-Z ]{0,30}PRIVATE KEY-----|\s*[A-Za-z0-9+/=]{40,}[A-Za-z0-9+/=\s]*)",
+            r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
+            r"(?:(?:(?!-----BEGIN).)*?-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
+            r"|\s*[A-Za-z0-9+/=]{40,}[A-Za-z0-9+/=\s]*)",
             re.DOTALL,
         ),
         "[REDACTED]",
     ),
-    # 6. Generic key/secret/token assignments, also behind a prefix (STRIPE_API_KEY=...)
-    (
-        re.compile(
-            r'(?i)(?<![A-Za-z0-9])(api[_-]?key|secret[_-]?access[_-]?key|secret[_-]?key|client[_-]?secret|'
-            r'access[_-]?token|auth[_-]?token|refresh[_-]?token|exomind_http_token|password)'
-            r'["\']?\s*([:=])\s*["\']?([A-Za-z0-9_\-./+=]{12,})["\']?'
-        ),
-        r"\1\2[REDACTED]",
-    ),
-    # Passwords with punctuation or fewer characters; a digit or symbol keeps "password: required" readable
-    (
-        re.compile(
-            r"""(?i)(?<![A-Za-z0-9])(password|passwd)["']?\s*([:=])\s*["']?"""
-            r"""(?!\[REDACTED)(?=[^\s"']{0,128}[0-9!@#$%^&*])[^\s"']{6,128}["']?"""
-        ),
-        r"\1\2[REDACTED]",
-    ),
+)
+
+# Only try at the start of a name so hostile identifier runs are scanned once.
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"""(?i)(?<![\w.-])(?P<label>(?P<name>[\w.-]*(?:token|secret|api[ _-]?key|password|passwd|private[ _-]?key|"""
+    r"""secret[ _-]?(?:access[ _-]?)?key|service[ _-]?role[ _-]?key))(?:\\?["'])?[ \t]*"""
+    r"""(?P<separator>[:=])[ \t]*)"""
+    r"""(?:(?P<quote>\\?["'])(?P<quoted>[^\r\n]*?)(?P=quote)|(?P<bare>[^\s"'\\,;<>]+))"""
 )
 
 _HR_RE = re.compile(r"^(?:[-*_]\s*){3,}$")
@@ -89,6 +82,24 @@ def redact_secrets(text: str) -> tuple[str, int]:
     for pattern, repl in _REDACT_PATTERNS:
         out, count = pattern.subn(repl, out)
         total += count
+
+    def redact_assignment(match: re.Match[str]) -> str:
+        nonlocal total
+        quote = match["quote"] or ""
+        value = match["quoted"] if quote else match["bare"]
+        if not value or value == "[REDACTED]":
+            return match[0]
+        bare_word = value.rstrip(".,:!?")
+        if not quote and match["separator"] == ":" and match["name"].lower() in {
+            "token", "secret", "password", "passwd", "api key", "private key",
+        } and (
+            len(bare_word) < 6 or not any(c.isdigit() or c in "_-./+=:!@#$%^&*" for c in bare_word)
+        ):
+            return match[0]
+        total += 1
+        return f"{match['label']}{quote}[REDACTED]{quote}"
+
+    out = _SECRET_ASSIGNMENT_RE.sub(redact_assignment, out)
     return out, total
 
 
@@ -332,11 +343,14 @@ def _protected_export_path(relative_path: Path) -> bool:
 def resolve_export_path(ws: ExoMindWorkspace) -> Path | None:
     """Resolve auto-export path from ``EXOMIND_EXPORT_PATH`` env var or ``profile.yaml`` ``export_path``."""
     env_path = os.environ.get("EXOMIND_EXPORT_PATH", "").strip()
-    raw = env_path or str(getattr(ws.profile, "export_path", "") or "").strip()
-    if not raw:
+    raw = env_path or str(getattr(ws.profile, "export_path", "") or "")
+    if not raw.strip():
         return None
     try:
-        path = Path(raw).expanduser()
+        configured_path = Path(raw)
+        if not env_path and any(part.endswith((" ", ".")) for part in configured_path.parts):
+            raise ValueError("Trailing space or dot in export_path")
+        path = configured_path.expanduser()
         if not path.is_absolute():
             path = ws.project_root / path
         if env_path:
@@ -348,6 +362,7 @@ def resolve_export_path(ws: ExoMindWorkspace) -> Path | None:
         if (
             path.suffix.lower() in {".md", ".json"}
             and target.suffix.lower() in {".md", ".json"}
+            and not any(part.endswith((" ", ".")) for part in relative.parts)
             and not _protected_export_path(relative)
             and not any(
                 lexical.is_relative_to(root) and _protected_export_path(lexical.relative_to(root))

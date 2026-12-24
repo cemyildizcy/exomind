@@ -135,8 +135,11 @@ def _card_plain_text(card: Any) -> str:
 
 def _resolve_explicit_file(path: Path, root: Path) -> Path | None:
     """Accept a file the user named outside ``root``; a path inside it must not lead out through a symlink."""
-    if Path(os.path.abspath(path)).is_relative_to(root):
-        return resolve_file_in_root(path, root)
+    absolute = Path(os.path.abspath(path))
+    lexical_root = Path(os.path.abspath(root))
+    resolved_root = root.resolve()
+    if absolute.is_relative_to(lexical_root) or absolute.is_relative_to(resolved_root):
+        return resolve_file_in_root(path, resolved_root)
     return path.resolve() if path.is_file() else None
 
 
@@ -155,7 +158,8 @@ def import_existing_rules(
     """
     if rule_token_cap is None:
         rule_token_cap = resolve_rule_lane_tokens(ws.profile)
-    root = Path(base_dir).resolve() if base_dir is not None else ws.project_root.resolve()
+    base = Path(base_dir) if base_dir is not None else ws.project_root
+    root = base.resolve()
     counter = TiktokenCounter()
 
     target_files: list[Path] = []
@@ -166,7 +170,7 @@ def import_existing_rules(
             p = Path(raw_p)
             if not p.is_absolute():
                 p = root / p
-            res_p = _resolve_explicit_file(p, root)
+            res_p = _resolve_explicit_file(p, base)
             if res_p is None:
                 missing_files.append(str(raw_p))
                 continue
@@ -196,7 +200,7 @@ def import_existing_rules(
     candidates: list[tuple[str, str]] = []  # (item_text, source_label)
 
     for fp in target_files:
-        resolved = _resolve_explicit_file(fp, root) if files else resolve_file_in_root(fp, root)
+        resolved = _resolve_explicit_file(fp, base) if files else resolve_file_in_root(fp, root)
         if resolved is None:
             continue
         raw_text = resolved.read_text(encoding="utf-8", errors="replace")

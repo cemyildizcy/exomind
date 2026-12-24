@@ -9,6 +9,7 @@ from typing import Any
 
 from exomind.locking import write_text_atomic
 from exomind.contracts import MemoryCard, MemoryTier, RuleProposition
+from exomind.vault_index import resolve_workspace_path
 
 _FRONTMATTER_DELIM = "---"
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -126,8 +127,11 @@ class MarkdownCardStore:
     ``card_<project>_t<N>`` id minted independently on two machines.
     """
 
-    def __init__(self, cards_dir: Path | str, *, guard_card_ids: bool = False) -> None:
+    def __init__(
+        self, cards_dir: Path | str, *, guard_card_ids: bool = False, project_root: Path | None = None,
+    ) -> None:
         self.cards_dir = Path(cards_dir)
+        self.project_root = project_root
         self.cards_dir.mkdir(parents=True, exist_ok=True)
         self.guard_card_ids = guard_card_ids
 
@@ -136,6 +140,7 @@ class MarkdownCardStore:
 
     def save_card(self, card: MemoryCard) -> Path:
         path = self._card_path(card.dialogue_id, card.card_id)
+        self._resolve_path(path)
         if self.guard_card_ids and path.exists():
             try:
                 existing = self.load_path(path)
@@ -154,8 +159,16 @@ class MarkdownCardStore:
         write_text_atomic(path, content)
         return path
 
+    def _resolve_path(self, path: Path) -> Path:
+        if self.project_root is None:
+            return path
+        target = resolve_workspace_path(path, self.project_root)
+        if target is None:
+            raise ValueError(f"Refusing card path outside the project or .exomind: {path}")
+        return target
+
     def load_path(self, path: Path) -> MemoryCard:
-        raw = path.read_text(encoding="utf-8")
+        raw = self._resolve_path(path).read_text(encoding="utf-8")
         if not raw.startswith(f"{_FRONTMATTER_DELIM}\n"):
             raise ValueError(f"Invalid Markdown card frontmatter in {path}")
         parts = raw.split(f"\n{_FRONTMATTER_DELIM}\n", maxsplit=1)
@@ -176,22 +189,24 @@ class MarkdownCardStore:
         return self.load_path(path)
 
     def load_dialogue_cards(self, dialogue_id: str) -> list[MemoryCard]:
-        d_dir = self.cards_dir / _dialogue_folder(dialogue_id)
-        if not d_dir.exists():
-            return []
-        cards = [self.load_path(p) for p in sorted(d_dir.glob("*.md"))]
+        cards = [self.load_path(p) for p in self.list_card_paths(dialogue_id)]
         cards.sort(key=lambda c: (c.created_ts_hours, c.card_id))
         return cards
 
     def delete_card(self, dialogue_id: str, card_id: str) -> bool:
         path = self._card_path(dialogue_id, card_id)
+        self._resolve_path(path)
         if path.exists():
             path.unlink()
             return True
         return False
 
     def list_card_paths(self, dialogue_id: str | None = None) -> list[Path]:
-        if dialogue_id is not None:
-            d_dir = self.cards_dir / _dialogue_folder(dialogue_id)
-            return sorted(d_dir.glob("*.md")) if d_dir.exists() else []
-        return sorted(self.cards_dir.glob("*/*.md"))
+        self._resolve_path(self.cards_dir)
+        folders = (self.cards_dir / _dialogue_folder(dialogue_id),) if dialogue_id is not None else self.cards_dir.glob("*")
+        if self.project_root is None:
+            return sorted(path for folder in folders for path in folder.glob("*.md"))
+        return sorted(
+            path for folder in folders if resolve_workspace_path(folder, self.project_root) is not None
+            for path in folder.glob("*.md") if resolve_workspace_path(path, self.project_root) is not None
+        )
