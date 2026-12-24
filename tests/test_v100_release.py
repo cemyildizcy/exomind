@@ -86,8 +86,8 @@ def test_lock_is_reentrant_excludes_threads_and_survives_a_killed_holder(tmp_pat
     p.start()
     assert ready.wait(30)
     start = time.monotonic()
-    with vault_lock(tmp_path, timeout=0.3) as lk:  # busy: goes on without the lock instead of hanging
-        assert lk._state.fh is None
+    with pytest.raises(locking.VaultLockTimeout), vault_lock(tmp_path, timeout=0.3):
+        pytest.fail("Entered while another process held the lock")
     assert time.monotonic() - start < 5
     p.kill()
     p.join(10)
@@ -210,8 +210,8 @@ def test_hook_waits_share_one_budget(tmp_path: Path) -> None:
         locking.set_total_wait_budget(0.5)
         start = time.monotonic()
         for _ in range(6):
-            with vault_lock(tmp_path):
-                pass
+            with pytest.raises(locking.VaultLockTimeout), vault_lock(tmp_path):
+                pytest.fail("Entered while another process held the lock")
         assert time.monotonic() - start < 2
     finally:
         locking.set_total_wait_budget(None)
@@ -223,8 +223,11 @@ def _is_free(workspace_dir: Path) -> bool:
     got: list[bool] = []
 
     def probe() -> None:
-        with vault_lock(workspace_dir, timeout=0.05) as lk:
-            got.append(lk._entered)
+        try:
+            with vault_lock(workspace_dir, timeout=0.05):
+                got.append(True)
+        except locking.VaultLockTimeout:
+            got.append(False)
 
     t = threading.Thread(target=probe)
     t.start()

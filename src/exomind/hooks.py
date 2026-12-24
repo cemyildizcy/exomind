@@ -15,6 +15,7 @@ import stat
 import sys
 import tempfile
 import time
+import tomllib
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1872,7 +1873,7 @@ def parse_hook_stdin(raw_stdin: str | None) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
+def extract_from_transcript(transcript_path: Path | str, *, redact: bool = False) -> dict[str, Any]:
     """Extract a concise summary and touched file paths from a Claude Code / Codex JSONL or JSON transcript."""
     path = Path(transcript_path)
     if not path.exists() or not path.is_file():
@@ -1909,6 +1910,13 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
     user_topics: list[str] = []
     assistant_texts: list[str] = []
 
+    def redact_text(text: str) -> str:
+        if redact:
+            from exomind.portable import redact_secrets
+
+            return redact_secrets(text)[0]
+        return text
+
     def _extract_text_and_files(content: Any) -> str:
         if isinstance(content, str):
             return content.strip()
@@ -1925,7 +1933,7 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
                         inp = block["input"]
                         mem = detect_memory_write({"tool_name": block.get("name") or "", "tool_input": inp})
                         if mem is not None:
-                            memory_writes.append(mem[:100] or "memory card")
+                            memory_writes.append(redact_text(mem)[:100] or "memory card")
                         tname = str(block.get("name") or "").strip().lower()
                         if tname and tname not in _EDIT_TOOL_NAMES:
                             continue  # N6: Read/Grep/Glob paths are not edits and never become Refs
@@ -1954,7 +1962,7 @@ def extract_from_transcript(transcript_path: Path | str) -> dict[str, Any]:
         txt = _extract_text_and_files(content)
         if not txt:
             continue
-        txt = _SYSTEM_REMINDER_BLOCK_RE.sub(" ", txt)
+        txt = redact_text(_SYSTEM_REMINDER_BLOCK_RE.sub(" ", txt))
         compact = re.sub(r"\s+", " ", txt).strip()
         if not compact or _TOOL_LOADED_RE.match(compact):
             continue
@@ -2743,6 +2751,8 @@ def run_session_end(
     user-authored summary, performs quiet lifecycle finalization without polluting ``Last-Session.md``,
     ``daily/``, or ``receipts/``.
     """
+    from exomind.portable import redact_secrets
+
     payload = strip_private_payload(stdin_payload or {})
     if payload.get("stop_hook_active") is True:
         return {
@@ -2779,7 +2789,8 @@ def run_session_end(
         or any(d.strip() for d in decisions)
         or any(f.strip() for f in files)
     )
-    payload_summary = str(payload.get("summary") or "").strip()
+    payload_summary = redact_secrets(str(payload.get("summary") or "").strip())[0]
+    last_assistant_message = redact_secrets(str(payload.get("last_assistant_message") or "").strip())[0]
     is_passive_harness_end = (
         harness != "default"
         and not has_explicit_cli
@@ -2789,7 +2800,7 @@ def run_session_end(
     transcript_info: dict[str, Any] = {"summary": "", "files": []}
     tp = payload.get("transcript_path")
     if isinstance(tp, str) and tp.strip():
-        transcript_info = strip_private_payload(extract_from_transcript(tp.strip()))
+        transcript_info = strip_private_payload(extract_from_transcript(tp.strip(), redact=True))
     if is_passive_harness_end:
         sid_eff = raw_sid or "default"
         sstate = read_session_state(ws, sid_eff)
@@ -2810,7 +2821,7 @@ def run_session_end(
             and platform_val not in _UNATTENDED_PLATFORMS
             and not already_receipted
         ):
-            lam = str(payload.get("last_assistant_message") or "").strip()
+            lam = last_assistant_message
             cand = str(transcript_info.get("substantive_summary") or "").strip()
             if (
                 cand
@@ -2831,7 +2842,7 @@ def run_session_end(
             writes = list(
                 dict.fromkeys([*sstate.get("memory_writes", []), *transcript_info.get("memory_writes", [])])
             )
-            writes = [w for w in writes if w and not is_only_private(w)]
+            writes = [redact_secrets(w)[0] for w in writes if w and not is_only_private(w)]
             if writes:
                 stored = "; ".join(w[:60] for w in writes[:3]) + (f" (+{len(writes) - 3} more)" if len(writes) > 3 else "")
                 cand = (cand + f" | Stored memory: {stored}") if cand else f"{_MEMORY_ONLY_SUMMARY_PREFIX}{len(writes)} memory item(s): {stored}"
@@ -2869,7 +2880,7 @@ def run_session_end(
         (summary.strip() if isinstance(summary, str) else "")
         or passive_auto_summary
         or payload_summary
-        or str(payload.get("last_assistant_message") or "").strip()
+        or last_assistant_message
         or str(transcript_info.get("summary") or "").strip()
     )
     if not resolved_summary:
@@ -4086,6 +4097,21 @@ _SHELL_RECEIPT_RE = re.compile(
 
 def detect_receipt_write(payload: dict[str, Any]) -> bool:
     """True when a PostToolUse payload recorded a handoff (MCP exomind_session_end/receipt or shell CLI)."""
+    if payload.get("hook_event_name") == "PostToolUseFailure":
+        return False
+    for result in (payload, payload.get("tool_response"), payload.get("toolResponse"), payload.get("tool_result")):
+        if isinstance(result, str):
+            exit_code = re.search(r"(?mi)^(?:exit code:\s*|process exited with code )(-?\d+)\b", result)
+            if exit_code and exit_code[1] != "0":
+                return False
+        if not isinstance(result, dict):
+            continue
+        if any(result.get(key) for key in ("error", "isError", "is_error", "interrupted")):
+            return False
+        if result.get("success") is False or str(result.get("status", "")).lower() in {"failed", "error", "failure"}:
+            return False
+        if any(result.get(key) not in (None, 0, "0") for key in ("exit_code", "exitCode", "exit_status", "returncode")):
+            return False
     tool_name = str(payload.get("tool_name") or payload.get("toolName") or "").lower()
     if "exomind_session_end" in tool_name or "exomind_receipt" in tool_name:
         return True
@@ -4152,9 +4178,11 @@ def run_post_tool(
         mark_session_receipt_recorded(ws, sid if sid != "default" else None)
     mem_text = detect_memory_write(payload)
     if mem_text is not None:
+        from exomind.portable import redact_secrets
+
         sstate_m = read_session_state(ws, sid)
         writes = list(sstate_m.get("memory_writes", []))
-        writes.append(mem_text[:100] or "memory card")
+        writes.append(redact_secrets(mem_text)[0][:100] or "memory card")
         sstate_m["memory_writes"] = writes[-10:]
         sstate_m["dirty_since"] = time.time()
         write_session_state(ws, sid, sstate_m)
@@ -4292,6 +4320,42 @@ def _load_json_dict(path: Path) -> dict[str, Any]:
         return {}
 
 
+def _read_install_json(path: Path, field: str) -> dict[str, Any]:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return {}
+    if not raw:
+        return {}
+
+    def invalid_constant(value: str) -> None:
+        raise ValueError(f"unexpected constant {value}")
+
+    try:
+        data = json.loads(raw.decode("utf-8-sig"), parse_constant=invalid_constant)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(f"{path}: invalid JSON ({exc})") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    if data.get(field) is None:
+        data.pop(field, None)
+    if field in data and not isinstance(data[field], dict):
+        raise ValueError(f"{path}: expected '{field}' to be an object")
+    return data
+
+
+def _validate_hook_events(path: Path, events: dict[str, Any], managed: set[str]) -> None:
+    for event, entries in events.items():
+        if event not in managed:
+            continue
+        if not isinstance(entries, list):
+            raise ValueError(f"{path}: expected '{event}' to be an array of hooks")
+        for entry in entries:
+            handlers = entry.get("hooks", []) if isinstance(entry, dict) else None
+            if not isinstance(handlers, list) or not all(isinstance(h, dict) for h in handlers):
+                raise ValueError(f"{path}: invalid hook entry in '{event}'")
+
+
 def _platform_hook_timeout(event_name: str) -> int:
     """Platform-safe hook timeout: 10s for SessionEnd, 20s on Windows / 5s on POSIX for other events.
 
@@ -4316,29 +4380,16 @@ def _upsert_hooks_json(
     ``extra_handler_fields`` maps an event name to extra keys merged into ExoMind's handler for that
     event (e.g. Codex ``additionalContextLimit``); harnesses that do not know a key ignore it.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     existed = path.exists()
-    data = _load_json_dict(path)
-    hooks = data.get("hooks")
-    if not isinstance(hooks, dict):
-        hooks = {}
-        data["hooks"] = hooks
+    data = _read_install_json(path, "hooks")
+    hooks = data.setdefault("hooks", {})
+    _validate_hook_events(path, hooks, {event[0] for event in events})
 
     def _upsert_event(event_name: str, cmd: str, matcher: str = "", handler_if: str | None = None) -> None:
-        entries = hooks.get(event_name)
-        if not isinstance(entries, list):
-            entries = []
-            hooks[event_name] = entries
+        entries = hooks.setdefault(event_name, [])
         ev_timeout = (event_timeouts or {}).get(event_name, timeout)
         for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            sub_hooks = entry.get("hooks")
-            if not isinstance(sub_hooks, list):
-                continue
-            for h in sub_hooks:
-                if not isinstance(h, dict):
-                    continue
+            for h in entry.get("hooks", []):
                 if "exomind hook" in str(h.get("command", "")) and h.get("if") == handler_if:
                     h["type"] = "command"
                     h["command"] = cmd
@@ -4358,34 +4409,71 @@ def _upsert_hooks_json(
     for ev in events:
         event_name, cmd, matcher = ev[0], ev[1], ev[2]
         _upsert_event(event_name, cmd, matcher, ev[3] if len(ev) > 3 else None)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return "updated" if existed else "configured"
 
 
-def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
+def _parse_install_toml(path: Path, text: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{path}: invalid TOML ({exc})") from exc
+
+
+def _read_install_toml(path: Path) -> tuple[str, dict[str, Any]]:
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except FileNotFoundError:
+        return "", {}
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path}: invalid TOML encoding ({exc})") from exc
+    return text, _parse_install_toml(path, text)
+
+
+def _parse_edited_toml(path: Path, text: str, setting: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{path}: cannot edit this form of the file; add `{setting}` by hand and run again") from exc
+
+
+def _upsert_codex_features_hooks_toml(toml_path: Path, *, check_only: bool = False) -> str:
     """Idempotently ensure ``[features]`` has ``hooks = true`` in ``.codex/config.toml`` without clobbering other keys or sections."""
-    toml_path.parent.mkdir(parents=True, exist_ok=True)
     if not toml_path.exists():
+        if check_only:
+            return "configured"
+        toml_path.parent.mkdir(parents=True, exist_ok=True)
         toml_path.write_text("[features]\nhooks = true\n", encoding="utf-8")
         return "configured"
 
-    existing = toml_path.read_bytes().decode("utf-8")
-    feat_match = re.search(r"(?m)^\[features\][ \t]*(?:#[^\r\n]*)?(?=\r?$)", existing)
+    existing, parsed = _read_install_toml(toml_path)
+    features = parsed.get("features")
+    if isinstance(features, dict) and features.get("hooks") is True:
+        if not check_only:
+            toml_path.write_bytes(existing.encode("utf-8"))
+        return "updated"
+    feat_match = re.search(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?(?=\r?$)""", existing)
     if not feat_match:
         if not existing.strip():
+            if check_only:
+                return "updated"
             toml_path.write_text("[features]\nhooks = true\n", encoding="utf-8")
             return "updated"
         nl = "\r\n" if "\r\n" in existing else "\n"
         sep = nl if existing.endswith(("\n", "\r\n")) else f"{nl}{nl}"
-        toml_path.write_bytes(f"{existing}{sep}[features]{nl}hooks = true{nl}".encode("utf-8"))
+        updated = f"{existing}{sep}[features]{nl}hooks = true{nl}"
+        _parse_edited_toml(toml_path, updated, "features.hooks = true")
+        if not check_only:
+            toml_path.write_bytes(updated.encode("utf-8"))
         return "updated"
 
     body_start = feat_match.end()
-    next_tbl = re.search(r"(?m)^\[", existing[body_start:])
+    next_tbl = re.search(r"(?m)^[ \t]*\[", existing[body_start:])
     body_end = body_start + next_tbl.start() if next_tbl else len(existing)
     section_body = existing[body_start:body_end]
 
-    hooks_re = re.compile(r"(?m)^([ \t]*hooks[ \t]*=[ \t]*)([^\r\n#]*?)([ \t]*(?:#[^\r\n]*)?)(\r?)$")
+    hooks_re = re.compile(r"""(?m)^([ \t]*(?:hooks|"hooks"|'hooks')[ \t]*=[ \t]*)([^\r\n#]*?)([ \t]*(?:#[^\r\n]*)?)(\r?)$""")
     if hooks_re.search(section_body):
         new_body = hooks_re.sub(r"\g<1>true\3\4", section_body, count=1)
     elif section_body.startswith("\r\n"):
@@ -4402,7 +4490,11 @@ def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
     updated = existing[:body_start] + new_body + existing[body_end:]
     if not updated.endswith(("\n", "\r\n")):
         updated += "\r\n" if "\r\n" in existing else "\n"
-    toml_path.write_bytes(updated.encode("utf-8"))
+    new_features = _parse_edited_toml(toml_path, updated, "features.hooks = true").get("features")
+    if not isinstance(new_features, dict) or new_features.get("hooks") is not True:
+        raise ValueError(f"{toml_path}: could not set features.hooks")
+    if not check_only:
+        toml_path.write_bytes(updated.encode("utf-8"))
     return "updated"
 
 
@@ -4464,9 +4556,6 @@ def _install_codex_hooks(
     cli_cmd: str,
     lang: str,
 ) -> list[dict[str, str]]:
-    agents_md = base_dir / "AGENTS.md"
-    md_status = _upsert_marked_block(agents_md, _protocol_markdown(lang, "exomind", proj_flag))
-
     hooks_path = base_dir / ".codex" / "hooks.json"
     codex_events = [
         ("SessionStart", f"{cli_cmd} hook session-start{proj_flag} --harness codex", ""),
@@ -4500,6 +4589,8 @@ def _install_codex_hooks(
         extra_handler_fields=extra_fields,
     )
 
+    agents_md = base_dir / "AGENTS.md"
+    md_status = _upsert_marked_block(agents_md, _protocol_markdown(lang, "exomind", proj_flag))
     config_toml = base_dir / ".codex" / "config.toml"
     toml_status = _upsert_codex_features_hooks_toml(config_toml)
 
@@ -4536,8 +4627,9 @@ def _install_opencode_hooks(
     cli_cmd: str,
     lang: str,
 ) -> list[dict[str, str]]:
-    del cli_cmd, lang
+    del lang
     extra_args = proj_flag.split() if proj_flag.strip() else []
+    python_bin = json.dumps(_extract_executable_from_cmd(cli_cmd)) if cli_cmd != "exomind" else "null"
     js_path = base_dir / ".opencode" / "plugins" / "exomind.js"
     js_path.parent.mkdir(parents=True, exist_ok=True)
     extra_args_json = json.dumps(extra_args)
@@ -4545,6 +4637,7 @@ def _install_opencode_hooks(
 import {{ execFileSync }} from "node:child_process";
 
 const EXOMIND_BIN = process.env.EXOMIND_BIN || "exomind";
+const EXOMIND_PYTHON = {python_bin};
 const PROJECT_ARGS = {extra_args_json};
 
 function runExoMind(subArgs, cwd, stdinPayload) {{
@@ -4558,6 +4651,7 @@ function runExoMind(subArgs, cwd, stdinPayload) {{
   }};
   const candidates = [
     [EXOMIND_BIN, [...subArgs, ...PROJECT_ARGS]],
+    ...(EXOMIND_PYTHON ? [[EXOMIND_PYTHON, ["-m", "exomind", ...subArgs, ...PROJECT_ARGS]]] : []),
     ["python3", ["-m", "exomind", ...subArgs, ...PROJECT_ARGS]],
     ["python", ["-m", "exomind", ...subArgs, ...PROJECT_ARGS]],
   ];
@@ -5123,6 +5217,10 @@ def _install_antigravity_hooks(
     cli_cmd: str,
     lang: str,
 ) -> list[dict[str, str]]:
+    hooks_path = base_dir / ".agents" / "hooks.json"
+    data = _read_install_json(hooks_path, "exomind")
+    _validate_hook_events(hooks_path, data.get("exomind", {}), {"SessionStart", "PreInvocation", "PostToolUse", "Stop"})
+
     skill_path = base_dir / ".agents" / "skills" / "exomind" / "SKILL.md"
     skill_path.parent.mkdir(parents=True, exist_ok=True)
     content = (
@@ -5136,20 +5234,10 @@ def _install_antigravity_hooks(
     )
     skill_path.write_text(content, encoding="utf-8")
 
-    hooks_path = base_dir / ".agents" / "hooks.json"
-    hooks_path.parent.mkdir(parents=True, exist_ok=True)
-    if hooks_path.exists():
-        try:
-            loaded = json.loads(hooks_path.read_text(encoding="utf-8-sig"))
-            data: dict[str, Any] = loaded if isinstance(loaded, dict) else {}
-        except Exception:
-            data = {}
-    else:
-        data = {}
-
     ag_timeout = _platform_hook_timeout("PreInvocation")
     existed = "exomind" in data
     data["exomind"] = {
+        **data.get("exomind", {}),
         "SessionStart": [
             {
                 "type": "command",
@@ -5224,11 +5312,10 @@ def detect_workspace_agents(base_dir: Path | str, *, include_path_clis: bool = T
     return found
 
 
-def _upsert_codex_mcp_toml(toml_path: Path, command: str, args: Sequence[str]) -> str:
+def _upsert_codex_mcp_toml(toml_path: Path, command: str, args: Sequence[str], *, check_only: bool = False) -> str:
     """Idempotently write `[mcp_servers.exomind]` into `.codex/config.toml` without clobbering other settings."""
-    toml_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd_lit = json.dumps(command)
-    args_lit = "[" + ", ".join(json.dumps(a) for a in args) + "]"
+    cmd_lit = json.dumps(command, ensure_ascii=False)
+    args_lit = json.dumps(list(args), ensure_ascii=False)
     block = (
         "# exomind:mcp:start\n"
         "[mcp_servers.exomind]\n"
@@ -5237,15 +5324,27 @@ def _upsert_codex_mcp_toml(toml_path: Path, command: str, args: Sequence[str]) -
         "# exomind:mcp:end\n"
     )
     if toml_path.exists():
-        existing = toml_path.read_text(encoding="utf-8")
-        pattern = re.compile(r"# exomind:mcp:start.*?# exomind:mcp:end\n?", re.DOTALL)
+        existing, parsed = _read_install_toml(toml_path)
+        pattern = re.compile(r"(?ms)^# exomind:mcp:start[ \t]*\r?\n.*?^# exomind:mcp:end[ \t]*(?:\r?\n|$)")
         if pattern.search(existing):
-            updated = pattern.sub(lambda _: block, existing)
-            toml_path.write_text(updated, encoding="utf-8")
-            return "updated"
-        sep = "\n" if existing.endswith("\n") or not existing else "\n\n"
-        toml_path.write_text(existing + sep + block, encoding="utf-8")
+            updated = pattern.sub(lambda _: block, existing, count=1)
+        else:
+            servers = parsed.get("mcp_servers")
+            if isinstance(servers, dict) and "exomind" in servers:
+                return "unchanged"
+            sep = "\n" if existing.endswith("\n") or not existing else "\n\n"
+            updated = existing + sep + block
+        servers = _parse_edited_toml(toml_path, updated, "[mcp_servers.exomind]").get("mcp_servers")
+        server = servers.get("exomind") if isinstance(servers, dict) else None
+        if not isinstance(server, dict) or server.get("command") != command or server.get("args") != list(args):
+            raise ValueError(f"{toml_path}: could not set mcp_servers.exomind")
+        if not check_only:
+            toml_path.write_bytes(updated.encode("utf-8"))
         return "updated"
+    _parse_install_toml(toml_path, block)
+    if check_only:
+        return "configured"
+    toml_path.parent.mkdir(parents=True, exist_ok=True)
     toml_path.write_text(block, encoding="utf-8")
     return "configured"
 
@@ -5318,16 +5417,19 @@ def install_mcp_config(
     if "cursor" in targets or "all" in targets:
         config_paths.append(root / ".cursor" / "mcp.json")
 
+    configs = [(path, _read_install_json(path, "mcpServers")) for path in config_paths]
+    for path, data in configs:
+        if not all(isinstance(server, dict) for server in data.get("mcpServers", {}).values()):
+            raise ValueError(f"{path}: expected MCP server entries to be objects")
+
     installed: list[dict[str, str]] = []
-    for cfg_path in config_paths:
+    codex_config = None
+    if "codex" in targets or "all" in targets:
+        codex_toml = root / ".codex" / "config.toml"
+        st = _upsert_codex_mcp_toml(codex_toml, *command_for(codex_toml))
+        codex_config = {"agent": "codex-mcp", "file": str(codex_toml), "status": st}
+    for cfg_path, data in configs:
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        if cfg_path.exists():
-            try:
-                data = json.loads(cfg_path.read_text(encoding="utf-8"))
-            except Exception:
-                data = {}
-        else:
-            data = {}
         servers = data.setdefault("mcpServers", {})
         existed = "exomind" in servers
         command, args = command_for(cfg_path)
@@ -5341,10 +5443,8 @@ def install_mcp_config(
             }
         )
 
-    if "codex" in targets or "all" in targets:
-        codex_toml = root / ".codex" / "config.toml"
-        st = _upsert_codex_mcp_toml(codex_toml, *command_for(codex_toml))
-        installed.append({"agent": "codex-mcp", "file": str(codex_toml), "status": st})
+    if codex_config is not None:
+        installed.append(codex_config)
 
     return installed
 
@@ -5377,6 +5477,13 @@ def install_agent_hooks(
     else:
         targets = [agent]
         effective_agent = agent
+
+    if "codex" in targets:
+        # Check both edits before any file is written.
+        codex_toml = root / ".codex" / "config.toml"
+        _upsert_codex_features_hooks_toml(codex_toml, check_only=True)
+        if mcp:
+            _upsert_codex_mcp_toml(codex_toml, "exomind", ["mcp"], check_only=True)
 
     installers = {
         "claude": _install_claude_hooks,
@@ -5630,14 +5737,16 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
         if not p.exists():
             continue
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
         except Exception:
             continue
         servers = data.get("mcpServers") if isinstance(data, dict) else None
         if isinstance(servers, dict) and isinstance(servers.get("exomind"), dict):
             srv = servers["exomind"]
             cmd = str(srv.get("command") or "").strip()
-            args = [str(a) for a in srv.get("args", [])] if isinstance(srv.get("args"), list) else []
+            args = srv.get("args", [])
+            if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+                args = []
             if cmd:
                 entries.append(
                     {
@@ -5652,37 +5761,24 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
     # 2. Codex TOML MCP config (.codex/config.toml)
     codex_toml = root / ".codex" / "config.toml"
     if codex_toml.exists():
-        txt = codex_toml.read_text(encoding="utf-8", errors="replace")
-        if "[mcp_servers.exomind]" in txt:
-            sec = txt.split("[mcp_servers.exomind]", 1)[1]
-            # Stop at next TOML table header
-            next_tbl = re.search(r"(?m)^\[", sec)
-            if next_tbl:
-                sec = sec[: next_tbl.start()]
-            cmd_m = re.search(r'(?m)^\s*command\s*=\s*(".*?"|\'.*?\')', sec)
-            args_m = re.search(r"(?m)^\s*args\s*=\s*(\[.*?\])", sec, re.DOTALL)
-            if cmd_m:
-                try:
-                    cmd_val = json.loads(cmd_m.group(1))
-                except Exception:
-                    cmd_val = cmd_m.group(1).strip("\"'")
-                args_val: list[str] = []
-                if args_m:
-                    try:
-                        parsed_args = json.loads(args_m.group(1))
-                        if isinstance(parsed_args, list):
-                            args_val = [str(a) for a in parsed_args]
-                    except Exception:
-                        args_val = []
-                entries.append(
-                    {
-                        "kind": "mcp",
-                        "target": "mcp:.codex/config.toml",
-                        "file": ".codex/config.toml",
-                        "executable": str(cmd_val),
-                        "args": args_val,
-                    }
-                )
+        try:
+            servers = tomllib.loads(codex_toml.read_text(encoding="utf-8-sig")).get("mcp_servers")
+        except (ValueError, OSError):
+            servers = None
+        srv = servers.get("exomind") if isinstance(servers, dict) else None
+        if isinstance(srv, dict) and isinstance(srv.get("command"), str) and srv["command"]:
+            args = srv.get("args", [])
+            if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+                args = []
+            entries.append(
+                {
+                    "kind": "mcp",
+                    "target": "mcp:.codex/config.toml",
+                    "file": ".codex/config.toml",
+                    "executable": srv["command"],
+                    "args": args,
+                }
+            )
 
     # 3. Claude Code settings.json and Codex hooks.json hooks
     for rel in (".claude/settings.json", ".codex/hooks.json"):
@@ -5705,7 +5801,7 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                         if not isinstance(h, dict):
                             continue
                         cmd = str(h.get("command") or "").strip()
-                        if "exomind hook" in cmd and cmd not in seen_cmds:
+                        if re.search(r"""(?i)\bexomind(?:\.exe|\.cmd|\.bat)?["']?\s+hook\b""", cmd) and cmd not in seen_cmds:
                             seen_cmds.add(cmd)
                             exe = _extract_executable_from_cmd(cmd)
                             is_module = " -m exomind" in cmd
@@ -5736,6 +5832,11 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                 exo_bin = str(json.loads(m_exo.group(1)))
             except Exception:
                 exo_bin = m_exo.group(1).strip('"')
+            fallback = re.search(r'(?m)^const\s+EXOMIND_PYTHON\s*=\s*("(?:[^"\\]|\\.)*");', txt)
+            try:
+                python_fallback = json.loads(fallback[1]) if fallback else None
+            except json.JSONDecodeError:
+                python_fallback = None
             entries.append(
                 {
                     "kind": "hook",
@@ -5744,6 +5845,7 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                     "executable": exo_bin,
                     "args": ["--version"],
                     "command": exo_bin,
+                    "python_fallback": python_fallback,
                 }
             )
         elif m_py:
@@ -5808,7 +5910,7 @@ def inspect_configured_hook_and_mcp_commands(base_dir: Path | str) -> list[dict[
                         if not isinstance(h, dict):
                             continue
                         cmd = str(h.get("command") or "").strip()
-                        if "exomind hook" in cmd and cmd not in seen_ag_cmds:
+                        if re.search(r"""(?i)\bexomind(?:\.exe|\.cmd|\.bat)?["']?\s+hook\b""", cmd) and cmd not in seen_ag_cmds:
                             seen_ag_cmds.add(cmd)
                             exe = _extract_executable_from_cmd(cmd)
                             is_module = " -m exomind" in cmd

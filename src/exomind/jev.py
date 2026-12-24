@@ -13,12 +13,45 @@ import json
 import os
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Any, Sequence
 
 from exomind.contracts import MemoryCard
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _FALSY = frozenset({"0", "false", "no", "off"})
+
+
+def _find_jev(project_root: Path | None) -> Path | None:
+    cwd = Path.cwd().resolve()
+    lexical_root = (project_root or cwd).absolute()
+    root = lexical_root.resolve()
+    extensions = [""]
+    if os.name == "nt":
+        # npm puts an extensionless shell script next to jev.cmd; Windows cannot start it.
+        extensions = list(
+            ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+            if ext.startswith(".") and ext[1:].isalnum()
+        )
+    for directory in os.get_exec_path():
+        entry = Path(directory)
+        if not entry.is_absolute():
+            continue
+        try:
+            resolved = entry.resolve()
+            if (entry.is_relative_to(lexical_root) or entry.is_relative_to(root)
+                    or resolved.is_relative_to(root) or resolved == cwd):
+                continue
+            # An absolute command bypasses shutil.which's implicit current-directory search.
+            for extension in extensions:
+                found = shutil.which(str(entry / f"jev{extension}"))
+                if found:
+                    target = Path(found).resolve()
+                    if not target.is_relative_to(root) and target.parent != cwd:
+                        return target
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return None
 
 
 def _parse_bool_env(raw: str | None) -> bool | None:
@@ -93,6 +126,7 @@ def filter_cards_with_jev(
     *,
     top_k: int | None = None,
     timeout_s: float = 5.0,
+    project_root: Path | None = None,
 ) -> tuple[list[MemoryCard], dict[str, Any]]:
     """Run ``jev rerank`` over dynamic candidate cards with strict fail-open semantics."""
     card_list = list(cards)
@@ -111,7 +145,7 @@ def filter_cards_with_jev(
             "quarantined_cards": [],
         }
 
-    jev_bin = shutil.which("jev")
+    jev_bin = _find_jev(project_root)
     if jev_bin is None:
         return card_list, _fallback_report(card_list, "jev_not_installed")
 
@@ -123,7 +157,8 @@ def filter_cards_with_jev(
 
     try:
         proc = subprocess.run(
-            [jev_bin, "rerank"],
+            [str(jev_bin), "rerank"],
+            cwd=jev_bin.parent,
             input=json.dumps(payload, ensure_ascii=False),
             capture_output=True,
             text=True,
@@ -204,6 +239,7 @@ def probe_jev_status(
     *,
     check_cli: bool = True,
     timeout_s: float = 3.0,
+    project_root: Path | None = None,
 ) -> dict[str, Any]:
     """Inspect Jev availability without ever reading credential files or spawning subprocesses when disabled."""
     enabled, cfg_timeout = resolve_jev_config(profile)
@@ -217,7 +253,7 @@ def probe_jev_status(
             "reason": None,
         }
 
-    jev_bin = shutil.which("jev")
+    jev_bin = _find_jev(project_root)
     if jev_bin is None:
         return {
             "enabled": True,
@@ -240,7 +276,8 @@ def probe_jev_status(
 
     try:
         proc = subprocess.run(
-            [jev_bin, "doctor"],
+            [str(jev_bin), "doctor"],
+            cwd=jev_bin.parent,
             capture_output=True,
             text=True,
             encoding="utf-8",

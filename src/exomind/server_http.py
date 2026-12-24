@@ -9,7 +9,9 @@ import html
 import ipaddress
 import json
 import math
+import re
 import secrets
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -448,8 +450,41 @@ class _ExoMindHTTPHandler(BaseHTTPRequestHandler):
         host_hdr = (self.headers.get("Host") or "").strip()
         if not host_hdr:
             bind_host, bind_port = self.server.server_address[:2]
+            if ":" in bind_host:
+                bind_host = f"[{bind_host}]"
             host_hdr = f"{bind_host}:{bind_port}"
         return f"{proto}://{host_hdr}"
+
+    def _check_loopback_request(self) -> bool:
+        if self.server.owner_token:
+            return True
+        hosts = self.headers.get_all("Host", [])
+        authority = hosts[0].strip().lower() if len(hosts) == 1 else ""
+        host = re.fullmatch(r"(\[[0-9a-f:.]*:[0-9a-f:.]*\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?", authority)
+        if (
+            not host
+            or not _is_loopback_host(host[1].strip("[]"))
+            or int(host[2] or 80) != self.server.server_address[1]
+        ):
+            self._send_json(403, {"error": "forbidden", "message": "Expected a loopback Host on the server port."})
+            return False
+
+        origins = self.headers.get_all("Origin", [])
+        if not origins:
+            return True
+        if len(origins) == 1:
+            origin = origins[0].strip().lower()
+            match = re.fullmatch(r"(https?)://(\[[0-9a-f:.]*:[0-9a-f:.]*\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?", origin)
+            if match:
+                own_origin = (
+                    match[1] == "http" and _is_loopback_host(match[2].strip("[]"))
+                    and int(match[3] or 80) == self.server.server_address[1]
+                )
+                allowed = {item.lower() for item in self.server.cors_origins}
+                if own_origin or "*" in allowed or origin in allowed:
+                    return True
+        self._send_json(403, {"error": "forbidden", "message": "Origin is not allowed."})
+        return False
 
     def _cors_headers(self) -> dict[str, str]:
         origins = self.server.cors_origins
@@ -462,7 +497,7 @@ class _ExoMindHTTPHandler(BaseHTTPRequestHandler):
                 "Access-Control-Allow-Headers": "Authorization, Content-Type",
             }
         req_origin = (self.headers.get("Origin") or "").strip()
-        if req_origin and req_origin in origins:
+        if req_origin and req_origin.lower() in {origin.lower() for origin in origins}:
             return {
                 "Access-Control-Allow-Origin": req_origin,
                 "Vary": "Origin",
@@ -595,10 +630,11 @@ class _ExoMindHTTPHandler(BaseHTTPRequestHandler):
     # ── HTTP Methods ──────────────────────────────────────────────────────────
 
     def do_OPTIONS(self) -> None:
-        self._send_empty(204)
+        if self._check_loopback_request():
+            self._send_empty(204)
 
     def do_GET(self) -> None:
-        if not self._check_rate_limit():
+        if not self._check_loopback_request() or not self._check_rate_limit():
             return
         parsed = urlparse(self.path)
         path = parsed.path
@@ -702,10 +738,18 @@ class _ExoMindHTTPHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not_found", "path": path})
 
     def do_POST(self) -> None:
-        if not self._check_rate_limit():
+        if not self._check_loopback_request() or not self._check_rate_limit():
             return
         parsed = urlparse(self.path)
         path = parsed.path
+        if path in ("/mcp", "/v1/recall", "/v1/remember", "/v1/threads/close", "/v1/session-end", "/oauth/register"):
+            types = self.headers.get_all("Content-Type", [])
+            media_type = types[0].split(";", 1)[0].strip().lower() if len(types) == 1 else ""
+            if media_type not in ("application/json", "application/json-rpc") and not re.fullmatch(
+                r"application/[a-z0-9!#$%&'*+.^_\x60|~-]+\+json", media_type,
+            ):
+                self._send_json(415, {"error": "unsupported_media_type", "message": "Expected a JSON media type."})
+                return
 
         # Public OAuth 2.1 endpoints
         if path == "/oauth/register":
@@ -1005,12 +1049,16 @@ class _ExoMindHTTPHandler(BaseHTTPRequestHandler):
         self._send_empty(302, extra_headers={"Location": location})
 
     def _handle_oauth_token(self) -> None:
+        types = self.headers.get_all("Content-Type", [])
+        ctype = types[0].split(";", 1)[0].strip().lower() if types else ""
+        if len(types) > 1 or ctype not in ("", "application/x-www-form-urlencoded", "application/json"):
+            self._send_json(415, {"error": "unsupported_media_type"})
+            return
         raw = self._read_body_capped()
         if raw is None:
             return
-        ctype = (self.headers.get("Content-Type") or "").lower()
         params: dict[str, str] = {}
-        if "application/json" in ctype:
+        if ctype == "application/json":
             try:
                 loaded = json.loads(raw.decode("utf-8"))
                 if isinstance(loaded, dict):
@@ -1102,6 +1150,8 @@ class ExoMindHTTPServer(ThreadingHTTPServer):
         self.rate_limiter = _TokenBucketRateLimiter(rate_per_minute=rate_limit_rpm)
         self.oauth_store = _OAuthStore()
         self.max_body_bytes = int(max_body_bytes)
+        if ":" in server_address[0]:
+            self.address_family = socket.AF_INET6
         super().__init__(server_address, _ExoMindHTTPHandler)
 
     def handle_error(self, request: Any, client_address: Any) -> None:

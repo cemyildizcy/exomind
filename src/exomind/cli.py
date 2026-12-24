@@ -1,4 +1,4 @@
-"""CLI entrypoint for `exomind` v1.0.5 (lazy imports for fast startup, UTF-8 safe on Windows)."""
+"""CLI entrypoint for `exomind` v1.0.6 (lazy imports for fast startup, UTF-8 safe on Windows)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
 from exomind import __version__
 
@@ -761,6 +761,36 @@ def _cmd_forget(args: argparse.Namespace, output_fn: Callable[[str], None] = pri
     return 0
 
 
+def _save_pending_hook_request(workspace_dir: Path, request: dict[str, Any]) -> Path:
+    from tempfile import NamedTemporaryFile
+
+    from exomind.memory_policy import strip_private
+    from exomind.portable import redact_secrets
+
+    def clean(value: Any, key: str | None = None) -> Any:
+        if isinstance(value, dict):
+            return {clean(k): clean(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean(item, key) for item in value]
+        if isinstance(value, str):
+            value = strip_private(value)
+            if key is not None:
+                prefix = f"{key}="
+                redacted, _ = redact_secrets(prefix + value)
+                if redacted.startswith(prefix):
+                    return redacted.removeprefix(prefix)
+            return redact_secrets(value)[0]
+        return value
+
+    body = json.dumps(clean(request), ensure_ascii=False, indent=2) + "\n"
+    pending = workspace_dir / "session-state" / "pending"
+    pending.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", errors="backslashreplace", dir=pending,
+                            prefix="session-end-", suffix=".json", delete=False) as handle:
+        handle.write(body)
+        return Path(handle.name)
+
+
 def _cmd_hook(
     args: argparse.Namespace,
     output_fn: Callable[[str], None] = print,
@@ -794,6 +824,7 @@ def _cmd_hook(
         truncate_utf8_bytes,
         write_session_state,
     )
+    from exomind.locking import VaultLockTimeout, vault_lock
     from exomind.onboarding import load_active_workspace
 
     raw_stdin = _read_piped_stdin(stdin_text)
@@ -1129,20 +1160,20 @@ def _cmd_hook(
             return 0
 
         if action == "session-end":
-            all_files = [*(args.file or ()), *(getattr(args, "files", None) or ())]
-            res = run_session_end(
-                ws,
-                summary=args.summary,
-                tag=args.tag,
-                rules=args.rule or (),
-                threads=args.thread or (),
-                facts=args.fact or (),
-                decisions=args.decision or (),
-                files=all_files,
-                session_id=args.session_id,
-                stdin_payload=stdin_payload,
-                harness=harness,
-            )
+            request = {
+                "summary": args.summary,
+                "tag": args.tag,
+                "rules": args.rule or [],
+                "threads": args.thread or [],
+                "facts": args.fact or [],
+                "decisions": args.decision or [],
+                "files": [*(args.file or ()), *(getattr(args, "files", None) or ())],
+                "session_id": args.session_id,
+                "stdin_payload": stdin_payload,
+                "harness": harness,
+            }
+            with vault_lock(ws.workspace_dir):
+                res = run_session_end(ws, **request)
             if harness != "default":
                 output_fn("{}")
                 return 0
@@ -1157,6 +1188,19 @@ def _cmd_hook(
                     f"threads={len(res['threads_updated'])} | receipt={res['receipt']['receipt_id']}"
                 )
             return 0
+    except VaultLockTimeout as exc:
+        if action == "session-end":
+            try:
+                saved = _save_pending_hook_request(ws.workspace_dir, request)
+                print(f"{exc} Pending session-end request saved to {saved}. "
+                      "Review and retry it manually. There is no automatic replay.", file=sys.stderr)
+            except OSError as save_error:
+                print(f"{exc} Could not save the pending session-end request: {save_error}", file=sys.stderr)
+            if harness == "default":
+                return 1
+        else:
+            print(str(exc), file=sys.stderr)
+        return _fail_open()
     except Exception:
         if harness != "default":
             return _fail_open()
@@ -1938,8 +1982,8 @@ def _cmd_info(output_fn: Callable[[str], None] = print) -> int:
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser) -> argparse.ArgumentParser:
+    parser = parser_class(
         prog="exomind",
         description="ExoMind — Local-first memory for coding agents.",
     )
@@ -2420,11 +2464,11 @@ def main(
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    try:
-        if args.command == "bridge" or (args.command == "hook" and getattr(args, "harness", "default") != "default"):
-            from exomind.locking import HOOK_LOCK_TIMEOUT_S, set_total_wait_budget
+    from exomind.locking import HOOK_LOCK_TIMEOUT_S, set_total_wait_budget
 
-            set_total_wait_budget(HOOK_LOCK_TIMEOUT_S)
+    limit_wait = args.command == "bridge" or (args.command == "hook" and getattr(args, "harness", "default") != "default")
+    previous_wait_budget = set_total_wait_budget(HOOK_LOCK_TIMEOUT_S) if limit_wait else None
+    try:
         if args.command is None:
             from exomind.onboarding import interactive_onboarding, load_active_workspace
 
@@ -2513,6 +2557,9 @@ def main(
 
         output_fn(f"Error: {describe_database_error(exc)}")
         return 2
+    finally:
+        if limit_wait:
+            set_total_wait_budget(previous_wait_budget)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ are returned in `conflicts` for the user to decide, and a line that was already 
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Sequence
@@ -23,6 +24,7 @@ from exomind.contracts import MemoryTier
 from exomind.tokenization import TiktokenCounter
 from exomind.memory_policy import lint_rule_text, resolve_rule_lane_tokens
 from exomind.onboarding import ExoMindWorkspace, _card_raw_rule_text
+from exomind.vault_index import resolve_file_in_root
 
 STANDARD_INSTRUCTION_FILES: tuple[str, ...] = (
     "CLAUDE.md",
@@ -59,20 +61,18 @@ def discover_instruction_files(base_dir: Path | str) -> list[Path]:
 
     for rel in STANDARD_INSTRUCTION_FILES:
         cand = root / rel
-        if cand.is_file():
-            resolved = cand.resolve()
-            if resolved not in seen:
-                seen.add(resolved)
-                found.append(cand)
+        resolved = resolve_file_in_root(cand, root)
+        if resolved is not None and resolved not in seen:
+            seen.add(resolved)
+            found.append(cand)
 
     cursor_rules_dir = root / ".cursor" / "rules"
     if cursor_rules_dir.is_dir():
         for mdc in sorted(cursor_rules_dir.glob("*.mdc"), key=lambda p: p.name.lower()):
-            if mdc.is_file():
-                resolved = mdc.resolve()
-                if resolved not in seen:
-                    seen.add(resolved)
-                    found.append(mdc)
+            resolved = resolve_file_in_root(mdc, root)
+            if resolved is not None and resolved not in seen:
+                seen.add(resolved)
+                found.append(mdc)
 
     return found
 
@@ -133,11 +133,14 @@ def _card_plain_text(card: Any) -> str:
     return txt
 
 
-def _display_path(path: Path, base_dir: Path) -> str:
-    try:
-        return path.resolve().relative_to(base_dir.resolve()).as_posix()
-    except ValueError:
-        return path.name
+def _resolve_explicit_file(path: Path, root: Path) -> Path | None:
+    """Accept a file the user named outside ``root``; a path inside it must not lead out through a symlink."""
+    absolute = Path(os.path.abspath(path))
+    lexical_root = Path(os.path.abspath(root))
+    resolved_root = root.resolve()
+    if absolute.is_relative_to(lexical_root) or absolute.is_relative_to(resolved_root):
+        return resolve_file_in_root(path, resolved_root)
+    return path.resolve() if path.is_file() else None
 
 
 def import_existing_rules(
@@ -155,7 +158,8 @@ def import_existing_rules(
     """
     if rule_token_cap is None:
         rule_token_cap = resolve_rule_lane_tokens(ws.profile)
-    root = Path(base_dir).resolve() if base_dir is not None else ws.project_root.resolve()
+    base = Path(base_dir) if base_dir is not None else ws.project_root
+    root = base.resolve()
     counter = TiktokenCounter()
 
     target_files: list[Path] = []
@@ -166,10 +170,10 @@ def import_existing_rules(
             p = Path(raw_p)
             if not p.is_absolute():
                 p = root / p
-            if not p.is_file():
+            res_p = _resolve_explicit_file(p, base)
+            if res_p is None:
                 missing_files.append(str(raw_p))
                 continue
-            res_p = p.resolve()
             if res_p not in seen_paths:
                 seen_paths.add(res_p)
                 target_files.append(p)
@@ -196,11 +200,14 @@ def import_existing_rules(
     candidates: list[tuple[str, str]] = []  # (item_text, source_label)
 
     for fp in target_files:
-        raw_text = fp.read_text(encoding="utf-8", errors="replace")
+        resolved = _resolve_explicit_file(fp, base) if files else resolve_file_in_root(fp, root)
+        if resolved is None:
+            continue
+        raw_text = resolved.read_text(encoding="utf-8", errors="replace")
         # Exclude ExoMind's own managed hook section from both raw token count and extraction
         user_only_text = _EXOMIND_HOOKS_BLOCK_RE.sub("", raw_text)
         raw_tokens_total += counter.count_tokens(user_only_text)
-        label = _display_path(fp, root)
+        label = resolved.relative_to(root).as_posix() if resolved.is_relative_to(root) else resolved.name
         scanned_labels.append(label)
         for item in extract_instruction_items(raw_text):
             candidates.append((item, label))

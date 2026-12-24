@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -16,7 +19,7 @@ from typing import Any, Sequence
 
 import yaml
 
-from exomind.locking import vault_locked
+from exomind.locking import vault_lock, vault_locked
 from exomind.contracts import MemoryCard, MemoryTier
 from exomind.storage.markdown_cards import card_to_dict
 from exomind.storage.sqlite_fts import SQLiteFTSStore
@@ -132,7 +135,7 @@ def _scan_locks_and_corruption(ws: ExoMindWorkspace, root_dir: Path) -> dict[str
             continue
         rel = str(jpath.relative_to(root_dir)) if jpath.is_relative_to(root_dir) else str(jpath)
         try:
-            loaded = json.loads(jpath.read_text(encoding="utf-8"))
+            loaded = json.loads(jpath.read_text(encoding="utf-8-sig"))
             if not isinstance(loaded, dict):
                 corrupt_files.append({"file": rel, "line": 1, "error": "Expected JSON object"})
         except UnicodeDecodeError as exc:
@@ -251,10 +254,135 @@ def probe_hook_output_schema(harnesses: Sequence[str] = ("claude", "codex", "ant
     return {"ok": not violations, "probed": probed, "violations": violations}
 
 
+def _probe_args(entry: dict[str, Any], root: Path) -> list[str] | None:
+    exe = entry["executable"]
+    args = entry["args"]
+    module = args[:2] == ["-m", "exomind"]
+    options = args[2:] if module else args
+    python = Path(sys.executable).absolute()
+    scripts = python.parent.resolve()
+    prefix = Path(sys.prefix).resolve()
+    own_project_venv = sys.prefix != sys.base_prefix and prefix.is_relative_to(root)
+
+    def find(path: Path) -> Path | None:
+        found = shutil.which(str(path))
+        if not found and os.name == "nt" and not path.suffix:
+            # Python 3.11 does not apply PATHEXT to absolute commands.
+            for ext in (".exe", ".com", ".cmd", ".bat"):
+                found = shutil.which(str(path.with_suffix(ext)))
+                if found:
+                    break
+        return Path(found) if found else None
+
+    def resolve(command: str) -> Path | None:
+        path = Path(command)
+        if path.name != command:
+            return find(root / path)
+        search = os.get_exec_path()
+        if os.name == "nt":
+            search = [str(root), *search]
+        for directory in search:
+            found = find(Path(directory).absolute() / command)
+            if found:
+                return found
+        return None
+
+    def own_python(path: Path) -> bool:
+        return (
+            path.parent.resolve() == scripts
+            and path.resolve() == python.resolve()
+            and (not path.absolute().is_relative_to(root) or own_project_venv)
+        )
+
+    path = resolve(exe)
+    opencode = entry["file"] == ".opencode/plugins/exomind.js"
+    if module:
+        if path is None or not own_python(path):
+            return None
+    elif path is None and exe == "exomind" and opencode:
+        # The v1.0.5 plugin has only the default Python fallbacks.
+        fallback = entry.get("python_fallback")
+        if fallback and ((candidate := resolve(fallback)) is None or not own_python(candidate)):
+            return None
+    else:
+        if path is None or path.name.lower() not in ("exomind", "exomind.exe", "exomind.cmd", "exomind.bat"):
+            return None
+        target = path.resolve()
+        own_launcher = target.parent == scripts and target.name.lower() in ("exomind", "exomind.exe", "exomind.cmd", "exomind.bat")
+        if path.absolute().is_relative_to(root) or target.is_relative_to(root):
+            if not own_launcher or (target.is_relative_to(root) and not (own_project_venv and target.is_relative_to(prefix))):
+                return None
+        elif not (
+            own_launcher or path == resolve("exomind")
+            or path.parent.resolve() == (Path.home() / ".local" / "bin").resolve()
+        ):
+            return None
+
+    if entry["kind"] == "mcp":
+        if not options or options[0] != "mcp":
+            return None
+        flags: dict[str, str] = {}
+        for flag, value in zip(options[1::2], options[2::2]):
+            if flag not in ("--dir", "--project") or flag in flags or not value or value.startswith("-"):
+                return None
+            flags[flag] = value
+        if len(options) != 1 + 2 * len(flags):
+            return None
+        if "--dir" in flags and (root / flags["--dir"]).resolve() != root:
+            return None
+        return ["mcp", "--dir", str(root), *(["--project", flags["--project"]] if "--project" in flags else [])]
+
+    if options != ["--version"]:
+        return None
+    raw = entry["command"]
+    prefix = re.escape(exe)
+    program = rf"""(?:{prefix}|"{prefix}"|'{prefix}')"""
+    if module:
+        program += r"\s+-m\s+exomind"
+    if opencode:
+        return ["--version"] if re.fullmatch(program, raw) else None
+    match = re.fullmatch(program + r"\s+(hook\s+[^\r\n]+)", raw)
+    if match is None:
+        return None
+    lexer = shlex.shlex(match[1], posix=True, punctuation_chars=";&|<>")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if os.name == "nt":
+        lexer.escape = ""
+    argv = list(lexer)
+    if any(arg in ("--help", "-h") or (arg and not arg.strip(";&|<>")) for arg in argv):
+        return None
+
+    from exomind.cli import build_parser
+
+    class ProbeParser(argparse.ArgumentParser):
+        def error(self, message: str) -> None:
+            raise ValueError(message)
+
+        def exit(self, status: int = 0, message: str | None = None) -> None:
+            raise ValueError(message or "Unexpected argument requesting help or version")
+
+        def _print_message(self, message: str | None, file: Any = None) -> None:
+            pass
+
+    try:
+        parsed = build_parser(ProbeParser).parse_args(argv)
+    except ValueError:
+        return None
+    if getattr(parsed, "dir", None) is not None and (root / parsed.dir).resolve() != root:
+        return None
+    return ["--version"]
+
+
 def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[str, Any]]:
     """Live dry-run executability probes for configured MCP servers (`initialize`+`ping`) and hooks (`--version`)."""
     entries = inspect_configured_hook_and_mcp_commands(root_dir)
     results: list[dict[str, Any]] = []
+    root = root_dir.resolve()
+    package_parent = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(package_parent)}
+    # Probe this installation without executing configured launchers or importing from the workspace.
+    python = [sys.executable, "-P", "-m", "exomind"]
 
     init_plus_ping = (
         json.dumps(
@@ -278,30 +406,20 @@ def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[s
         kind = entry["kind"]
         target = entry["target"]
         exe = str(entry["executable"])
-        args = list(entry.get("args", []))
         t0 = time.perf_counter()
 
-        # Check executable existence first
-        if "/" in exe or "\\" in exe or (len(exe) >= 2 and exe[1] == ":"):
-            if not Path(exe).exists():
-                results.append(
-                    {
-                        "target": target,
-                        "executable": exe,
-                        "ok": False,
-                        "latency_ms": int((time.perf_counter() - t0) * 1000),
-                        "error": f"Executable not found: {exe}",
-                    }
-                )
-                continue
-        elif shutil.which(exe) is None:
+        try:
+            args = _probe_args(entry, root)
+        except (OSError, RuntimeError, ValueError):
+            args = None
+        if args is None:
             results.append(
                 {
                     "target": target,
                     "executable": exe,
                     "ok": False,
                     "latency_ms": int((time.perf_counter() - t0) * 1000),
-                    "error": f"Executable not found on PATH: {exe}",
+                    "error": "Not executed: expected a recognized command for this ExoMind installation.",
                 }
             )
             continue
@@ -309,8 +427,9 @@ def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[s
         try:
             if kind == "mcp":
                 proc = subprocess.run(
-                    [exe, *args],
-                    cwd=str(root_dir),
+                    [*python, *args],
+                    cwd=package_parent,
+                    env=env,
                     input=init_plus_ping,
                     capture_output=True,
                     text=True,
@@ -367,8 +486,9 @@ def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[s
                     )
             else:
                 proc = subprocess.run(
-                    [exe, *args],
-                    cwd=str(root_dir),
+                    [*python, *args],
+                    cwd=package_parent,
+                    env=env,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -566,21 +686,15 @@ def _markdown_state_signature(ws: ExoMindWorkspace) -> str | None:
         digest.update(f"rules:{st.st_mtime_ns}:{st.st_size}".encode())
     except OSError:
         digest.update(b"rules:missing")
-    card_dir = ws.cards_dir / ws.dialogue_id
-    try:
-        names = sorted(e.name for e in os.scandir(card_dir) if e.name.endswith(".md"))
-    except OSError:
-        names = []
-    for name in names:
+    for path in ws.markdown_store.list_card_paths(ws.dialogue_id):
         try:
-            st = os.stat(card_dir / name)
+            st = path.stat()
         except OSError:
             continue
-        digest.update(f"{name}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8", "replace"))
+        digest.update(f"{path.name}:{st.st_mtime_ns}:{st.st_size}".encode("utf-8", "replace"))
     return digest.hexdigest()
 
 
-@vault_locked
 def reconcile_markdown_if_changed(ws: ExoMindWorkspace) -> dict[str, Any] | None:
     """Mtime-gated Markdown -> SQLite reconcile for hooks (git pull from another machine, Rules.md hand edits).
 
@@ -594,6 +708,14 @@ def reconcile_markdown_if_changed(ws: ExoMindWorkspace) -> dict[str, Any] | None
     sig = _markdown_state_signature(ws)
     if sig is None or ws.sqlite_store.get_meta(key) == sig:
         return None
+    with vault_lock(ws.workspace_dir):
+        sig = _markdown_state_signature(ws)
+        if sig is None or ws.sqlite_store.get_meta(key) == sig:
+            return None
+        return _reconcile_markdown(ws, key)
+
+
+def _reconcile_markdown(ws: ExoMindWorkspace, key: str) -> dict[str, Any]:
     if ws.rules_path.exists():
         rules_text = ws.rules_path.read_text(encoding="utf-8", errors="replace")
         if any(_CONFLICT_MARKER_RE.match(ln) for ln in rules_text.splitlines()):
@@ -646,6 +768,8 @@ def sync_workspace(ws: ExoMindWorkspace, *, skip_rules_sync: bool = False) -> di
     auto_exp = maybe_auto_export(ws)
     if auto_exp and auto_exp.get("exported"):
         actions.append(f"Auto-exported context bundle to {auto_exp['path']}")
+    elif auto_exp and auto_exp.get("error"):
+        actions.append(f"Auto-export failed: {auto_exp['error']}")
     report["vault_docs"] = v_sync
     report["auto_export"] = auto_exp
     return report
@@ -848,6 +972,8 @@ def run_doctor(
     errors: list[str] = []
     warnings: list[str] = []
     recommendations: list[str] = []
+    if fix_report is not None and (auto_exp := fix_report.get("auto_export")) and auto_exp.get("error"):
+        warnings.append(f"Auto-export failed: {auto_exp['error']}")
 
     # 1. Companion files & directories
     required_files = [
@@ -1087,7 +1213,7 @@ def run_doctor(
         )
 
     # 10. Optional Jev CLI Integration Check (non-fatal warning on fallback)
-    jev_check = probe_jev_status(ws.profile)
+    jev_check = probe_jev_status(ws.profile, project_root=ws.project_root)
     if jev_check["state"] == "enabled (fallback)":
         warnings.append(
             f"Jev integration enabled but in fallback mode ({jev_check.get('reason') or 'unavailable'}); "
