@@ -170,15 +170,14 @@ def test_codex_preserves_existing_hooks_toml_sections_and_handles_corrupt_json(t
     assert hdata_after["customMeta"] == "keep-me"
     assert hdata_after["hooks"]["Stop"] == [{"matcher": "", "hooks": [{"type": "command", "command": "echo user-stop"}]}]
 
-    # Corrupt .claude/settings.json and .codex/hooks.json must not crash install
+    # Invalid configs must be preserved and reported by the CLI.
     claude_settings = tmp_path / ".claude" / "settings.json"
     claude_settings.parent.mkdir(parents=True, exist_ok=True)
     claude_settings.write_text("{corrupt json", encoding="utf-8")
     hooks_json.write_text("[]", encoding="utf-8")
-    install_agent_hooks(tmp_path, agent="claude")
-    install_agent_hooks(tmp_path, agent="codex")
-    assert "hooks" in json.loads(claude_settings.read_text(encoding="utf-8"))
-    assert "hooks" in json.loads(hooks_json.read_text(encoding="utf-8"))
+    for agent, path, original in (("claude", claude_settings, b"{corrupt json"), ("codex", hooks_json, b"[]")):
+        assert exomind_cli_main(["hooks", "install", "--agent", agent, "--dir", str(tmp_path)]) == 2
+        assert path.read_bytes() == original
 
 
 def test_codex_config_toml_crlf_update_no_duplicate_keys(tmp_path: Path) -> None:

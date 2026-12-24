@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -132,7 +133,7 @@ def _scan_locks_and_corruption(ws: ExoMindWorkspace, root_dir: Path) -> dict[str
             continue
         rel = str(jpath.relative_to(root_dir)) if jpath.is_relative_to(root_dir) else str(jpath)
         try:
-            loaded = json.loads(jpath.read_text(encoding="utf-8"))
+            loaded = json.loads(jpath.read_text(encoding="utf-8-sig"))
             if not isinstance(loaded, dict):
                 corrupt_files.append({"file": rel, "line": 1, "error": "Expected JSON object"})
         except UnicodeDecodeError as exc:
@@ -251,10 +252,94 @@ def probe_hook_output_schema(harnesses: Sequence[str] = ("claude", "codex", "ant
     return {"ok": not violations, "probed": probed, "violations": violations}
 
 
+def _probe_args(entry: dict[str, Any], root: Path) -> list[str] | None:
+    exe = entry["executable"]
+    args = entry["args"]
+    module = args[:2] == ["-m", "exomind"]
+    options = args[2:] if module else args
+    python = Path(sys.executable).absolute()
+    scripts = python.parent.resolve()
+    prefix = Path(sys.prefix).resolve()
+    own_project_venv = sys.prefix != sys.base_prefix and prefix.is_relative_to(root)
+
+    def resolve(command: str) -> Path | None:
+        path = Path(command)
+        if path.name != command:
+            found = shutil.which(str(root / path))
+            return Path(found) if found else None
+        search = os.get_exec_path()
+        if os.name == "nt":
+            search = [str(root), *search]
+        for directory in search:
+            found = shutil.which(str(Path(directory).absolute() / command))
+            if found:
+                return Path(found)
+        return None
+
+    def own_python(path: Path) -> bool:
+        return (
+            path.parent.resolve() == scripts
+            and path.resolve() == python.resolve()
+            and (not path.absolute().is_relative_to(root) or own_project_venv)
+        )
+
+    path = resolve(exe)
+    if module:
+        if path is None or not own_python(path):
+            return None
+    elif path is None and exe == "exomind" and entry["file"] == ".opencode/plugins/exomind.js":
+        # The plugin can fall back to a Python module invocation.
+        fallback = entry.get("python_fallback")
+        candidates = [fallback] if fallback else ["python3", "python"]
+        if not any((candidate := resolve(name)) is not None and own_python(candidate) for name in candidates):
+            return None
+    elif (
+        path is None
+        or path.name.lower() not in ("exomind", "exomind.exe", "exomind.cmd", "exomind.bat")
+        or ((path.absolute().is_relative_to(root) or path.resolve().is_relative_to(root))
+            and not (own_project_venv and path.parent.resolve() == scripts and path.resolve().is_relative_to(prefix)))
+        or not (path.parent.resolve() == scripts or path == resolve("exomind"))
+    ):
+        return None
+
+    if entry["kind"] == "mcp":
+        if not options or options[0] != "mcp":
+            return None
+        flags: dict[str, str] = {}
+        for flag, value in zip(options[1::2], options[2::2]):
+            if flag not in ("--dir", "--project") or flag in flags or not value or value.startswith("-"):
+                return None
+            flags[flag] = value
+        if len(options) != 1 + 2 * len(flags):
+            return None
+        if "--dir" in flags and Path(os.path.abspath(root / flags["--dir"])) != root:
+            return None
+        return ["mcp", "--dir", str(root), *(["--project", flags["--project"]] if "--project" in flags else [])]
+
+    if options != ["--version"]:
+        return None
+    raw = entry["command"]
+    prefix = re.escape(exe)
+    program = rf"""(?:{prefix}|"{prefix}"|'{prefix}')"""
+    if module:
+        program += r"\s+-m\s+exomind"
+    if entry["file"] == ".opencode/plugins/exomind.js":
+        return ["--version"] if re.fullmatch(program, raw) else None
+    hook = r"\s+hook\s+(?:session-start|user-prompt|post-tool|pre-compact|stop|session-end|pre-invocation)"
+    project = r"(?:\s+--project\s+[\w.][\w.-]*)?"
+    harness = r"(?:\s+--harness\s+(?:claude|codex|hermes|antigravity))?"
+    return ["--version"] if re.fullmatch(program + hook + project + harness, raw) else None
+
+
 def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[str, Any]]:
     """Live dry-run executability probes for configured MCP servers (`initialize`+`ping`) and hooks (`--version`)."""
     entries = inspect_configured_hook_and_mcp_commands(root_dir)
     results: list[dict[str, Any]] = []
+    root = root_dir.resolve()
+    package_parent = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(package_parent)}
+    # Probe this installation without executing configured launchers or importing from the workspace.
+    python = [sys.executable, "-P", "-m", "exomind"]
 
     init_plus_ping = (
         json.dumps(
@@ -278,30 +363,20 @@ def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[s
         kind = entry["kind"]
         target = entry["target"]
         exe = str(entry["executable"])
-        args = list(entry.get("args", []))
         t0 = time.perf_counter()
 
-        # Check executable existence first
-        if "/" in exe or "\\" in exe or (len(exe) >= 2 and exe[1] == ":"):
-            if not Path(exe).exists():
-                results.append(
-                    {
-                        "target": target,
-                        "executable": exe,
-                        "ok": False,
-                        "latency_ms": int((time.perf_counter() - t0) * 1000),
-                        "error": f"Executable not found: {exe}",
-                    }
-                )
-                continue
-        elif shutil.which(exe) is None:
+        try:
+            args = _probe_args(entry, root)
+        except (OSError, RuntimeError, ValueError):
+            args = None
+        if args is None:
             results.append(
                 {
                     "target": target,
                     "executable": exe,
                     "ok": False,
                     "latency_ms": int((time.perf_counter() - t0) * 1000),
-                    "error": f"Executable not found on PATH: {exe}",
+                    "error": "Not executed: expected a recognized command for this ExoMind installation.",
                 }
             )
             continue
@@ -309,8 +384,9 @@ def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[s
         try:
             if kind == "mcp":
                 proc = subprocess.run(
-                    [exe, *args],
-                    cwd=str(root_dir),
+                    [*python, *args],
+                    cwd=package_parent,
+                    env=env,
                     input=init_plus_ping,
                     capture_output=True,
                     text=True,
@@ -367,8 +443,9 @@ def _probe_executability(root_dir: Path, *, timeout: float = 3.0) -> list[dict[s
                     )
             else:
                 proc = subprocess.run(
-                    [exe, *args],
-                    cwd=str(root_dir),
+                    [*python, *args],
+                    cwd=package_parent,
+                    env=env,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

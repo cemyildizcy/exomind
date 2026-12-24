@@ -12,7 +12,7 @@ import subprocess
 import sys
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Sequence
 
 import yaml
@@ -207,7 +207,7 @@ def detect_installed_mcp_targets(project_root: Path | str) -> list[str]:
         p = root / rel
         if p.exists():
             try:
-                data = json.loads(p.read_text(encoding="utf-8"))
+                data = json.loads(p.read_text(encoding="utf-8-sig"))
                 if isinstance(data, dict) and isinstance(data.get("mcpServers"), dict) and "exomind" in data["mcpServers"]:
                     targets.append(rel)
             except Exception:
@@ -1127,6 +1127,33 @@ def list_backups(project_root: Path | str) -> list[dict[str, Any]]:
     return snapshots
 
 
+def _rollback_relpath(value: str) -> Path:
+    windows = PureWindowsPath(value)
+    path = Path(value.replace("\\", "/"))
+    if (
+        windows.anchor or not path.parts or ".." in path.parts
+        or any(":" in part or part.endswith((".", " ")) or PureWindowsPath(part).is_reserved() for part in path.parts)
+    ):
+        raise ValueError(f"Refusing invalid rollback path: {value!r}")
+    return path
+
+
+def _check_rollback_destination(path: Path) -> None:
+    relative = path.as_posix()
+    if _is_sanctuary_relpath(relative):
+        raise RuntimeError(f"Refusing to restore sanctuary path: {relative}")
+    if (
+        relative not in (*_MANAGED_AGENT_RELPATHS, ".exomind/version.json", ".exomind/active.json")
+        and not (
+            len(path.parts) == 3
+            and path.parts[0] == ".exomind"
+            and path.parts[1] != "backups"
+            and path.parts[2] == "profile.yaml"
+        )
+    ):
+        raise ValueError(f"Refusing to restore unmanaged path: {relative}")
+
+
 def run_rollback(
     project_root: Path | str,
     *,
@@ -1136,7 +1163,7 @@ def run_rollback(
 
     NEVER touches user-authored memory Markdown, SQLite, cards, daily, knowledge, or receipts.
     """
-    root = Path(project_root)
+    root = Path(project_root).resolve()
     backups = list_backups(root)
     if not backups:
         raise FileNotFoundError("No backup snapshots found in `.exomind/backups/`.")
@@ -1149,7 +1176,9 @@ def run_rollback(
     else:
         selected = backups[0]
 
-    snap_dir = Path(selected["path"])
+    snap_dir = Path(selected["path"]).resolve()
+    if not snap_dir.is_relative_to(backups_dir_path(root)):
+        raise ValueError(f"Refusing snapshot outside the workspace backups: {snap_dir}")
     manifest_path = snap_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     files = manifest.get("files", [])
@@ -1161,11 +1190,19 @@ def run_rollback(
         bak_rel = str(entry["backup_relpath"])
         expected_sha = str(entry["sha256"])
 
-        if _is_sanctuary_relpath(orig_rel):
-            raise RuntimeError(f"Refusing to restore sanctuary path: {orig_rel}")
+        orig_path = _rollback_relpath(orig_rel)
+        _check_rollback_destination(orig_path)
+        src = (snap_dir / _rollback_relpath(bak_rel)).resolve()
+        dst = (root / orig_path).resolve()
+        if not src.is_relative_to(snap_dir) or not dst.is_relative_to(root):
+            raise ValueError(f"Refusing rollback path outside its directory: {bak_rel!r} -> {orig_rel!r}")
+        _check_rollback_destination(dst.relative_to(root))
+        if (dst.exists() and not dst.is_file()) or any(
+            p.exists() and not p.is_dir() for p in dst.parents
+        ):
+            raise ValueError(f"Refusing rollback destination that is not a file path: {orig_rel!r}")
 
-        src = snap_dir / bak_rel
-        if not src.exists():
+        if not src.is_file():
             raise FileNotFoundError(f"Backup file missing in snapshot {selected['backup_id']}: {bak_rel}")
         actual_sha = _sha256_file(src)
         if actual_sha != expected_sha:
@@ -1173,7 +1210,7 @@ def run_rollback(
                 f"Checksum mismatch in snapshot {selected['backup_id']} for {bak_rel}: "
                 f"expected {expected_sha[:12]}..., got {actual_sha[:12]}..."
             )
-        verified_pairs.append((src, root / orig_rel, orig_rel))
+        verified_pairs.append((src, dst, orig_rel))
 
     restored: list[str] = []
     for src, dst, orig_rel in verified_pairs:
@@ -1183,7 +1220,7 @@ def run_rollback(
 
     # Clear migration_in_progress flag and stale lock file
     vpath = version_file_path(root)
-    if vpath.exists():
+    if vpath.exists() and vpath.resolve() == vpath:
         try:
             vstate = read_version_state(root)
             vstate["migration_in_progress"] = False
@@ -1191,7 +1228,7 @@ def run_rollback(
         except Exception:
             pass
     lpath = migration_lock_path(root)
-    if lpath.exists():
+    if lpath.exists() and lpath.parent.resolve() == lpath.parent:
         try:
             lpath.unlink()
         except Exception:
@@ -1212,7 +1249,7 @@ def _validate_managed_files_before_migration(project_root: Path) -> None:
         p = project_root / rel
         if p.exists():
             try:
-                loaded = json.loads(p.read_text(encoding="utf-8"))
+                loaded = json.loads(p.read_text(encoding="utf-8-sig"))
                 if not isinstance(loaded, dict):
                     raise ValueError(f"{rel}: expected JSON object at top level.")
             except json.JSONDecodeError as exc:
