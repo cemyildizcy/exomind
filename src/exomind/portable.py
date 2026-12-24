@@ -302,25 +302,77 @@ def export_context_bundle(
     }
 
 
+_EXPORT_PROTECTED_DIRS = {
+    ".git", ".claude", ".codex", ".cursor", ".agents", ".opencode", ".github", ".vscode",
+    ".agent", ".gemini", ".hermes", ".windsurf",
+}
+_EXPORT_AGENT_FILES = {
+    "agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md",
+    "copilot-instructions.md", "skill.md", ".mcp.json", "opencode.json",
+}
+_EXPORT_WORKSPACE_FILES = {
+    "core.md", "rules.md", "goals.md", "last-session.md", "threads.md", "journal.md",
+    "dashboard.md", "ingested-hashes.json", "session-touched.json", ".antigravity_sessions.json",
+}
+_EXPORT_WORKSPACE_DIRS = {"cards", "daily", "knowledge", "receipts", "archive", "session-state", ".obsidian"}
+
+
+def _protected_export_path(relative_path: Path) -> bool:
+    parts = tuple(part.casefold() for part in relative_path.parts)
+    if set(parts) & _EXPORT_PROTECTED_DIRS or relative_path.name.casefold() in _EXPORT_AGENT_FILES:
+        return True
+    for index, part in enumerate(parts):
+        if part == ".exomind":
+            vault = parts[index + 1:]
+            if len(vault) < 2 or vault[0] == "backups" or vault[1] in _EXPORT_WORKSPACE_FILES | _EXPORT_WORKSPACE_DIRS:
+                return True
+    return False
+
+
 def resolve_export_path(ws: ExoMindWorkspace) -> Path | None:
     """Resolve auto-export path from ``EXOMIND_EXPORT_PATH`` env var or ``profile.yaml`` ``export_path``."""
-    raw = os.environ.get("EXOMIND_EXPORT_PATH", "").strip()
-    if not raw:
-        raw = str(getattr(ws.profile, "export_path", "") or "").strip()
+    env_path = os.environ.get("EXOMIND_EXPORT_PATH", "").strip()
+    raw = env_path or str(getattr(ws.profile, "export_path", "") or "").strip()
     if not raw:
         return None
-    p = Path(raw).expanduser()
-    if not p.is_absolute():
-        p = ws.project_root / p
-    return p
+    try:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = ws.project_root / path
+        if env_path:
+            return path
+        target = path.resolve()
+        resolved_root = ws.project_root.resolve()
+        relative = target.relative_to(resolved_root)
+        lexical = path.absolute()
+        if (
+            path.suffix.lower() in {".md", ".json"}
+            and target.suffix.lower() in {".md", ".json"}
+            and not _protected_export_path(relative)
+            and not any(
+                lexical.is_relative_to(root) and _protected_export_path(lexical.relative_to(root))
+                for root in (ws.project_root.absolute(), resolved_root)
+            )
+            and not (os.name == "nt" and any(":" in part for part in relative.parts))
+            and (not target.exists() or target.is_file())
+        ):
+            return target
+    except (OSError, RuntimeError, ValueError):
+        if env_path:
+            raise
+    raise ValueError(
+        "Refused profile export_path. Choose a .md or .json file inside the project, away from "
+        "agent configuration and ExoMind memory, or use EXOMIND_EXPORT_PATH to override."
+    )
 
 
 def maybe_auto_export(ws: ExoMindWorkspace, *, budget: int = 12000) -> dict[str, Any] | None:
     """Fail-open auto-export helper invoked after ``sync_workspace`` and ``run_session_end``."""
-    target = resolve_export_path(ws)
-    if target is None:
-        return None
+    target = None
     try:
+        target = resolve_export_path(ws)
+        if target is None:
+            return None
         res = export_context_bundle(ws, budget=budget, fmt="md", redact=True, out_path=target)
         return {
             "exported": True,
@@ -331,7 +383,7 @@ def maybe_auto_export(ws: ExoMindWorkspace, *, budget: int = 12000) -> dict[str,
     except Exception as exc:
         return {
             "exported": False,
-            "path": str(target),
+            "path": str(target) if target is not None else None,
             "error": str(exc),
         }
 

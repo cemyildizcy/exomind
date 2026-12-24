@@ -19,6 +19,14 @@ def _safe_filename(name: str) -> str:
     return cleaned or "unnamed"
 
 
+def _dialogue_folder(dialogue_id: str) -> str:
+    name = _safe_filename(dialogue_id)
+    if name in (".", ".."):
+        # Percent escapes cannot collide with sanitized names.
+        return "%2E" * len(name)
+    return name
+
+
 def card_to_dict(card: MemoryCard) -> dict[str, Any]:
     """Serialize a MemoryCard (including optional RuleProposition) to a JSON-safe dict."""
     rule_dict: dict[str, Any] | None = None
@@ -124,7 +132,7 @@ class MarkdownCardStore:
         self.guard_card_ids = guard_card_ids
 
     def _card_path(self, dialogue_id: str, card_id: str) -> Path:
-        return self.cards_dir / _safe_filename(dialogue_id) / f"{_safe_filename(card_id)}.md"
+        return self.cards_dir / _dialogue_folder(dialogue_id) / f"{_safe_filename(card_id)}.md"
 
     def save_card(self, card: MemoryCard) -> Path:
         path = self._card_path(card.dialogue_id, card.card_id)
@@ -168,7 +176,7 @@ class MarkdownCardStore:
         return self.load_path(path)
 
     def load_dialogue_cards(self, dialogue_id: str) -> list[MemoryCard]:
-        d_dir = self.cards_dir / _safe_filename(dialogue_id)
+        d_dir = self.cards_dir / _dialogue_folder(dialogue_id)
         if not d_dir.exists():
             return []
         cards = [self.load_path(p) for p in sorted(d_dir.glob("*.md"))]
@@ -184,6 +192,6 @@ class MarkdownCardStore:
 
     def list_card_paths(self, dialogue_id: str | None = None) -> list[Path]:
         if dialogue_id is not None:
-            d_dir = self.cards_dir / _safe_filename(dialogue_id)
+            d_dir = self.cards_dir / _dialogue_folder(dialogue_id)
             return sorted(d_dir.glob("*.md")) if d_dir.exists() else []
         return sorted(self.cards_dir.glob("*/*.md"))

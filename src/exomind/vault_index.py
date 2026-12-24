@@ -175,6 +175,17 @@ def _is_excluded_dir(dir_name: str) -> bool:
     return False
 
 
+def resolve_file_in_root(path: Path, root: Path) -> Path | None:
+    """Resolve a regular file within an already resolved scan root."""
+    try:
+        target = path.resolve()
+        if target.is_relative_to(root) and target.is_file():
+            return target
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
 def discover_vault_markdown_files(
     project_root: Path,
     workspace_dir: Path,
@@ -187,12 +198,9 @@ def discover_vault_markdown_files(
     discovered: list[Path] = []
     seen_resolved: set[Path] = set()
 
-    def _add_path(candidate: Path) -> bool:
-        try:
-            key = candidate.resolve()
-        except OSError:
-            key = candidate
-        if key in seen_resolved:
+    def _add_path(candidate: Path, scan_root: Path) -> bool:
+        key = resolve_file_in_root(candidate, scan_root)
+        if key is None or key in seen_resolved:
             return False
         seen_resolved.add(key)
         discovered.append(candidate)
@@ -201,17 +209,19 @@ def discover_vault_markdown_files(
     # 1. Always scan workspace_dir/knowledge (*.md) if it exists
     knowledge_dir = Path(workspace_dir) / "knowledge"
     if knowledge_dir.is_dir():
+        knowledge_root = knowledge_dir.resolve()
         for dirpath, dirs, files in os.walk(knowledge_dir):
             dirs[:] = sorted(d for d in dirs if not _is_excluded_dir(d))
             for fname in sorted(files):
                 if not fname.lower().endswith(".md"):
                     continue
-                if _add_path(Path(dirpath) / fname):
+                if _add_path(Path(dirpath) / fname, knowledge_root):
                     return discovered
 
     # 2. Scan project_root with in-place directory pruning
     root = Path(project_root)
     if root.is_dir():
+        scan_root = root.resolve()
         for dirpath, dirs, files in os.walk(root):
             dirs[:] = sorted(d for d in dirs if not _is_excluded_dir(d))
             cur_dir = Path(dirpath)
@@ -225,7 +235,7 @@ def discover_vault_markdown_files(
                     continue
                 if is_root_dir and fname.upper() in _ROOT_SKIP_FILENAMES:
                     continue
-                if _add_path(cur_dir / fname):
+                if _add_path(cur_dir / fname, scan_root):
                     return discovered
 
     return discovered
@@ -277,6 +287,9 @@ def sync_vault_docs(ws: ExoMindWorkspace) -> dict[str, int]:
     """Incrementally synchronize vault and knowledge Markdown files into SQLite FTS5."""
     store = ws.sqlite_store
     dialogue_id = ws.dialogue_id
+    knowledge_dir = ws.workspace_dir / "knowledge"
+    project_root = ws.project_root.resolve()
+    knowledge_root = knowledge_dir.resolve() if knowledge_dir.is_dir() else None
     files = discover_vault_markdown_files(ws.project_root, ws.workspace_dir)
 
     with closing(store._connect()) as conn:
@@ -296,8 +309,12 @@ def sync_vault_docs(ws: ExoMindWorkspace) -> dict[str, int]:
     updated = 0
 
     for path in files:
+        scan_root = knowledge_root if path.is_relative_to(knowledge_dir) else project_root
+        target = resolve_file_in_root(path, scan_root) if scan_root is not None else None
+        if target is None:
+            continue
         try:
-            st = path.stat()
+            st = target.stat()
         except OSError:
             continue
         if st.st_size > _MAX_FILE_BYTES:
@@ -310,7 +327,7 @@ def sync_vault_docs(ws: ExoMindWorkspace) -> dict[str, int]:
             continue
 
         try:
-            with path.open("rb") as fh:
+            with target.open("rb") as fh:
                 raw_bytes = fh.read(_MAX_READ_BYTES)
         except OSError:
             continue

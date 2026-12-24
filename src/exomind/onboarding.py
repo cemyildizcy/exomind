@@ -10,7 +10,7 @@ import time
 import unicodedata
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Literal, Sequence
 
 import yaml
@@ -1592,6 +1592,24 @@ class ExoMindWorkspace:
         }
 
 
+def resolve_workspace_child(exomind_root: Path, slug: object) -> Path | None:
+    """Return the workspace path only when the name selects a direct child."""
+    if (
+        not isinstance(slug, str)
+        or slug in ("", ".", "..")
+        or any(char in slug for char in ("/", "\\", "\0"))
+        or PureWindowsPath(slug).drive
+    ):
+        return None
+    candidate = exomind_root / slug
+    try:
+        if candidate.resolve().parent == exomind_root.resolve():
+            return candidate
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
 def init_exomind_workspace(
     base_dir: Path | str,
     profile: ExoMindProfile,
@@ -1604,7 +1622,9 @@ def init_exomind_workspace(
     """
     root = Path(base_dir)
     exomind_root = root / ".exomind"
-    ws_dir = exomind_root / profile.project_slug
+    ws_dir = resolve_workspace_child(exomind_root, profile.project_slug)
+    if ws_dir is None:
+        raise ValueError("The project name must identify a direct child of .exomind.")
 
     existing_markers = (
         ws_dir / "profile.yaml",
@@ -1691,14 +1711,19 @@ def load_active_workspace(
     slug = project_slug
     if not slug:
         active_file = exomind_root / "active.json"
-        if not active_file.exists():
+        try:
+            active_data = json.loads(active_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return None
-        active_data = json.loads(active_file.read_text(encoding="utf-8"))
-        slug = str(active_data.get("active_project", "")).strip()
-        if not slug:
+        if not isinstance(active_data, dict) or not isinstance(active_data.get("active_project"), str):
             return None
+        slug = active_data["active_project"]
 
-    ws_dir = exomind_root / slug
+    ws_dir = resolve_workspace_child(exomind_root, slug)
+    if not project_slug and slug != slug.strip() and (ws_dir is None or not (ws_dir / "profile.yaml").exists()):
+        ws_dir = resolve_workspace_child(exomind_root, slug.strip())
+    if ws_dir is None:
+        return None
     profile_path = ws_dir / "profile.yaml"
     if not profile_path.exists():
         return None

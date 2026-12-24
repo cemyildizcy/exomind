@@ -23,6 +23,7 @@ from exomind.contracts import MemoryTier
 from exomind.tokenization import TiktokenCounter
 from exomind.memory_policy import lint_rule_text, resolve_rule_lane_tokens
 from exomind.onboarding import ExoMindWorkspace, _card_raw_rule_text
+from exomind.vault_index import resolve_file_in_root
 
 STANDARD_INSTRUCTION_FILES: tuple[str, ...] = (
     "CLAUDE.md",
@@ -59,20 +60,18 @@ def discover_instruction_files(base_dir: Path | str) -> list[Path]:
 
     for rel in STANDARD_INSTRUCTION_FILES:
         cand = root / rel
-        if cand.is_file():
-            resolved = cand.resolve()
-            if resolved not in seen:
-                seen.add(resolved)
-                found.append(cand)
+        resolved = resolve_file_in_root(cand, root)
+        if resolved is not None and resolved not in seen:
+            seen.add(resolved)
+            found.append(cand)
 
     cursor_rules_dir = root / ".cursor" / "rules"
     if cursor_rules_dir.is_dir():
         for mdc in sorted(cursor_rules_dir.glob("*.mdc"), key=lambda p: p.name.lower()):
-            if mdc.is_file():
-                resolved = mdc.resolve()
-                if resolved not in seen:
-                    seen.add(resolved)
-                    found.append(mdc)
+            resolved = resolve_file_in_root(mdc, root)
+            if resolved is not None and resolved not in seen:
+                seen.add(resolved)
+                found.append(mdc)
 
     return found
 
@@ -133,13 +132,6 @@ def _card_plain_text(card: Any) -> str:
     return txt
 
 
-def _display_path(path: Path, base_dir: Path) -> str:
-    try:
-        return path.resolve().relative_to(base_dir.resolve()).as_posix()
-    except ValueError:
-        return path.name
-
-
 def import_existing_rules(
     ws: ExoMindWorkspace,
     *,
@@ -166,10 +158,10 @@ def import_existing_rules(
             p = Path(raw_p)
             if not p.is_absolute():
                 p = root / p
-            if not p.is_file():
+            res_p = resolve_file_in_root(p, root)
+            if res_p is None:
                 missing_files.append(str(raw_p))
                 continue
-            res_p = p.resolve()
             if res_p not in seen_paths:
                 seen_paths.add(res_p)
                 target_files.append(p)
@@ -196,11 +188,14 @@ def import_existing_rules(
     candidates: list[tuple[str, str]] = []  # (item_text, source_label)
 
     for fp in target_files:
-        raw_text = fp.read_text(encoding="utf-8", errors="replace")
+        resolved = resolve_file_in_root(fp, root)
+        if resolved is None:
+            continue
+        raw_text = resolved.read_text(encoding="utf-8", errors="replace")
         # Exclude ExoMind's own managed hook section from both raw token count and extraction
         user_only_text = _EXOMIND_HOOKS_BLOCK_RE.sub("", raw_text)
         raw_tokens_total += counter.count_tokens(user_only_text)
-        label = _display_path(fp, root)
+        label = resolved.relative_to(root).as_posix()
         scanned_labels.append(label)
         for item in extract_instruction_items(raw_text):
             candidates.append((item, label))
