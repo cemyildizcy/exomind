@@ -53,15 +53,47 @@ _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "[REDACTED]",
     ),
+    # 6. Generic key/secret/token assignments, also behind a prefix (STRIPE_API_KEY=...)
+    (
+        re.compile(
+            r'(?i)(?<![A-Za-z0-9])(api[_-]?key|secret[_-]?access[_-]?key|secret[_-]?key|client[_-]?secret|'
+            r'access[_-]?token|auth[_-]?token|refresh[_-]?token|exomind_http_token|password)'
+            r'["\']?\s*([:=])\s*["\']?([A-Za-z0-9_\-./+=]{12,})["\']?'
+        ),
+        r"\1\2[REDACTED]",
+    ),
+    # Passwords with punctuation or fewer characters; a digit or symbol keeps "password: required" readable
+    (
+        re.compile(
+            r"""(?i)(?<![A-Za-z0-9])(password|passwd)["']?\s*([:=])\s*["']?"""
+            r"""(?!\[REDACTED)(?=[^\s"']{0,128}[0-9!@#$%^&*])[^\s"']{6,128}["']?"""
+        ),
+        r"\1\2[REDACTED]",
+    ),
 )
 
-# Only try at the start of a name so hostile identifier runs are scanned once.
+# Prefixed names (GITHUB_TOKEN, openaiApiKey). Matching starts only where a name starts, so it stays linear.
 _SECRET_ASSIGNMENT_RE = re.compile(
-    r"""(?i)(?<![\w.-])(?P<label>(?P<name>[\w.-]*(?:token|secret|api[ _-]?key|password|passwd|private[ _-]?key|"""
-    r"""secret[ _-]?(?:access[ _-]?)?key|service[ _-]?role[ _-]?key))(?:\\?["'])?[ \t]*"""
-    r"""(?P<separator>[:=])[ \t]*)"""
+    r"""(?i)(?<![\w.-])(?P<label>(?P<name>[\w.-]*(?:token|secret|api[_-]?key|password|passwd|private[_-]?key|"""
+    r"""access[_-]?key|service[_-]?role[_-]?key))(?:\\?["'])?[ \t]*[:=](?![:=])[ \t]*)"""
     r"""(?:(?P<quote>\\?["'])(?P<quoted>[^\r\n]*?)(?P=quote)|(?P<bare>[^\s"'\\,;<>]+))"""
 )
+_CODE_REFERENCE_RE = re.compile(r"[A-Za-z_]+(?:\.[A-Za-z_]+)+|[a-z]+(?:_[a-z]+)+")
+
+
+def _looks_like_secret(name: str, value: str, quoted: bool) -> bool:
+    if "[REDACTED]" in value:
+        return False
+    if quoted:
+        return len(value) >= 8
+    value = value.rstrip(".,:!?")
+    # Calls, subscripts, variables and dotted names are code, not credentials.
+    if any(ch in value for ch in "()[]{}$") or _CODE_REFERENCE_RE.fullmatch(value):
+        return False
+    if "_" in name and name == name.upper():
+        return len(value) >= 6
+    return len(value) >= 20 or (len(value) >= 12 and any(ch.isdigit() for ch in value))
+
 
 _HR_RE = re.compile(r"^(?:[-*_]\s*){3,}$")
 _HTML_COMMENT_RE = re.compile(r"^<!--.*?-->$")
@@ -86,15 +118,7 @@ def redact_secrets(text: str) -> tuple[str, int]:
     def redact_assignment(match: re.Match[str]) -> str:
         nonlocal total
         quote = match["quote"] or ""
-        value = match["quoted"] if quote else match["bare"]
-        if not value or value == "[REDACTED]":
-            return match[0]
-        bare_word = value.rstrip(".,:!?")
-        if not quote and match["separator"] == ":" and match["name"].lower() in {
-            "token", "secret", "password", "passwd", "api key", "private key",
-        } and (
-            len(bare_word) < 6 or not any(c.isdigit() or c in "_-./+=:!@#$%^&*" for c in bare_word)
-        ):
+        if not _looks_like_secret(match["name"], match["quoted"] if quote else match["bare"], bool(quote)):
             return match[0]
         total += 1
         return f"{match['label']}{quote}[REDACTED]{quote}"

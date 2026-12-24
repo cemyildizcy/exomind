@@ -28,7 +28,8 @@ def _find_jev(project_root: Path | None) -> Path | None:
     root = lexical_root.resolve()
     extensions = [""]
     if os.name == "nt":
-        extensions.extend(
+        # npm puts an extensionless shell script next to jev.cmd; Windows cannot start it.
+        extensions = list(
             ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
             if ext.startswith(".") and ext[1:].isalnum()
         )

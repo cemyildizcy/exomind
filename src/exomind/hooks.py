@@ -4431,28 +4431,41 @@ def _read_install_toml(path: Path) -> tuple[str, dict[str, Any]]:
     return text, _parse_install_toml(path, text)
 
 
-def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
+def _parse_edited_toml(path: Path, text: str, setting: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{path}: cannot edit this form of the file; add `{setting}` by hand and run again") from exc
+
+
+def _upsert_codex_features_hooks_toml(toml_path: Path, *, check_only: bool = False) -> str:
     """Idempotently ensure ``[features]`` has ``hooks = true`` in ``.codex/config.toml`` without clobbering other keys or sections."""
-    toml_path.parent.mkdir(parents=True, exist_ok=True)
     if not toml_path.exists():
+        if check_only:
+            return "configured"
+        toml_path.parent.mkdir(parents=True, exist_ok=True)
         toml_path.write_text("[features]\nhooks = true\n", encoding="utf-8")
         return "configured"
 
     existing, parsed = _read_install_toml(toml_path)
     features = parsed.get("features")
     if isinstance(features, dict) and features.get("hooks") is True:
-        toml_path.write_bytes(existing.encode("utf-8"))
+        if not check_only:
+            toml_path.write_bytes(existing.encode("utf-8"))
         return "updated"
     feat_match = re.search(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?(?=\r?$)""", existing)
     if not feat_match:
         if not existing.strip():
+            if check_only:
+                return "updated"
             toml_path.write_text("[features]\nhooks = true\n", encoding="utf-8")
             return "updated"
         nl = "\r\n" if "\r\n" in existing else "\n"
         sep = nl if existing.endswith(("\n", "\r\n")) else f"{nl}{nl}"
         updated = f"{existing}{sep}[features]{nl}hooks = true{nl}"
-        _parse_install_toml(toml_path, updated)
-        toml_path.write_bytes(updated.encode("utf-8"))
+        _parse_edited_toml(toml_path, updated, "features.hooks = true")
+        if not check_only:
+            toml_path.write_bytes(updated.encode("utf-8"))
         return "updated"
 
     body_start = feat_match.end()
@@ -4477,10 +4490,11 @@ def _upsert_codex_features_hooks_toml(toml_path: Path) -> str:
     updated = existing[:body_start] + new_body + existing[body_end:]
     if not updated.endswith(("\n", "\r\n")):
         updated += "\r\n" if "\r\n" in existing else "\n"
-    new_features = _parse_install_toml(toml_path, updated).get("features")
+    new_features = _parse_edited_toml(toml_path, updated, "features.hooks = true").get("features")
     if not isinstance(new_features, dict) or new_features.get("hooks") is not True:
         raise ValueError(f"{toml_path}: could not set features.hooks")
-    toml_path.write_bytes(updated.encode("utf-8"))
+    if not check_only:
+        toml_path.write_bytes(updated.encode("utf-8"))
     return "updated"
 
 
@@ -5298,9 +5312,8 @@ def detect_workspace_agents(base_dir: Path | str, *, include_path_clis: bool = T
     return found
 
 
-def _upsert_codex_mcp_toml(toml_path: Path, command: str, args: Sequence[str]) -> str:
+def _upsert_codex_mcp_toml(toml_path: Path, command: str, args: Sequence[str], *, check_only: bool = False) -> str:
     """Idempotently write `[mcp_servers.exomind]` into `.codex/config.toml` without clobbering other settings."""
-    toml_path.parent.mkdir(parents=True, exist_ok=True)
     cmd_lit = json.dumps(command, ensure_ascii=False)
     args_lit = json.dumps(list(args), ensure_ascii=False)
     block = (
@@ -5321,13 +5334,17 @@ def _upsert_codex_mcp_toml(toml_path: Path, command: str, args: Sequence[str]) -
                 return "unchanged"
             sep = "\n" if existing.endswith("\n") or not existing else "\n\n"
             updated = existing + sep + block
-        servers = _parse_install_toml(toml_path, updated).get("mcp_servers")
+        servers = _parse_edited_toml(toml_path, updated, "[mcp_servers.exomind]").get("mcp_servers")
         server = servers.get("exomind") if isinstance(servers, dict) else None
         if not isinstance(server, dict) or server.get("command") != command or server.get("args") != list(args):
             raise ValueError(f"{toml_path}: could not set mcp_servers.exomind")
-        toml_path.write_bytes(updated.encode("utf-8"))
+        if not check_only:
+            toml_path.write_bytes(updated.encode("utf-8"))
         return "updated"
     _parse_install_toml(toml_path, block)
+    if check_only:
+        return "configured"
+    toml_path.parent.mkdir(parents=True, exist_ok=True)
     toml_path.write_text(block, encoding="utf-8")
     return "configured"
 
@@ -5462,7 +5479,11 @@ def install_agent_hooks(
         effective_agent = agent
 
     if "codex" in targets:
-        _read_install_toml(root / ".codex" / "config.toml")
+        # Check both edits before any file is written.
+        codex_toml = root / ".codex" / "config.toml"
+        _upsert_codex_features_hooks_toml(codex_toml, check_only=True)
+        if mcp:
+            _upsert_codex_mcp_toml(codex_toml, "exomind", ["mcp"], check_only=True)
 
     installers = {
         "claude": _install_claude_hooks,

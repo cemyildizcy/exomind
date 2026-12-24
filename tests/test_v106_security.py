@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -426,7 +427,7 @@ def test_codex_install_accepts_bom_and_preserves_unmarked_mcp(tmp_path):
 @pytest.mark.parametrize("assignment", [
     "GITHUB_TOKEN: literalvalue",
     "JWT_SECRET=plainvalue",
-    "openaiApiKey=value:with:colons",
+    "openaiApiKey=value1:with:colons",
     "SUPABASE_SERVICE_ROLE_KEY=opaquevalue",
     "customPrivateKey='some opaque value'",
     r'\"SPECIAL_PASSWORD\": \"spaced:value 123\"',
@@ -627,3 +628,58 @@ def test_cli_prints_refused_auto_export(workspace, command):
     main([*command, "--dir", str(workspace.project_root)], output_fn=out.append)
     assert "Refused profile export_path" in "\n".join(out)
     assert not (workspace.project_root / ".codex/context.md").exists()
+
+
+@pytest.mark.parametrize("text", [
+    "password: correcthorsebatterystaple",
+    "password=p@ss;w0rd123456",
+    "password=abc,def123456",
+    "token: abcdefghijklmnopqrstuvwx",
+    "secret: AbCdEfGhIjKlMnOpQrStUv",
+])
+def test_whole_secret_value_is_redacted(text):
+    result, _ = portable.redact_secrets(text)
+    assert re.sub(r"\s", "", result) == re.split("[:=]", text)[0] + text[len(re.split("[:=]", text)[0])] + "[REDACTED]"
+
+
+@pytest.mark.parametrize("code", [
+    "token = getToken()",
+    "if token == expected:",
+    "Token::Identifier",
+    "self.token = token",
+    "self.token = self.session.access_token",
+    "csrfToken: string;",
+    'secret_key = os.environ["SECRET_KEY"]',
+    "max_token=4096",
+    "next_token = previous_page_token_value",
+    "GITHUB_TOKEN=${{ secrets.GITHUB_TOKEN }}",
+    "API_KEY=$OPENAI_API_KEY",
+])
+def test_ordinary_code_is_not_redacted(code):
+    assert portable.redact_secrets(code) == (code, 0)
+
+
+@pytest.mark.parametrize("raw", [
+    "features = { unified_exec = true }\n", "features.unified_exec = true\n", "mcp_servers = {}\n",
+])
+def test_codex_toml_that_cannot_be_edited_stops_before_any_write(tmp_path, raw):
+    path = tmp_path / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_bytes(raw.encode())
+    with pytest.raises(ValueError, match="by hand"):
+        hooks.install_agent_hooks(tmp_path, agent="codex", mcp=True)
+    assert path.read_bytes() == raw.encode()
+    assert not (tmp_path / "AGENTS.md").exists() and not (tmp_path / ".codex/hooks.json").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows launcher lookup")
+def test_jev_ignores_the_extensionless_npm_script_on_windows(tmp_path, monkeypatch):
+    from exomind.jev import _find_jev
+
+    tools = tmp_path / "npm"
+    tools.mkdir()
+    (tools / "jev").write_text("#!/bin/sh\n")
+    (tools / "jev.cmd").write_text("@exit /b 0\r\n")
+    monkeypatch.setenv("PATH", str(tools))
+    found = _find_jev(tmp_path / "project")
+    assert found is not None and found.name.lower() == "jev.cmd"
