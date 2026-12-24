@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -277,3 +278,20 @@ def test_import_accepts_file_the_user_named_outside_the_project(workspace, tmp_p
     result = importer.import_existing_rules(workspace, files=[outside], dry_run=True)
     assert result["files_scanned"] == ["global-rules.md"]
     assert result["missing_files"] == []
+
+
+def test_nested_lock_survives_unstable_realpath_of_the_lock_file(tmp_path, monkeypatch):
+    # Windows: realpath of a file other processes are opening sometimes keeps the \\?\ prefix.
+    real, calls = os.path.realpath, []
+
+    def unstable(path, **kwargs):
+        resolved = real(path, **kwargs)
+        if str(path).endswith("vault.lock"):
+            calls.append(path)
+            return "\\\\?\\" + resolved if len(calls) % 2 else resolved
+        return resolved
+
+    monkeypatch.setattr(locking.os.path, "realpath", unstable)
+    with locking.vault_lock(tmp_path, timeout=1):
+        with locking.vault_lock(tmp_path, timeout=0.2):
+            pass

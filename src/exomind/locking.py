@@ -98,7 +98,8 @@ class vault_lock:
     def __init__(self, workspace_dir: Path | str, *, timeout: float | None = None) -> None:
         self.path = Path(workspace_dir) / "session-state" / "vault.lock"
         self.timeout = timeout
-        key = os.path.normcase(os.path.realpath(self.path))
+        # Not the lock file itself: on Windows its realpath varies while other processes open it.
+        key = os.path.normcase(os.path.realpath(workspace_dir))
         with _registry_guard:
             self._state = _registry.setdefault(key, _LockState())
         self._entered = 0
