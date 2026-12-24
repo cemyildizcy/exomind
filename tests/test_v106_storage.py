@@ -269,3 +269,11 @@ def test_import_rechecks_path_before_reading(workspace, tmp_path, monkeypatch, e
     monkeypatch.setattr(importer, "TiktokenCounter", lambda: SimpleNamespace(count_tokens=len))
     result = importer.import_existing_rules(workspace, files=[note] if explicit else None, dry_run=True)
     assert result["files_scanned"] == []
+
+
+def test_import_accepts_file_the_user_named_outside_the_project(workspace, tmp_path):
+    outside = tmp_path / "global-rules.md"
+    outside.write_text("- Always run the tests before a release.\n", encoding="utf-8")
+    result = importer.import_existing_rules(workspace, files=[outside], dry_run=True)
+    assert result["files_scanned"] == ["global-rules.md"]
+    assert result["missing_files"] == []

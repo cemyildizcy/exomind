@@ -15,6 +15,7 @@ are returned in `conflicts` for the user to decide, and a line that was already 
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Sequence
@@ -132,6 +133,13 @@ def _card_plain_text(card: Any) -> str:
     return txt
 
 
+def _resolve_explicit_file(path: Path, root: Path) -> Path | None:
+    """Accept a file the user named outside ``root``; a path inside it must not lead out through a symlink."""
+    if Path(os.path.abspath(path)).is_relative_to(root):
+        return resolve_file_in_root(path, root)
+    return path.resolve() if path.is_file() else None
+
+
 def import_existing_rules(
     ws: ExoMindWorkspace,
     *,
@@ -158,7 +166,7 @@ def import_existing_rules(
             p = Path(raw_p)
             if not p.is_absolute():
                 p = root / p
-            res_p = resolve_file_in_root(p, root)
+            res_p = _resolve_explicit_file(p, root)
             if res_p is None:
                 missing_files.append(str(raw_p))
                 continue
@@ -188,14 +196,14 @@ def import_existing_rules(
     candidates: list[tuple[str, str]] = []  # (item_text, source_label)
 
     for fp in target_files:
-        resolved = resolve_file_in_root(fp, root)
+        resolved = _resolve_explicit_file(fp, root) if files else resolve_file_in_root(fp, root)
         if resolved is None:
             continue
         raw_text = resolved.read_text(encoding="utf-8", errors="replace")
         # Exclude ExoMind's own managed hook section from both raw token count and extraction
         user_only_text = _EXOMIND_HOOKS_BLOCK_RE.sub("", raw_text)
         raw_tokens_total += counter.count_tokens(user_only_text)
-        label = resolved.relative_to(root).as_posix()
+        label = resolved.relative_to(root).as_posix() if resolved.is_relative_to(root) else resolved.name
         scanned_labels.append(label)
         for item in extract_instruction_items(raw_text):
             candidates.append((item, label))
